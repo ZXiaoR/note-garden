@@ -268,7 +268,7 @@ b = <span class="c-fn">append</span>(b, 99)   <span class="c-cm">//    因 len==
   </p>
 
   <p style="margin:6px 0 8px;">
-    <strong>1. <code>map</code> 在内存里长什么样？（三层结构：指针 → 表头 <code>hmap</code> → 哈希桶数组 <code>[]bmap</code>）</strong>
+    <strong>1. Go 1.22 / 1.23 经典 <code>map</code> 布局（指针 → <code>hmap</code> → 哈希桶数组 <code>[]bmap</code>）</strong>
   </p>
   <ul style="margin:0 0 12px; padding-left:20px; font-size:13.5px; line-height:1.7;">
     <li><strong>第一层（表头总管 <code>runtime.hmap</code>）</strong>：<code>make(map[K]V)</code> 返回的变量本身只是一个 8 字节指针（<code>*hmap</code>）。表头里记录了：
@@ -495,8 +495,8 @@ b = <span class="c-fn">append</span>(b, 99)   <span class="c-cm">//    因 len==
   <div class="wb-grid-2" style="margin-bottom:10px;">
     <div class="plop-callout warn" style="margin:0;">
       <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 为什么 <code>recover()</code> 必须在 <code>defer func()</code> 第一层直接调用？</strong><br>
-      底层函数 <code>runtime.gorecover</code> 会严格校验调用栈帧指针（<code>gp._panic.argp == getcallersp()</code>）：<br>
-      • <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> <strong>直接写 <code>defer recover()</code> 无效</strong>（注册时当场求值，此时还没发生 panic）；<br>
+      <a href="https://go.dev/ref/spec#Handling_panics">语言规范</a>要求 <code>recover()</code> 由延迟执行的函数直接调用。运行时会检查当前 panic 与调用栈帧的关系：<br>
+      • <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> <strong>直接写 <code>defer recover()</code> 无效</strong>（该调用仍会被延迟执行，但不是由一个延迟函数直接调用 <code>recover</code>，不满足恢复条件；不能与 <code>defer f(recover())</code> 中参数当场求值混淆）；<br>
       • <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> <strong>多套一层辅助函数 <code>defer func() { myRecover() }()</code> 也无效</strong>（栈帧隔了一层，<code>argp</code> 校验不匹配，返回 <code>nil</code>）；<br>
       • <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>不可恢复的 Fatal Throw</strong>：像<strong>并发写同一个 <code>map</code></strong>、栈内存耗尽（Stack Overflow）调用的是底层 <code>runtime.fatal / throw</code>，<strong><code>recover()</code> 无法拦截</strong>，进程必定直接终止。
     </div>
@@ -522,7 +522,7 @@ b = <span class="c-fn">append</span>(b, 99)   <span class="c-cm">//    因 len==
 
   <!-- Step 1: 概念说明 -->
   <p>
-    在 Go 运行时中，任何一个接口变量在内存里都固定占用 <strong>16 个字节（两个 8 字节指针：<code>类型信息指针</code> + <code>数据指针 data</code>）</strong>。根据接口是否包含方法，底层分为两种结构：
+    在本文使用的 64 位 gc 工具链中，接口变量通常占用 <strong>16 个字节（两个 8 字节指针：<code>类型信息指针</code> + <code>数据指针 data</code>）</strong>。根据接口是否包含方法，底层分为两种结构：
   </p>
   <ul style="margin:0 0 12px; padding-left:20px; font-size:13.5px; line-height:1.7;">
     <li><strong>空接口 <code>any</code>（底层为 <code>runtime.eface</code>）</strong>：包含 <code>_type *类型元数据</code>（记录动态类型是 <code>int</code> 还是 <code>User</code>）与 <code>data unsafe.Pointer</code>（指向具体数据的内存地址）。</li>

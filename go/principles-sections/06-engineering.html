@@ -55,7 +55,7 @@
   <div class="plop-callout tip" style="margin-top:12px; margin-bottom:0;">
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 从源码看两项底层泄漏与中断机理：</strong><br>
     • <strong>为什么必须调 <code>defer cancel()</code>？</strong>创建子 <code>cancelCtx</code> 时，源码会把子节点的引用塞进父节点的 <code>parent.children[child]</code> 哈希表里。如果父 <code>ctx</code> 是长生命周期对象（如常驻连接会话）而你提前返回却没调 <code>cancel()</code>，子节点就无法从父节点 <code>children map</code> 中摘除，且 <code>timerCtx</code> 内部的 <code>time.Timer</code> 也会一直驻留到超时。<br>
-    • <strong><code>WithoutCancel</code>（Go 1.21+）底层做了什么？</strong>它用 <code>withoutCancelCtx{c: parent}</code> 包了一层：把 <code>Value(key)</code> 继续委托给 <code>parent</code> 向上查找（保住链路 <code>TraceID</code>），但将 <code>Done()</code>、<code>Deadline()</code> 和 <code>Err()</code> 强行重写为返回 <code>nil</code>，从而在物理上切断了父节点向下的取消广播边。
+    • <strong><code>WithoutCancel</code>（Go 1.21+）底层做了什么？</strong>它用 <code>withoutCancelCtx{c: parent}</code> 包了一层：把 <code>Value(key)</code> 继续委托给 <code>parent</code> 向上查找（保住链路 <code>TraceID</code>），但 <code>Done()</code> 与 <code>Err()</code> 返回 <code>nil</code>，<code>Deadline()</code> 返回零时间及 <code>false</code>，切断父级取消并移除截止时间。后台操作应再用 <code>WithTimeout</code> 设置独立预算。
   </div>
 </div>
 
@@ -167,7 +167,8 @@
     <span class="c-str">"unsafe"</span>
 )
 
-<span class="c-cm">// CPU 按字长(8B)成块读内存，字段起始偏移必须是 min(8, sizeof(字段)) 的整数倍：</span>
+<span class="c-cm">// 以下数值以 64 位 gc 工具链为例。字段偏移按字段类型的对齐要求填充，</span>
+<span class="c-cm">// 结构体总大小按其最大字段对齐要求取整；用 Alignof/Offsetof 验证，不用 sizeof 推算对齐。</span>
 <span class="c-kw">type</span> Bad <span class="c-kw">struct</span> {
     a <span class="c-fn">bool</span>  <span class="c-cm">// 1B + 填充 7B padding（为了凑够后面 int64 的 8 字节对齐倍数）</span>
     b <span class="c-fn">int64</span> <span class="c-cm">// 8B</span>
@@ -184,8 +185,15 @@
     <span class="c-kw">return</span> unsafe.<span class="c-fn">String</span>(unsafe.<span class="c-fn">SliceData</span>(b), <span class="c-fn">len</span>(b))
 }
 
+<span class="c-kw">type</span> ArrayField <span class="c-kw">struct</span> {
+    Prefix <span class="c-fn">byte</span>
+    Values [3]<span class="c-fn">int32</span> <span class="c-cm">// 大小为 12B，对齐要求为 4B，不能用 min(8, 12)=8 推导</span>
+}
+
 <span class="c-kw">func</span> <span class="c-fn">main</span>() {
-    fmt.<span class="c-fn">Println</span>(<span class="c-str">"Bad:"</span>, unsafe.<span class="c-fn">Sizeof</span>(Bad{}), <span class="c-str">"Good:"</span>, unsafe.<span class="c-fn">Sizeof</span>(Good{})) <span class="c-cm">// Bad: 24 Good: 16</span>
+    fmt.<span class="c-fn">Println</span>(<span class="c-str">"Bad:"</span>, unsafe.<span class="c-fn">Sizeof</span>(Bad{}), <span class="c-str">"Good:"</span>, unsafe.<span class="c-fn">Sizeof</span>(Good{})) <span class="c-cm">// 64 位下 Bad: 24 Good: 16</span>
+    <span class="c-kw">var</span> item ArrayField
+    fmt.<span class="c-fn">Println</span>(<span class="c-str">"array:"</span>, unsafe.<span class="c-fn">Sizeof</span>(item.Values), unsafe.<span class="c-fn">Alignof</span>(item.Values), unsafe.<span class="c-fn">Offsetof</span>(item.Values)) <span class="c-cm">// 12 4 4</span>
 }</code></pre>
     </div>
 
@@ -194,7 +202,7 @@
       <ul style="margin:0; padding-left:18px;">
         <li><strong>为什么取放几乎零锁竞争？</strong><code>sync.Pool</code> 为每个逻辑处理器 <code>P</code> 分配了一个本地槽位 <code>poolLocal</code>（内含仅当前 P 无锁读写的私有单槽 <code>private</code>，以及支持其他 P 偷取的无锁双端环 <code>shared</code>）。</li>
         <li><strong><code>victim</code>（受害者二级缓存）</strong>：每轮 GC 开始时，将主池 <code>local</code> 中的空闲对象移入 <code>victim</code>，并将上一轮的 <code>victim</code> 清空，使高频复用的对象至少经历<strong>两轮 GC</strong> 才彻底释放，平滑了 GC 后的瞬间分配毛刺。</li>
-        <li><strong>两条禁用红线</strong>：① 对象会被 GC 随时静默清空，<strong>只能存无状态临时缓冲区（如 <code>*bytes.Buffer</code>），绝不能存 TCP / 数据库长连接</strong>；② 每次 <code>Put</code> 归还前必须调用 <code>buf.Reset()</code> 清空残留字节，防止跨请求数据串号泄露。</li>
+        <li><strong>两条禁用红线</strong>：① 对象会被 GC 随时静默清空，<strong>只能存无状态临时缓冲区（如 <code>*bytes.Buffer</code>），绝不能存 TCP / 数据库长连接</strong>；② 归还或重新取用时要重置逻辑状态。<code>bytes.Buffer.Reset()</code> 只把长度等状态归零，<strong>保留底层字节，不会安全擦除敏感数据</strong>；含敏感内容的缓冲区需按数据生命周期处理，也可选择不放回池。归还后不得继续持有并访问其字节切片。见 <a href="https://pkg.go.dev/bytes#Buffer.Reset">Reset 文档</a>。</li>
       </ul>
     </div>
   </div>
@@ -223,7 +231,7 @@
   <details class="plop-drawer">
     <summary>03. M 寻找可执行 G 的完整优先级顺序是什么？为什么要每 61 次查一次全局队列？</summary>
     <div class="drawer-body">
-      <p>顺序：① 每调度 <strong>61 次</strong>（<code>schedtick % 61 == 0</code>）先加锁从全局队列 <code>sched.runq</code> 拿 1 个 G；② 查本地最高优槽位 <code>P.runnext</code>；③ 查本地环形队列 <code>P.runq</code>；④ 从全局队列批量转移一部分到本地；⑤ 非阻塞检查 <code>netpoller</code> 网络就绪协程；⑥ <strong>Work Stealing</strong>：随机遍历其他 P 四轮，从对方 <code>runq</code> 尾部偷走一半。选 61 是为了防止两个本地协程互相唤醒把全局队列饿死，且质数 61 不会与 2 的幂次业务循环步长共振。</p>
+      <p>顺序：① 每调度 <strong>61 次</strong>（<code>schedtick % 61 == 0</code>）先加锁从全局队列 <code>sched.runq</code> 拿 1 个 G；② 查本地最高优槽位 <code>P.runnext</code>；③ 查本地环形队列 <code>P.runq</code>；④ 从全局队列批量转移一部分到本地；⑤ 非阻塞检查 <code>netpoller</code> 网络就绪协程；⑥ <strong>Work Stealing</strong>：随机遍历其他 P 四轮，从对方 <code>runqhead</code> 一侧取走约一半。选 61 是为了防止两个本地协程互相唤醒把全局队列饿死，且质数 61 不会与 2 的幂次业务循环步长共振。</p>
     </div>
   </details>
 
@@ -265,7 +273,7 @@
   <details class="plop-drawer">
     <summary>09. defer 的执行顺序、参数求值时机以及为什么 Go 1.14 之后 defer 几乎没有性能开销？</summary>
     <div class="drawer-body">
-      <p>① 多个 <code>defer</code> 按 LIFO 栈序执行；② <code>defer</code> 函数的参数在<strong>执行到 <code>defer</code> 注册语句当场求值复制</strong>（闭包除外）；③ <code>return x</code> 先给返回值赋值、再跑 <code>defer</code>（可修改命名返回值）、最后 RET。Go 1.14 引入<strong>开放编码（Open-coded Defer）</strong>：当函数内 <code>defer &lt;= 8</code> 且不在循环中时，直接用栈上 1 字节位掩码记录并在函数尾部内联展开，耗时从 35ns 降至 ~1ns。</p>
+      <p>① 多个 <code>defer</code> 按 LIFO 栈序执行；② <code>defer</code> 函数的参数在<strong>执行到 <code>defer</code> 注册语句当场求值复制</strong>（闭包的显式实参也当场求值；函数体内读取捕获变量是在延迟执行时）；③ <code>return x</code> 先给返回值赋值、再跑 <code>defer</code>（可修改命名返回值）、最后 RET。Go 1.14 引入<strong>开放编码（Open-coded Defer）</strong>：当函数内 <code>defer &lt;= 8</code> 且不在循环中时，直接用栈上 1 字节位掩码记录并在函数尾部内联展开，耗时从 35ns 降至 ~1ns。</p>
     </div>
   </details>
 
@@ -307,7 +315,7 @@
   <details class="plop-drawer">
     <summary>15. 为什么三色标记并发 GC 会出现漏标？Go 1.8 的混合写屏障是如何解决的？</summary>
     <div class="drawer-body">
-      <p>并发标记期间，若用户协程同时满足<strong>“① 黑色对象新增指向白色对象的引用”</strong>且<strong>“② 灰色对象断开了通往该白色对象的全部路径”</strong>，该存活白对象就会被漏标误删。Go 1.8 引入<strong>混合写屏障（Hybrid Write Barrier）</strong>：在堆指针赋值 <code>*slot = ptr</code> 时，同时将旧引用 <code>*slot</code> 染灰（Yuasa 删除屏障）并将新引用 <code>ptr</code> 染灰（Dijkstra 插入屏障），同时规定 GC 期间栈上所有对象及新建栈对象均为黑色，从而免去了 GC 结束前 STW 重新扫描栈的开销，把 STW 压进亚毫秒级。</p>
+      <p>并发标记期间，若用户协程同时满足<strong>“① 黑色对象新增指向白色对象的引用”</strong>且<strong>“② 灰色对象断开了通往该白色对象的全部路径”</strong>，该存活白对象就会被漏标误删。Go 1.8 引入<strong>混合写屏障（Hybrid Write Barrier）</strong>：在堆指针赋值 <code>*slot = ptr</code> 时，同时将旧引用 <code>*slot</code> 染灰（Yuasa 删除屏障）并将新引用 <code>ptr</code> 染灰（Dijkstra 插入屏障），每个协程栈在被扫描后才变黑，扫描发现的堆对象进入标记流程；并发标记期间新分配的堆对象直接标黑。理论上插入屏障在灰栈阶段必需，实现可保守地无条件保护新引用。以上机制免去标记结束时的全量重扫栈，实际 STW 时长仍受工作负载等因素影响。</p>
     </div>
   </details>
 
@@ -328,7 +336,7 @@
   <details class="plop-drawer">
     <summary>18. sync.Pool 的底层结构和优缺点是什么？能拿它当数据库连接池用吗？</summary>
     <div class="drawer-body">
-      <p><code>sync.Pool</code> 用于缓存可复用的临时对象（如 <code>bytes.Buffer</code>、切片段）以减轻堆分配与 GC 压力。底层为每个 P 维护无锁的 <code>poolLocal (private + shared)</code> 并通过 <code>victim</code> 受害者缓存跨越两轮 GC 平滑释放。<strong>不能当数据库连接池或带状态缓存用</strong>，因为 Pool 中的对象没有任何生命周期承诺，会在 GC 时被运行时静默回收清理，且取出复用前必须手动调用 <code>Reset()</code> 清空脏数据。</p>
+      <p><code>sync.Pool</code> 用于缓存可复用的临时对象（如 <code>bytes.Buffer</code>、切片段）以减轻堆分配与 GC 压力。底层为每个 P 维护无锁的 <code>poolLocal (private + shared)</code> 并通过 <code>victim</code> 受害者缓存跨越两轮 GC 平滑释放。<strong>不能当数据库连接池或带状态缓存用</strong>，因为 Pool 中的对象没有任何生命周期承诺，会在 GC 时被运行时静默回收清理，且复用时需要重置逻辑状态；<code>Reset()</code> 不会擦除底层字节，敏感数据不能仅靠它清理。</p>
     </div>
   </details>
 </div>

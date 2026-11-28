@@ -83,7 +83,7 @@
         <summary>08. 每次发版滚动更新容器时，总有几十个正在执行中的接口报 502 错误或数据库事务只跑了一半，怎么做到无感平滑发版？</summary>
         <div class="drawer-body">
           <p><strong>原因</strong>：进程未捕获 <code>SIGTERM</code> 信号做优雅停机，收到信号直接硬退出切断了在途连接。<br>
-          <strong>解法</strong>：① 用 <code>signal.NotifyContext</code> 监听 <code>SIGINT / SIGTERM</code>；② 收到信号后先把就绪探针 <code>/readyz</code> 置为 <code>503</code> 让网关摘流，随后调用 <code>srv.Shutdown(drainCtx)</code> 停止接收新连接并留出 <code>10~15 秒</code> 让正在跑的在途请求执行完毕；③ 等 <code>Shutdown</code> 返回后，再依次关闭 MQ 消费者和 MySQL / Redis 连接池（回顾 <a href="#graceful-shutdown">08.3</a>）。</p>
+          <strong>解法</strong>：① 用 <code>signal.NotifyContext</code> 监听 <code>SIGINT / SIGTERM</code>；② 收到信号后先把就绪探针 <code>/readyz</code> 置为 <code>503</code> 让网关摘流，随后调用 <code>srv.Shutdown(drainCtx)</code> 停止接收新连接并留出 <code>10~15 秒</code> 让正在跑的在途请求执行完毕；③ 检查 <code>Shutdown</code> 返回值；超时则记录未完成排水并按策略 <code>Close()</code> 强制关闭，不能宣称所有请求已完成；④ 通知并等待 MQ/后台任务退出，再关闭 MySQL / Redis 连接池。摘流传播与全部清理时间需计入平台停机宽限期，交易还需幂等与持久化兜底（回顾 <a href="#graceful-shutdown">08.3</a>）。</p>
         </div>
       </details>
 

@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>从零搭起一个符合工业界 <code>cmd / internal / pkg</code> 规范的 Go 后端工程，配齐环境变量配置、<code>log/slog</code> 结构化日志、健康探针与零丢单优雅停机，写好表格驱动单测与接口测试，并通过多阶段 Docker 打包出 20MB 小镜像上线与用 <code>pprof</code> 排障。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>从零搭起一个符合工业界 <code>cmd / internal / pkg</code> 规范的 Go 后端工程，配齐环境变量配置、<code>log/slog</code> 结构化日志、健康探针与带超时兜底的优雅停机，写好表格驱动单测与接口测试，并通过多阶段 Docker 打包出 20MB 小镜像上线与用 <code>pprof</code> 排障。
 </div>
 
 <!-- 08.1 · Go Modules 依赖管理与标准分层目录（cmd / internal / pkg） -->
@@ -122,14 +122,14 @@ $ go mod edit -replace github.com/gin-gonic/gin=../my-local-gin &amp;&amp; go mo
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 08.2 配置与环境变量、结构化日志 <code>log/slog</code>（Go 1.21+）</h3>
 
   <p>
-    <strong>① 配置加载原则：</strong>非敏感默认项（端口、超时时间）放进 <code>YAML（YAML Ain't Markup Language，可读配置数据格式）</code> 文件，<strong>数据库密码、JWT 密钥等敏感凭证一律通过环境变量覆盖注入，并在启动第一秒校验必填项（缺了直接报错拒绝启动）</strong>。<br>
+    <strong>① 配置加载原则：</strong>非敏感默认项（端口、超时时间）放进 <code>YAML（YAML Ain't Markup Language，可读配置数据格式）</code> 文件，<strong>数据库密码、JWT 密钥等敏感凭证一律通过环境变量覆盖注入，并在启动时校验必填项（缺了直接报错拒绝启动）</strong>。下面 <code>LoadConfig("")</code> 显式使用默认值与环境变量；传入非空路径时，文件缺失、权限不足或解析失败都返回错误。JWT 密钥使用至少 32 字节的随机数据，不把长度检查当作随机性保证。<br>
     <strong>② 结构化日志：</strong>旧版 <code>fmt.Println / log.Printf</code> 打出的是纯文本，线上日志平台没法按 <code>order_id</code> 或 <code>latency_ms</code> 过滤聚合。从 <strong>Go 1.21</strong> 起，标准库内置了高性能结构化日志包 <strong><code>log/slog</code></strong>，无需引入第三方库即可在本地输出易读文本、在生产容器输出标准单行 JSON（超高吞吐场景也可搭配社区的 <code>uber-go/zap</code>）：
   </p>
 
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> config_load.go · YAML 文件 + 环境变量覆盖 + 启动必填校验 [Go 1.22+]</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> config_load.go · YAML 文件 + 环境变量覆盖 + 显式配置读取校验 [Go 1.22+]</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-eng-cfg', this)">复制代码</button>
       </div>
       <pre class="plop-code-pre" id="code-eng-cfg"><code><span class="c-cm">// go get gopkg.in/yaml.v3</span>
@@ -153,7 +153,12 @@ $ go mod edit -replace github.com/gin-gonic/gin=../my-local-gin &amp;&amp; go mo
 
 <span class="c-kw">func</span> <span class="c-fn">LoadConfig</span>(path <span class="c-fn">string</span>) (*Config, <span class="c-fn">error</span>) {
     cfg := &amp;Config{Env: <span class="c-str">"dev"</span>, HTTPAddr: <span class="c-str">":8080"</span>}
-    <span class="c-kw">if</span> raw, err := os.<span class="c-fn">ReadFile</span>(path); err == <span class="c-kw">nil</span> {
+    <span class="c-cm">// path 为空表示显式使用默认值与环境变量；指定了文件就必须能读取。</span>
+    <span class="c-kw">if</span> path != <span class="c-str">""</span> {
+        raw, err := os.<span class="c-fn">ReadFile</span>(path)
+        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> <span class="c-kw">nil</span>, fmt.<span class="c-fn">Errorf</span>(<span class="c-str">"读取配置失败: %w"</span>, err)
+        }
         <span class="c-kw">if</span> err := yaml.<span class="c-fn">Unmarshal</span>(raw, cfg); err != <span class="c-kw">nil</span> {
             <span class="c-kw">return</span> <span class="c-kw">nil</span>, fmt.<span class="c-fn">Errorf</span>(<span class="c-str">"解析配置失败: %w"</span>, err)
         }
@@ -163,8 +168,8 @@ $ go mod edit -replace github.com/gin-gonic/gin=../my-local-gin &amp;&amp; go mo
     cfg.DBDSN = cmp.<span class="c-fn">Or</span>(os.<span class="c-fn">Getenv</span>(<span class="c-str">"DB_DSN"</span>), cfg.DBDSN)
     cfg.JWTSecret = os.<span class="c-fn">Getenv</span>(<span class="c-str">"JWT_SECRET"</span>)
 
-    <span class="c-kw">if</span> cfg.DBDSN == <span class="c-str">""</span> || <span class="c-fn">len</span>(cfg.JWTSecret) &lt; 16 {
-        <span class="c-kw">return</span> <span class="c-kw">nil</span>, errors.<span class="c-fn">New</span>(<span class="c-str">"缺少 DB_DSN 或 JWT_SECRET 长度不足 16 位"</span>)
+    <span class="c-kw">if</span> cfg.DBDSN == <span class="c-str">""</span> || <span class="c-fn">len</span>(cfg.JWTSecret) &lt; 32 {
+        <span class="c-kw">return</span> <span class="c-kw">nil</span>, errors.<span class="c-fn">New</span>(<span class="c-str">"缺少 DB_DSN 或 JWT_SECRET 长度不足 32 字节"</span>)
     }
     <span class="c-kw">return</span> cfg, <span class="c-kw">nil</span>
 }
@@ -206,12 +211,12 @@ $ go mod edit -replace github.com/gin-gonic/gin=../my-local-gin &amp;&amp; go mo
 <!-- 08.3 · 健康检查与优雅停机 -->
 <div class="wb-card" id="graceful-shutdown" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 08.3 · 上线零抖动：存活/就绪双探针（<code>/healthz</code> &amp; <code>/readyz</code>）与 <code>SIGTERM</code> 优雅停机</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 08.3 · 服务生命周期：存活/就绪双探针（<code>/healthz</code> &amp; <code>/readyz</code>）与 <code>SIGTERM</code> 优雅停机</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 08.3 健康检查与优雅停机（Graceful Shutdown）</h3>
 
   <p>
     如果只写一行 <code>http.ListenAndServe(":8080", mux)</code> 上线，会埋下两个生产事故隐患：① 它底层没有配 <code>ReadHeaderTimeout</code>，容易被慢速连接攻击（Slowloris）占满句柄；② 每次发版滚动重启容器时，Kubernetes 发送 <code>SIGTERM</code> 信号会直接把正在执行一半的扣款请求硬生生掐断，前端收到一堆 <code>502</code>。<br>
-    下面是一份可直接复制当项目骨架的<strong>生产级 <code>main.go</code> 启动与优雅停机完整模板</strong>：
+    下面的 <code>main.go</code> 模板会在监听失败时退出，并区分排水完成与超时强制关闭。优雅停机只能尽量保护预算内的在途请求，交易可靠性还需要幂等与持久化机制。Kubernetes 的摘流传播需要时间，应结合网关和 <code>preStop</code> 配置，并让 <code>terminationGracePeriodSeconds</code> 覆盖摘流、排水及资源清理预算：
   </p>
 
   <div class="plop-code-box">
@@ -224,34 +229,36 @@ $ go mod edit -replace github.com/gin-gonic/gin=../my-local-gin &amp;&amp; go mo
 <span class="c-kw">import</span> (
     <span class="c-str">"context"</span>
     <span class="c-str">"errors"</span>
+    <span class="c-str">"fmt"</span>
     <span class="c-str">"log/slog"</span>
     <span class="c-str">"net/http"</span>
+    <span class="c-str">"os"</span>
     <span class="c-str">"os/signal"</span>
     <span class="c-str">"sync/atomic"</span>
     <span class="c-str">"syscall"</span>
     <span class="c-str">"time"</span>
 )
 
-<span class="c-kw">func</span> <span class="c-fn">main</span>() {
+<span class="c-kw">func</span> run() <span class="c-fn">error</span> {
     <span class="c-kw">var</span> shuttingDown atomic.Bool
-    mux := http.<span class="c-fn">NewServeMux</span>()
+    mux := http.NewServeMux()
 
     <span class="c-cm">// 1. 存活探针 /healthz：只检查进程没死锁（千万别在这里 Ping 数据库，否则 DB 抖一下会导致所有容器集体重启雪崩！）</span>
-    mux.<span class="c-fn">HandleFunc</span>(<span class="c-str">"GET /healthz"</span>, <span class="c-kw">func</span>(w http.ResponseWriter, _ *http.Request) {
-        w.<span class="c-fn">WriteHeader</span>(http.StatusOK)
-        _, _ = w.<span class="c-fn">Write</span>([]<span class="c-fn">byte</span>(<span class="c-str">"ok"</span>))
+    mux.HandleFunc(<span class="c-str">"GET /healthz"</span>, <span class="c-kw">func</span>(w http.ResponseWriter, _ *http.Request) {
+        w.WriteHeader(http.StatusOK)
+        _, _ = w.Write([]<span class="c-fn">byte</span>(<span class="c-str">"ok"</span>))
     })
-    <span class="c-cm">// 2. 就绪探针 /readyz：决定负载均衡是否把新流量打进来；收到停机信号瞬间立刻返回 503 摘流</span>
-    mux.<span class="c-fn">HandleFunc</span>(<span class="c-str">"GET /readyz"</span>, <span class="c-kw">func</span>(w http.ResponseWriter, _ *http.Request) {
-        <span class="c-kw">if</span> shuttingDown.<span class="c-fn">Load</span>() {
-            http.<span class="c-fn">Error</span>(w, <span class="c-str">"shutting down"</span>, http.StatusServiceUnavailable)
+    <span class="c-cm">// 2. 就绪探针 /readyz：停机标志置位后返回 503；摘流传播仍需平台配合</span>
+    mux.HandleFunc(<span class="c-str">"GET /readyz"</span>, <span class="c-kw">func</span>(w http.ResponseWriter, _ *http.Request) {
+        <span class="c-kw">if</span> shuttingDown.Load() {
+            http.Error(w, <span class="c-str">"shutting down"</span>, http.StatusServiceUnavailable)
             <span class="c-kw">return</span>
         }
-        w.<span class="c-fn">WriteHeader</span>(http.StatusOK)
+        w.WriteHeader(http.StatusOK)
     })
-    mux.<span class="c-fn">HandleFunc</span>(<span class="c-str">"GET /tasks/{id}"</span>, <span class="c-kw">func</span>(w http.ResponseWriter, r *http.Request) {
-        w.<span class="c-fn">Header</span>().<span class="c-fn">Set</span>(<span class="c-str">"Content-Type"</span>, <span class="c-str">"application/json"</span>)
-        _, _ = w.<span class="c-fn">Write</span>([]<span class="c-fn">byte</span>(<span class="c-str">`{"id":"`</span> + r.<span class="c-fn">PathValue</span>(<span class="c-str">"id"</span>) + <span class="c-str">`"}`</span>))
+    mux.HandleFunc(<span class="c-str">"GET /tasks/{id}"</span>, <span class="c-kw">func</span>(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set(<span class="c-str">"Content-Type"</span>, <span class="c-str">"application/json"</span>)
+        _, _ = w.Write([]<span class="c-fn">byte</span>(<span class="c-str">`{"id":"`</span> + r.PathValue(<span class="c-str">"id"</span>) + <span class="c-str">`"}`</span>))
     })
 
     <span class="c-cm">// 3. 显式初始化 http.Server 并补齐防慢连接超时</span>
@@ -265,25 +272,45 @@ $ go mod edit -replace github.com/gin-gonic/gin=../my-local-gin &amp;&amp; go mo
     }
 
     <span class="c-cm">// 4. 监听 Ctrl+C (SIGINT) 与容器平台停机信号 (SIGTERM)</span>
-    stopCtx, stop := signal.<span class="c-fn">NotifyContext</span>(context.<span class="c-fn">Background</span>(), syscall.SIGINT, syscall.SIGTERM)
-    <span class="c-kw">defer</span> <span class="c-fn">stop</span>()
+    stopCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+    <span class="c-kw">defer</span> stop()
 
+    serveErr := make(chan <span class="c-fn">error</span>, 1)
     <span class="c-kw">go</span> <span class="c-kw">func</span>() {
-        slog.<span class="c-fn">Info</span>(<span class="c-str">"HTTP server listening"</span>, <span class="c-str">"addr"</span>, srv.Addr)
-        <span class="c-cm">// 正常调 Shutdown 时 ListenAndServe 会返回 http.ErrServerClosed，它不是故障！</span>
-        <span class="c-kw">if</span> err := srv.<span class="c-fn">ListenAndServe</span>(); err != <span class="c-kw">nil</span> &amp;&amp; !errors.<span class="c-fn">Is</span>(err, http.ErrServerClosed) {
-            slog.<span class="c-fn">Error</span>(<span class="c-str">"listen failed"</span>, <span class="c-str">"err"</span>, err)
-        }
+        slog.Info(<span class="c-str">"HTTP server starting"</span>, <span class="c-str">"addr"</span>, srv.Addr)
+        serveErr &lt;- srv.ListenAndServe()
     }()
 
-    &lt;-stopCtx.<span class="c-fn">Done</span>() <span class="c-cm">// 阻塞等待停机信号</span>
-    shuttingDown.<span class="c-fn">Store</span>(<span class="c-kw">true</span>)
-    slog.<span class="c-fn">Info</span>(<span class="c-str">"收到停机信号：停止接收新请求，等待在途请求最多 10 秒处理完毕..."</span>)
+    <span class="c-kw">select</span> {
+    <span class="c-kw">case</span> err := &lt;-serveErr:
+        <span class="c-cm">// 端口占用等启动失败必须传回主协程，不能只打日志后继续等待信号。</span>
+        <span class="c-kw">return</span> fmt.Errorf(<span class="c-str">"HTTP 监听异常退出: %w"</span>, err)
+    <span class="c-kw">case</span> &lt;-stopCtx.Done():
+    }
+    stop() <span class="c-cm">// 恢复信号默认处理，第二次 Ctrl+C 可强制退出</span>
+    shuttingDown.Store(<span class="c-kw">true</span>)
+    slog.Info(<span class="c-str">"收到停机信号，等待在途 HTTP 请求最多 10 秒完成"</span>)
 
-    drainCtx, cancel := context.<span class="c-fn">WithTimeout</span>(context.<span class="c-fn">Background</span>(), 10*time.Second)
-    <span class="c-kw">defer</span> <span class="c-fn">cancel</span>()
-    _ = srv.<span class="c-fn">Shutdown</span>(drainCtx) <span class="c-cm">// 1. 先停 HTTP 入口等在途请求跑完 -&gt; 2. 紧接着在此处关闭 MQ 消费者与 DB/Redis 连接池</span>
-    slog.<span class="c-fn">Info</span>(<span class="c-str">"服务已平滑退出"</span>)
+    drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    <span class="c-kw">defer</span> cancel()
+    <span class="c-kw">if</span> err := srv.Shutdown(drainCtx); err != <span class="c-kw">nil</span> {
+        slog.Error(<span class="c-str">"HTTP 排水未完成，强制关闭连接"</span>, <span class="c-str">"err"</span>, err)
+        closeErr := srv.Close()
+        <span class="c-kw">return</span> errors.Join(fmt.Errorf(<span class="c-str">"HTTP 排水失败: %w"</span>, err), closeErr)
+    }
+    <span class="c-kw">if</span> err := &lt;-serveErr; !errors.Is(err, http.ErrServerClosed) {
+        <span class="c-kw">return</span> fmt.Errorf(<span class="c-str">"HTTP 监听异常退出: %w"</span>, err)
+    }
+    <span class="c-cm">// 有 MQ/后台任务时还需通知并等待其退出，最后关闭 DB/Redis 连接池。</span>
+    slog.Info(<span class="c-str">"HTTP 在途请求已完成，排水结束"</span>)
+    <span class="c-kw">return</span> <span class="c-kw">nil</span>
+}
+
+<span class="c-kw">func</span> main() {
+    <span class="c-kw">if</span> err := run(); err != <span class="c-kw">nil</span> {
+        slog.Error(<span class="c-str">"服务退出失败"</span>, <span class="c-str">"err"</span>, err)
+        os.Exit(1) <span class="c-cm">// run 已返回，其 defer 已执行</span>
+    }
 }</code></pre>
   </div>
 </div>
@@ -436,7 +463,7 @@ $ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 08.6 线上排障：<code>pprof</code> 看 CPU、内存与协程</h3>
 
   <p>
-    Go 运行时内置了几乎零平时开销的采样剖析器 <strong><code>net/http/pprof</code></strong>。<strong>安全前提：只在仅限本机或内网运维访问的独立管理端口（如 <code>127.0.0.1:6060</code>）挂载 <code>pprof</code>，绝不要挂在对外公网业务 <code>mux</code> 上</strong>。遇到线上告警时直接按症状对照执行：
+    Go 提供内置的采样剖析工具 <strong><code>net/http/pprof</code></strong>。<strong>安全前提：只在仅限本机或内网运维访问的独立管理端口（如 <code>127.0.0.1:6060</code>）挂载 <code>pprof</code>，绝不要挂在对外公网业务 <code>mux</code> 上</strong>。遇到线上告警时直接按症状对照执行：
   </p>
 
   <div class="table-wrap" style="margin-bottom:12px;">
@@ -452,7 +479,7 @@ $ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
         <tr>
           <td><strong>1. CPU 飙到 100%</strong></td>
           <td><code>go tool pprof -http=:9090 http://127.0.0.1:6060/debug/pprof/profile?seconds=30</code></td>
-          <td>采样 30 秒打开浏览器切到 <strong>Flame Graph（火焰图）</strong>：横向越宽的平顶框就是吃掉最多 CPU 的函数（常见于死循环、灾难回溯正则、巨型 JSON 反复序列化）。</td>
+          <td>采样 30 秒打开浏览器切到 <strong>Flame Graph（火焰图）</strong>：横向越宽的平顶框就是吃掉最多 CPU 的函数（常见于死循环、对超长文本反复执行正则匹配、巨型 JSON 反复序列化）。</td>
         </tr>
         <tr>
           <td><strong>2. 内存持续上涨 / GC 频繁</strong></td>
@@ -462,7 +489,7 @@ $ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
         <tr>
           <td><strong>3. 协程数暴涨 / 接口全卡死</strong></td>
           <td><code>go tool pprof -http=:9090 http://127.0.0.1:6060/debug/pprof/goroutine</code><br>（或直接浏览器打开 <code>.../goroutine?debug=1</code>）</td>
-          <td>一眼看到「有 38000 个协程一模一样卡在某文件的第 86 行 <code>chan send</code> 或 <code>select</code> 或未设超时的 <code>http.Read</code>」，30 秒精准定位协程泄漏点。</td>
+          <td>一眼看到「有 38000 个协程一模一样卡在某文件的第 86 行 <code>chan send</code> 或 <code>select</code> 或未设超时的 <code>http.Read</code>」，先定位主要阻塞栈，再结合业务链路判断是否泄漏。</td>
         </tr>
       </tbody>
     </table>

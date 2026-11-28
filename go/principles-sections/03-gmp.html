@@ -131,7 +131,9 @@
   </div>
 
   <!-- Step 3: 手绘 SVG：GMP 调度模型全景图 -->
-  <svg viewBox="0 0 960 360" style="width:100%; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px; margin:14px 0;" role="img" aria-label="Go GMP 调度器全景图">
+  <svg viewBox="0 0 960 360" style="width:100%; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px; margin:14px 0;" role="img" aria-labelledby="go-gmp-scheduler-title go-gmp-scheduler-desc">
+    <title id="go-gmp-scheduler-title">GMP 调度队列与工作窃取</title>
+    <desc id="go-gmp-scheduler-desc">每个 P 管理本地运行队列，空闲 P 从其他队列头部取走部分任务以平衡负载。</desc>
 
     <!-- 顶部：全局队列 sched.runq 与 Netpoller -->
     <g transform="translate(24, 22)">
@@ -189,13 +191,13 @@
       <rect x="14" y="48" width="416" height="68" rx="8" fill="#FFFFFF" stroke="#D2381E" stroke-width="2" stroke-dasharray="5 3"/>
       <text x="24" y="70" fill="#D2381E" font-family="var(--font-mono)" font-size="11.5" font-weight="900">⚡ Work Stealing (工作窃取)：本地队列空了怎么办？</text>
       <text x="24" y="90" fill="var(--plop-ink-text)" font-size="11.2" font-weight="700">随机遍历其他 P（最多 4 轮），发现 P0 有 G，直接从 P0.runq</text>
-      <text x="24" y="106" fill="#D2381E" font-size="11.2" font-weight="900">尾部一次性偷走【一半 (Half)】的 G，实现多核负载均衡</text>
+      <text x="24" y="106" fill="#D2381E" font-size="11.2" font-weight="900">头部 (runqhead) 偷取约一半 G，平衡多核负载</text>
 
       <!-- Syscall Handoff 说明 -->
       <rect x="14" y="126" width="416" height="80" rx="8" fill="#FFFFFF" stroke="var(--plop-ink)" stroke-width="1.8"/>
       <text x="24" y="147" fill="var(--plop-ink)" font-family="var(--font-mono)" font-size="11.5" font-weight="900">🔄 Syscall Handoff (系统调用解绑移交)：</text>
-      <text x="24" y="167" fill="var(--plop-ink-text)" font-size="11" font-weight="700">• M1 陷入阻塞式 Syscall/CGO：P1 立即与 M1 解绑，转投空闲</text>
-      <text x="24" y="184" fill="var(--plop-ink-text)" font-size="11" font-weight="700">  线程 M2 继续跑其他 G，充分利用 CPU 核心算力</text>
+      <text x="24" y="167" fill="var(--plop-ink-text)" font-size="11" font-weight="700">• 系统调用期间 P 可被回收，交给其他 M 继续调度；</text>
+      <text x="24" y="184" fill="var(--plop-ink-text)" font-size="11" font-weight="700">  已知阻塞路径会主动移交，普通路径可由 sysmon 回收</text>
       <text x="24" y="200" fill="var(--plop-ink-soft)" font-size="10.8" font-weight="700">• M1 返回后：优先抢空闲 P 继续跑；抢不到则把 G 放全局队列休眠</text>
     </g>
 
@@ -215,8 +217,8 @@
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
       <div style="font-weight:900; font-size:14px; color:var(--plop-tomato); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 图解右半区：偷活干（Work Stealing）与解绑（Handoff）</div>
       <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.62;">
-        <li><strong>工作窃取（Work Stealing）</strong>：当 P1 的本地队列和全局队列都空了，它会随机挑另一个 P（如 P0），直接从对方 <code>runq</code> <strong>尾部一次性偷走一半的 G</strong>，避免有的核忙死、有的核闲置。</li>
-        <li><strong>系统调用移交（Syscall Handoff）</strong>：当线程 M1 因磁盘文件 IO 或 CGO 陷入内核阻塞时，<strong>P1 会与 M1 解绑</strong>，换一个空闲线程 M2 绑定继续跑队列里的其他 G；等 M1 从内核返回后优先抢空闲 P，抢不到就把 G 放进全局队列自己休眠。</li>
+        <li><strong>工作窃取（Work Stealing）</strong>：当 P1 的本地队列和全局队列都空了，它会随机挑另一个 P（如 P0），从对方 <code>runq</code> <strong>头部（<code>runqhead</code>）一次取走约一半 G</strong>，平衡各个 P 的可运行任务；实现见 <a href="https://go.dev/src/runtime/proc.go">运行时 <code>runqgrab</code></a>。</li>
+        <li><strong>系统调用移交（Syscall Handoff）</strong>：当线程 M1 因磁盘文件 IO 或 CGO 陷入内核阻塞时，<strong>P1 可以被回收并移交给其他 M</strong>；已知阻塞的路径可主动移交，普通系统调用进入 <code>_Psyscall</code> 后可由 <code>sysmon</code> 回收，不能笼统说所有系统调用都立即解绑；等 M1 从内核返回后优先抢空闲 P，抢不到就把 G 放进全局队列自己休眠。</li>
       </ul>
     </div>
   </div>
@@ -240,7 +242,7 @@
         <li><strong>查 P 本地队列（最快路径）</strong>：先拿优先槽 <code>P.runnext</code>，若为空再从本地无锁环形队列 <code>P.runq</code> 队头取。</li>
         <li><strong>全局队列批量搬迁</strong>：本地彻底空了，加锁从全局队列 <code>sched.runq</code> 搬一批到本地。</li>
         <li><strong>检查网络轮询器 <code>netpoller</code></strong>：非阻塞询问 <code>epoll/kqueue</code> 是否有刚就绪的网络读写协程。</li>
-        <li><strong>Work Stealing 工作窃取</strong>：随机遍历其他 P，从对方队列尾部偷走一半 G；全偷不到才将 M 休眠。</li>
+        <li><strong>Work Stealing 工作窃取</strong>：随机遍历其他 P，从对方队列头部取走约一半 G；全偷不到才将 M 休眠。</li>
       </ol>
     </div>
 

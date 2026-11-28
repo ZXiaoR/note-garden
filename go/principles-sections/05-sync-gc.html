@@ -289,19 +289,21 @@ fmt.<span class="c-fn">Println</span>(total.<span class="c-fn">Load</span>()) <s
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 05.4 并发三色标记法、漏标充要条件与 Go 1.8 混合写屏障（Hybrid Write Barrier） <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#go-intro">实战篇 00.1</a> 与 <a href="index.html#pprof-troubleshoot">08.6</a> —— 业务协程与 GC 并发运行期间指针引用随时在变，Go 如何防止存活对象被误删，并把 STW（Stop-The-World，全局暂停）压在 <code>0.5ms</code> 以内？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#go-intro">实战篇 00.1</a> 与 <a href="index.html#pprof-troubleshoot">08.6</a> —— 业务协程与 GC 并发运行期间指针引用随时在变，Go 如何防止存活对象被误删，并通过缩短 STW（Stop-The-World，全局暂停）降低请求延迟？
   </p>
 
   <!-- Step 1 & 2: 场景与三色概念 -->
   <p>
-    <strong>① 场景说明：</strong>如果垃圾回收（GC）时把所有业务协程暂停（STW），大内存服务一卡就是几十毫秒。Go 为了把 STW 控制在 <code>0.5ms</code> 以内，采用<strong>并发三色标记清除法（业务协程与 GC 线程同时跑）</strong>。GC 把堆上所有对象按扫描进度分为三种颜色：<br>
+    <strong>① 场景说明：</strong>如果垃圾回收（GC）时把所有业务协程暂停（STW），大内存服务一卡就是几十毫秒。Go 为缩短 STW，采用<strong>并发三色标记清除法（业务协程与 GC 线程同时跑）</strong>。GC 把堆上所有对象按扫描进度分为三种颜色：<br>
     • <strong>⚪ 白色（未访问 / 候选垃圾）</strong>：GC 开始时所有对象都是白色；等全部扫描结束还保持白色的对象，就会被当作垃圾回收。<br>
     • <strong>🔘 灰色（待扫描波面队列）</strong>：自己已经被发现存活了，但它内部指向的子对象还没扫描完。<br>
-    • <strong>⚫ 黑色（确认存活）</strong>：自己存活，且它指向的所有子对象也全都扫完了，GC 不会再回头扫它。
+    • <strong>⚫ 黑色（确认存活）</strong>：该对象自身的指针字段已扫描，其引用对象已经被发现，但可能仍为灰色、等待后续扫描。黑色不代表所有后代都已扫描完毕。
   </p>
 
   <!-- Step 3: 手绘 SVG：三色标记与混合写屏障 -->
-  <svg viewBox="0 0 950 280" style="width:100%; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px; margin:14px 0;" role="img" aria-label="Go GC 三色标记与混合写屏障图解">
+  <svg viewBox="0 0 950 280" style="width:100%; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px; margin:14px 0;" role="img" aria-labelledby="go-gc-barrier-title go-gc-barrier-desc">
+    <title id="go-gc-barrier-title">Go GC 三色标记与混合写屏障</title>
+    <desc id="go-gc-barrier-desc">三色标记结合新旧引用保护，协程栈扫描后变黑，以免去标记结束时的全量重扫栈。</desc>
 
     <!-- 左侧：三色定义 -->
     <g transform="translate(22, 22)">
@@ -319,7 +321,7 @@ fmt.<span class="c-fn">Println</span>(total.<span class="c-fn">Load</span>()) <s
 
       <circle cx="34" cy="184" r="14" fill="#182B69" stroke="var(--plop-ink)" stroke-width="2"/>
       <text x="58" y="180" fill="var(--plop-ink-text)" font-size="12" font-weight="900">黑色对象（确认存活）</text>
-      <text x="58" y="196" fill="var(--plop-ink-soft)" font-size="11" font-weight="700">自身与子引用全扫完，不再重复扫描</text>
+      <text x="58" y="196" fill="var(--plop-ink-soft)" font-size="11" font-weight="700">自身字段已扫，引用对象可仍为灰</text>
     </g>
 
     <!-- 中部：并发漏标（误删存活对象）的两个充要条件 -->
@@ -360,11 +362,11 @@ fmt.<span class="c-fn">Println</span>(total.<span class="c-fn">Load</span>()) <s
       <text x="20" y="100" fill="var(--plop-ink-text)" font-family="var(--font-mono)" font-size="10.8" font-weight="800">shade(ptr)   <tspan fill="var(--plop-ink)">// ② 新引用标灰(插入屏障)</tspan></text>
       <text x="20" y="117" fill="var(--plop-ink-text)" font-family="var(--font-mono)" font-size="10.8" font-weight="800">*slot = ptr  <tspan fill="var(--plop-ink-soft)">// ③ 完成堆指针赋值</tspan></text>
 
-      <text x="14" y="145" fill="var(--plop-ink-text)" font-size="11" font-weight="800">★ 配合两条栈规则（为什么栈上不挂写屏障？）：</text>
-      <text x="14" y="164" fill="var(--plop-ink-text)" font-size="10.8" font-weight="700">• 栈操作极高频，给栈挂写屏障会让程序变慢；</text>
-      <text x="14" y="182" fill="var(--plop-ink-text)" font-size="10.8" font-weight="700">• 混合屏障规定：GC 开始时栈上可达对象全标黑，</text>
-      <text x="14" y="200" fill="#1F8A65" font-size="10.8" font-weight="900">  GC 期间栈上新分配对象直接生而为【黑】！</text>
-      <text x="14" y="218" fill="#D2381E" font-size="10.8" font-weight="900">  → 省去结束时 STW 重扫协程栈的几十毫秒！</text>
+      <text x="14" y="145" fill="var(--plop-ink-text)" font-size="11" font-weight="800">★ 协程栈扫描与新对象标记：</text>
+      <text x="14" y="164" fill="var(--plop-ink-text)" font-size="10.8" font-weight="700">• 当前栈帧的局部写通常省略写屏障；</text>
+      <text x="14" y="182" fill="var(--plop-ink-text)" font-size="10.8" font-weight="700">• 每个协程栈扫描完成后，才从灰栈变为黑栈；</text>
+      <text x="14" y="200" fill="#1F8A65" font-size="10.8" font-weight="900">  并发标记期间新分配的堆对象直接标黑。</text>
+      <text x="14" y="218" fill="#D2381E" font-size="10.8" font-weight="900">  → 免去标记结束时的全量重扫栈。</text>
     </g>
   </svg>
 
@@ -382,8 +384,8 @@ fmt.<span class="c-fn">Println</span>(total.<span class="c-fn">Load</span>()) <s
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 图解右侧：Go 1.8 混合写屏障是怎么省掉“重扫栈 STW”的？</div>
       <p style="font-size:13px; margin:0; line-height:1.62;">
-        因为协程栈上的局部变量读写太频繁，<strong>Go 不在栈上挂写屏障</strong>。在 Go 1.5~1.7（仅插入写屏障）中，如果栈上黑对象指向了堆上白对象，必须在 GC 结束前 <strong>STW 暂停全进程、重新把几万个协程栈扫一遍（耗时 10~100ms）</strong>。<br>
-        <strong>Go 1.8 混合写屏障</strong>规定：① GC 开始时把栈上对象全标黑，GC 期间栈上新建对象也<strong>一律直接标黑</strong>；② 只要<strong>堆上</strong>任何指针 <code>*slot = ptr</code> 发生修改，<strong>同时把被覆盖的旧对象 <code>*slot</code> 和新指向的对象 <code>ptr</code> 双双染灰</strong>。这样堆上白对象不可能躲进黑栈里漏标，省去了结束时的重扫栈 STW。
+        编译器通常省略对<strong>当前栈帧局部变量写入</strong>的写屏障。Go 1.5~1.7 使用插入写屏障时，栈上引用变化仍可能隐藏堆对象，需要在标记结束前 STW 重新扫描协程栈，暂停时长会随工作负载增加。<br>
+        <strong>Go 1.8 混合写屏障</strong>把删除屏障与插入屏障结合起来：覆盖堆指针前保护旧引用，写入新引用时也保护新引用。理论模型中，插入屏障在当前协程栈仍为灰色时必需；实现为简化检查，可无条件将新旧引用染灰。<strong>每个协程栈在扫描完成后才变黑</strong>，其可达堆对象会被发现并纳入标记；并发标记期间新分配的<strong>堆对象</strong>直接标黑。栈内局部变量不是独立的三色堆对象，无需把栈内局部变量分别染色。这些机制共同免去标记结束时的全量重扫栈。细节见 <a href="https://go.dev/src/runtime/mbarrier.go">运行时混合写屏障说明</a>。
       </p>
     </div>
   </div>
@@ -396,7 +398,7 @@ fmt.<span class="c-fn">Println</span>(total.<span class="c-fn">Load</span>()) <s
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.5 编译期逃逸分析、GC 触发阶段与 <code>GOGC + GOMEMLIMIT</code> 容器防 OOM 配置 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#deploy-docker">实战篇 08.5</a> 与 <a href="index.html#pprof-troubleshoot">08.6</a> —— 为什么 <code>pprof</code> 里 <code>alloc_space</code> 居高不下？在内存限制 2GB 的 Docker 容器里怎么配 <code>GOMEMLIMIT</code> 防止流量突刺触发 OOM Kill？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#deploy-docker">实战篇 08.5</a> 与 <a href="index.html#pprof-troubleshoot">08.6</a> —— 为什么 <code>pprof</code> 里 <code>alloc_space</code> 居高不下？在内存限制 8GiB 的 Docker 容器里怎么配 <code>GOMEMLIMIT</code> 防止流量突刺触发 OOM Kill？
   </p>
 
   <div class="wb-grid-2">
@@ -421,9 +423,9 @@ fmt.<span class="c-fn">Println</span>(total.<span class="c-fn">Load</span>()) <s
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:14px;">
       <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> GC 触发时机与容器防 OOM 配置（<code>GOMEMLIMIT</code>）</div>
       <ul style="margin:0; padding-left:18px; font-size:13.2px; line-height:1.65;">
-        <li><strong>两处亚毫秒 STW</strong>：一轮 GC 只在开始的 <strong>Mark Setup（开启写屏障，<code>~10-50μs</code>）</strong> 和结束的 <strong>Mark Termination（关闭写屏障，<code>~50-200μs</code>）</strong> 极短停顿；若并发标记期间业务分配过快，会触发 <strong>Mark Assist（辅助标记：分配快的协程顺带帮忙做一点 GC 标记）</strong>。</li>
-        <li><strong>为什么只靠 <code>GOGC=100</code> 在容器里会 OOM？</strong><code>GOGC=100</code> 表示“等当前堆比上次 GC 后的存活堆翻一倍（+100%）时触发下一轮 GC”。如果在 8GB 容器里存活堆涨到了 4.5GB，下次触发要等到 9GB——还没触发就被容器 OOM Kill 了！</li>
-        <li><strong>推荐配置（Go 1.19+）</strong>：保持 <code>GOGC=100</code>，同时设置软上限 <strong><code>GOMEMLIMIT=6.8GiB</code>（容器内存上限的 80%~85%）</strong>，逼近上限时会自动提前触发 GC。</li>
+        <li><strong>两处 STW</strong>：一轮 GC 只在开始的 <strong>Mark Setup（开启写屏障）</strong> 和结束的 <strong>Mark Termination（关闭写屏障）</strong> 暂停，实际时长受负载与调度等因素影响，并无固定亚毫秒保证；若并发标记期间业务分配过快，会触发 <strong>Mark Assist（辅助标记：分配快的协程顺带帮忙做一点 GC 标记）</strong>。</li>
+        <li><strong><code>GOGC</code> 决定堆目标：</strong>Go 1.18 起可近似写为 <code>堆目标 = 存活堆 + (存活堆 + GC 根集合) × GOGC / 100</code>。根集合包括协程栈和全局变量等扫描工作。运行时会<strong>提前启动并发标记，争取在达到目标前完成</strong>，不是等堆翻倍才开始 GC。<code>GOGC</code> 不感知容器的硬上限，且堆外内存、分配突刺和存活数据增长仍可能导致 OOM。</li>
+        <li><strong>配置起点（Go 1.19+）</strong>：例如容器限制为 <strong>8GiB</strong> 时，可先设 <code>GOGC=100 GOMEMLIMIT=6963MiB</code>（约 85%），再按压测结果调整。<code>GOMEMLIMIT</code> 只接受整数及可选单位，不能写 <code>6.8GiB</code>。它是 Go 运行时管理内存的<strong>软限制</strong>，不包含全部进程 RSS（Resident Set Size，常驻内存）；需为 C 库、外部映射等留余量，也无法保证不发生 OOM。参见 <a href="https://go.dev/doc/gc-guide">官方 GC 指南</a> 与 <a href="https://pkg.go.dev/runtime#hdr-Environment_Variables">运行时环境变量格式</a>。</li>
       </ul>
     </div>
   </div>
