@@ -1,0 +1,176 @@
+<!-- ====================================================================
+     PART 08: 综合场景自测（10 道真实排障题 + 15 题一句话速记表）
+     ==================================================================== -->
+<div class="wb-sec-header" id="quiz" style="background:var(--plop-bubblegum);">
+  <span class="wb-sec-num">08</span>
+  <span class="wb-sec-title">场景自测：10 道真实 Linux 排障题与 15 题一句话速记表</span>
+  <span class="plop-tag periwinkle">10 TROUBLESHOOTING CASES × 15 ONE-LINER CHEATSHEET</span>
+</div>
+
+<!-- 08.1 · 10 道线上综合场景排障题 -->
+<div class="wb-card" id="self-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.1 · 实战通关检验：合上前面章节，碰到下面 10 个真实报警你会先敲哪条命令？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.1 10 道 Linux 与操作系统综合场景自测题</h3>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 01 · 新同事一看服务器 <code>free -h</code> 里的 <code>free</code> 列只剩 210MB（总内存 16GB），吓得赶紧发群里说内存泄漏快满了，你怎么带他看？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">带他看同一行最右边的 <strong><code>available</code> 列</strong>！Linux 会把空闲物理内存借去当磁盘文件缓存（<code>buff/cache</code>），使 <code>free</code> 看起来很小；但只要应用需要申请内存，干净缓存页随时可秒级回收归还。如果 <code>available</code> 还有 10GB 且 Swap 的 <code>si/so</code> 为 0，说明内存非常充裕，完全没有泄漏（见 <a href="#virt-mem-free">04.1</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 02 · 线上日志目录报警磁盘 100% 满，你用 <code>rm -f app.log</code> 删掉了 30GB 大文件，为什么 <code>df -h</code> 还是显示 100%？怎么不重启服务立刻清空间？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为正在运行的业务进程仍然持有该文件的打开描述符 <code>fd</code>，<code>rm</code> 只删了目录项名字，底层 <code>inode</code> 引用计数未归零，磁盘块不会释放（可用 <code>sudo lsof +L1</code> 验证看到 <code>(deleted)</code>）。此时若已误敲 <code>rm</code>，需让服务重开日志句柄或滚动重启；以后清理正在写入的活跃大日志，一律用<strong>截断命令 <code>sudo truncate -s 0 app.log</code>（或 <code>: &gt; app.log</code>）</strong>，无需重启瞬间释放空间（见 <a href="#sc-disk-full">06.2</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 03 · 监控告警 4 核服务器 <code>Load Average</code> 飙到 28，但 <code>top</code> 里用户态 CPU <code>%us</code> 只有 3%，到底哪儿卡住了？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">Linux 的 <code>Load Average</code> 同时包含可运行 <code>R</code> 态和<strong>不可中断磁盘等待 <code>D</code> 态</strong>任务。<code>%us</code> 很低而 Load 极高，99% 是<strong>磁盘 I/O 或远程 NFS 存储卡死</strong>（此时 <code>top</code> 的 <code>%wa</code> 和 <code>vmstat 1</code> 的 <code>b</code> 列会显著升高）。接着跑 <code>iostat -xz 1</code> 看磁盘 <code>%util / await</code> 与 <code>pidstat -d 1</code> 抓出狂刷磁盘的进程（见 <a href="#sc-high-load">06.4</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 04 · 导出报表服务每到凌晨 3 点就无故退出，应用自己的日志文件里没有任何异常堆栈，怎么查清死因？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">先跑 <strong><code>sudo dmesg -T | grep -i -E "oom|killed process"</code></strong>（以及 <code>systemctl status 服务名</code>）。凌晨定时导出大报表极易把堆内存撑爆，触发内核 <code>OOM Killer</code> 发送不可捕获的 <code>SIGKILL (9)</code> 强杀进程，进程根本没有机会执行日志写入代码（见 <a href="#sc-oom-killer">06.5</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 05 · 你已经在 <code>/etc/security/limits.conf</code> 里配了 <code>nofile 65535</code>，为什么用 <code>systemctl start</code> 启动的网关压测到 1024 连接还是报 <code>Too many open files</code>？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 <code>/etc/security/limits.conf</code> 由 PAM 登录模块加载，只对交互式 SSH 登录会话生效，<strong><code>systemd</code> 托管的守护服务默认完全忽略它</strong>！可通过 <code>grep "Max open files" /proc/&lt;pid&gt;/limits</code> 核实，并在对应的 <code>.service</code> 文件 <code>[Service]</code> 段加上 <strong><code>LimitNOFILE=65535</code></strong>，执行 <code>daemon-reload</code> + <code>restart</code> 修复（见 <a href="#sc-too-many-files">06.3</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 06 · 把本机编译好的 Go 二进制 <code>scp</code> 传上服务器，直接敲 <code>./server</code> 报 <code>Permission denied</code>，同事顺手就要敲 <code>chmod 777 server</code>，你怎么纠正？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">禁止用 <code>777</code>（会让机器上任何低权限进程都有权篡改该可执行文件植入木马）。标准做法是确保文件属主归属专用运行账号（<code>chown appuser:appuser server</code>），并赋予 <strong><code>chmod 755 server</code>（或 <code>chmod +x</code>）</strong> 即可（见 <a href="#rwx-chmod">02.1</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 07 · 发版脚本停止旧进程时直接写了 <code>kill -9 $PID</code>，上线后用户偶尔投诉支付回调报“连接被重置”甚至丢半截文件，怎么改？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><code>kill -9 (SIGKILL)</code> 由内核直接断电式终结进程，在途请求与缓冲区来不及收尾。发版停机一律先发 <strong><code>kill -15 (SIGTERM)</code></strong>（或由 <code>systemd / docker stop</code> 托管），代码内监听 <code>SIGTERM</code> 停止接收新请求、排空在途事务后再退出，仅超时兜底才发 <code>SIGKILL</code>（见 <a href="#ps-signal">03.2</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 08 · 为什么单线程的 Redis 和 Node.js 不用开一万个线程，也能在 Linux 上同时挂着一万个空闲长连接而不卡？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">靠内核的 <strong>I/O 多路复用 <code>epoll</code></strong>：把一万个 Socket <code>fd</code> 托管在内核红黑树上，没有数据到达时线程休眠不占 CPU；只有真正收到网络包的少数几个活跃连接会被网卡中断回调放进内核就绪链表唤醒线程处理，时间复杂度只跟“活跃连接数”成正比而非总连接数（见 <a href="#port-epoll">04.3</a> 与 <a href="principles.html#epoll">原理篇 07.3</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">场景 09 · 服务在本机敲 <code>curl 127.0.0.1:3000</code> 通的，云安全组和主机防火墙也都放行了 3000 端口，外部机器就是连不上报 <code>Connection refused</code>，哪儿没配对？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">敲 <code>sudo ss -lntp 'sport = :3000'</code> 看监听地址！服务代码绑定在了本地回环地址 <code>127.0.0.1:3000</code>，只收本机内部流量；改成监听 <code>0.0.0.0:3000</code> 即可接收外部网卡流量（见 <a href="#port-epoll">04.3</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">场景 10 · 写了个每分钟执行一次的数据同步 <code>crontab</code> 任务，某天网络抖动单次跑了 4 分钟，结果把内存撑爆了，怎么防同一脚本多实例叠加？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">在 <code>crontab</code> 命令前加上非阻塞文件锁：<strong><code>/usr/bin/flock -xn /tmp/sync_job.lock /opt/scripts/sync.sh</code></strong>。只要上一轮进程还活着没释放锁，下一分钟触发的新进程会立即安静退出，绝不叠罗汉（见 <a href="#sc-cron-flock">06.8</a>）。</p>
+    </div>
+  </details>
+</div>
+
+<!-- 08.2 · 15 题一句话速记表 -->
+<div class="wb-card" id="cheat" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 08.2 · 复习速查：15 个 Linux 与操作系统高频追问一句话答透</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 08.2 15 题一句话速记表</h3>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:30%">核心问题</th>
+          <th>一句话标准答案（含跳往原理篇锚点）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 用户态 vs 内核态怎么切？</strong></td>
+          <td>CPU 硬件特权级隔离（Ring 3 vs Ring 0），仅通过 <strong>系统调用 <code>syscall</code>、异常（如缺页）与外设硬件中断</strong> 三种入口切入内核态（<a href="principles.html#mode">原理 01.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 进程 vs 线程 vs 协程核心区别？</strong></td>
+          <td><strong>进程</strong>是资源分配独立房间（独立页表）；<strong>线程</strong>是内核调度执行流（共享进程堆内存，切换开销微秒级）；<strong>协程</strong>是用户态轻量调度任务（纳秒级切换，不陷内核，<a href="principles.html#thread">原理 02.3</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>3. <code>fork()</code> 创子进程慢吗？</strong></td>
+          <td>极快，靠 <strong><code>COW（写时复制）</code></strong>：先只复制页表并标只读，父子共享同一份物理内存，直到某一方真正改写某页时才按 4KB 拷贝（<a href="principles.html#ctxswitch">原理 02.4</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 为什么 <code>VIRT</code> 几十 G 但 <code>RES</code> 很小？</strong></td>
+          <td>虚拟内存采用<strong>延迟按需分配（Lazy Allocation）</strong>：申请时只登记虚拟地址区间，首次写入触发缺页异常才分配真实物理页（<a href="principles.html#pagefault">原理 03.4</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>5. <code>TLB</code>、<code>CPU Cache</code>、<code>Page Cache</code> 分工？</strong></td>
+          <td><code>TLB</code> 在 CPU 内缓存<strong>页表地址映射</strong>；<code>CPU Cache</code> 在 CPU 内缓存<strong>热点变量与指令</strong>；<code>Page Cache</code> 在内存条里缓存<strong>磁盘文件块</strong>（<a href="principles.html#why">原理 00.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>6. <code>free -h</code> 看哪列判断内存余量？</strong></td>
+          <td>看最右边的 <strong><code>available</code></strong>（已计入随时可回收归还的干净 <code>Page Cache</code> 与可回收 Slab），不要被很小的 <code>free</code> 列误导。</td>
+        </tr>
+        <tr>
+          <td><strong>7. 哪一种本机跨进程通信最快？</strong></td>
+          <td><strong>共享内存（Shared Memory）</strong>：直接把两个进程的页表映射到同一块物理内存帧，0 次内核拷贝，但必须配同步锁或信号量（<a href="principles.html#shm">原理 04.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>8. <code>kill -15</code> 和 <code>kill -9</code> 差在哪？</strong></td>
+          <td><code>-15 (SIGTERM)</code> 可被程序捕获做完事务收尾优雅退出；<code>-9 (SIGKILL)</code> 不可捕获不可忽略，由内核直接强杀回收（<a href="principles.html#signal">原理 04.3</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>9. 死锁四个必要条件与最简预防？</strong></td>
+          <td>互斥、持有并等待、不可剥夺、循环等待；工程最简破局是<strong>全局统一按资源 ID 升序固定顺序加锁</strong>（打破循环等待，<a href="principles.html#deadlock">原理 05.4</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>10. <code>chmod 755 / 644 / 600</code> 分别给谁用？</strong></td>
+          <td><code>755</code> 给目录与可执行脚本/二进制；<code>644</code> 给普通配置与静态文件；<code>600</code> 锁死 SSH 私钥与 <code>.env</code> 密钥文件；严禁乱敲 <code>777</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>11. 为什么 <code>rm</code> 大文件后磁盘没释放？</strong></td>
+          <td>仍有运行中进程打开着它的 <code>fd</code> 导致 <code>inode</code> 引用计数未归零；用 <code>lsof +L1</code> 定位，清理活跃日志用 <code>truncate -s 0</code> 截断。</td>
+        </tr>
+        <tr>
+          <td><strong>12. <code>write()</code> 成功 = 断电不丢吗？</strong></td>
+          <td>不等：普通 <code>write</code> 只写到内存条里的内核 <code>Page Cache</code>（防进程崩，不防整机断电）；持久零丢失需调 <strong><code>fsync()</code></strong> 刷入物理盘（<a href="principles.html#pagecache">原理 07.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>13. <code>epoll</code> 为什么比 <code>select/poll</code> 快？</strong></td>
+          <td>免去了每次把上万 <code>fd</code> 全量拷进内核线性轮询，改用<strong>内核红黑树持久托管 + 中断回调推入就绪链表</strong>，复杂度仅 <code>O(活跃连接数)</code>（<a href="principles.html#epoll">原理 07.3</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>14. 什么是零拷贝（<code>sendfile</code>）？</strong></td>
+          <td>转发静态文件时数据不进出用户态内存，直接在内核 <code>Page Cache</code> 与网卡 <code>DMA</code> 之间流转，省去 2 次无意义的 CPU 内存拷贝与上下文切换（<a href="principles.html#zerocopy">原理 07.4</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>15. 僵尸进程（<code>Z</code>）与 <code>D</code> 态怎么分？</strong></td>
+          <td><code>Z</code> 态已死等父进程 <code>wait()</code> 收尸（重启其父进程即可清理）；<code>D</code> 态正卡在内核态等慢速磁盘/NFS 响应（推高 Load，信号杀不死）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 08.3 · 官方文档与权威参考 -->
+<div class="wb-card" id="sources" style="background:var(--plop-sheet);">
+  <h3 style="margin-top:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 核对依据与延伸阅读（适用 Linux 5.x / 6.x · Ubuntu 22.04/24.04 LTS）</h3>
+  <ul style="margin-bottom:0; font-size:13px; line-height:1.7;">
+    <li><a href="https://man7.org/linux/man-pages/" target="_blank" rel="noopener">Linux man-pages 官方手册库</a>（核对 <code>syscalls(2)</code>、<code>proc(5)</code>、<code>epoll(7)</code>、<code>sendfile(2)</code> 与 <code>signal(7)</code> 权威定义）</li>
+    <li><a href="https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html" target="_blank" rel="noopener">systemd.service 官方配置参考手册</a>（核对 <code>Restart</code>、<code>LimitNOFILE</code>、<code>KillSignal</code> 与 <code>TimeoutStopSec</code> 行为）</li>
+    <li><a href="https://www.brendangregg.com/linuxperf.html" target="_blank" rel="noopener">Brendan Gregg: Linux Performance Analysis in 60,000 Milliseconds</a>（60 秒线上性能排障命令链经典出处）</li>
+    <li>想继续深挖底层数据结构与源码机制，点击顶部切换进入 <a href="principles.html"><strong>《📘 Linux 与操作系统 · 核心原理篇》</strong></a>，或联动阅读 <a href="../docker/index.html">《Docker 容器双篇笔记》</a>。</li>
+  </ul>
+</div>

@@ -1,0 +1,170 @@
+<!-- ====================================================================
+     PART 04: 内存、磁盘缓存与网络端口观察：虚拟地址、Page Cache 与 epoll
+     ==================================================================== -->
+<div class="wb-sec-header" id="mem-io-net" style="background:var(--plop-bubblegum);">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">内存、磁盘缓存与网络端口观察：虚拟地址、Page Cache 与 epoll</span>
+  <span class="plop-tag periwinkle">VIRTUAL MEMORY × FREE AVAILABLE × PAGE CACHE/FSYNC × EPOLL</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>不被 <code>free -h</code> 里只剩几百 MB 的 <code>free</code> 列吓到，讲清虚拟内存、<code>Page Cache</code> 脏页刷盘与文件描述符 <code>fd</code> 的关系，熟练用 <code>ss -lntp</code> 查端口，并理解为什么单线程 <a href="../redis/index.html">Redis</a> / <a href="../node/index.html">Node.js</a> 能同时管住上万个连接。
+</div>
+
+<!-- 04.1 · 虚拟内存直觉与 free -h 的正确读法 -->
+<div class="wb-card" id="virt-mem-free" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-spark"></use></svg> 04.1 · 内存假象：为什么申请 10GB 虚拟内存没占满内存条？为什么 free -h 不能看 free 列？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-spark"></use></svg> 04.1 虚拟地址 4KB 分页直觉与 <code>free -h</code> 指标正解</h3>
+
+  <p>
+    同时启动两个相同的程序实例，它们内部打印出来的变量地址可能一模一样（比如都叫 <code>0x401000</code>），却绝不会互相改乱数据。原因在于：程序看到的地址并不是物理内存条上的真实位置，而是内核给每个进程画的一本独立<strong>「虚拟地址通讯录（页表 Page Table）」</strong>：
+  </p>
+  <ul>
+    <li><strong>按 <code>4KB</code> 分页映射解决内存碎片</strong>：就像手机里的“拨号快捷键 1 号”，小林按 1 号查小林的通讯录打给妈妈，小周按 1 号查小周的通讯录打给爸爸。内核把虚拟地址和物理内存条统一切成 <strong><code>4KB</code> 一块（称为一页 Page）</strong>——程序眼里连续的 <code>12KB</code> 空间，在物理内存条上可以零散放在任意 3 个空闲 <code>4KB</code> 格子里，由 CPU 内部的硬件翻译器（<code>MMU + TLB 快表</code>）在纳秒间自动完成转换。</li>
+    <li><strong>按需分配（Lazy Allocation）：<code>VIRT</code> 很大 ≠ 真吃了这么多内存</strong>：你在 <code>top</code> 里常看到 Java 或 Go 进程的虚拟内存 <strong><code>VIRT</code></strong> 高达几十 GB，而常驻物理内存 <strong><code>RES（RSS）</code></strong> 只有 300MB。因为程序向内核申请大块空间时，内核只是先在通讯录上画个范围，<strong>只有当代码真正往某一页写入数据时，才会触发一次合法的“缺页异常（Page Fault）”当场分配真实的物理内存格</strong>！</li>
+  </ul>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> check_mem.sh · 线上查看真实剩余内存与 Swap 换页状态</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-os-free', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-os-free"><code><span class="c-fn">free</span> <span class="c-flag">-h</span>
+<span class="c-cm">#               total    used    free  shared  buff/cache  available</span>
+<span class="c-cm"># Mem:           15Gi   3.2Gi   380Mi    42Mi        11Gi       12Gi</span>
+<span class="c-cm"># Swap:         2.0Gi      0B   2.0Gi</span></code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
+      <div style="font-weight:900; font-size:13.8px; color:var(--plop-ink); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 记住这一条：看内存够不够，永远看最右边的 <code>available</code>！</div>
+      <p style="margin:0; font-size:12.7px; line-height:1.62; color:var(--plop-ink-text);">
+        看到左边 <code>free</code> 只剩 <code>380Mi</code> 千万别慌张重启服务！Linux 的设计哲学是<strong>“空闲的内存条就是白白浪费”</strong>，内核会把暂时没人用的 <code>11Gi</code> 物理内存全部借去当磁盘文件缓存（<code>buff/cache</code>）。一旦新启动的业务进程需要内存，内核瞬间就能把干净的缓存页腾出来——最右边的 <strong><code>available (12Gi)</code></strong> 才是你真正还能动用的可用内存！
+      </p>
+    </div>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>64 位 Linux 的四级页表是怎样一级级切分地址的，以及为什么 CPU 内部的 <code>TLB</code> 快表和 <code>64B Cache Line</code> 能大幅加速访存？详见 <a href="principles.html#pagetable">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 03.3 四级页表、TLB 与缺页异常》</a>。
+  </p>
+</div>
+
+<!-- 04.2 · 文件描述符 fd 与内核 Page Cache 脏页刷盘 -->
+<div class="wb-card" id="fd-pagecache" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 04.2 · 读写与落盘：为什么打开文件和连网络都拿一个整数 fd？为什么 write 返回成功还怕拔电源？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 04.2 一切皆文件描述符（<code>fd</code>）与 <code>Page Cache / fsync</code> 刷盘链路</h3>
+
+  <p>
+    在 Linux 里有一句核心准则叫<strong>「一切皆文件」</strong>：无论是打开硬盘上的日志文件、建立一条管道，还是接进一个客户端 TCP 网络连接（<code>Socket</code>），内核都会在当前进程名下发给你一个小整数取件号——称为<strong>文件描述符（<code>fd</code>，File Descriptor，<code>0/1/2</code> 被标准流占掉后从 <code>3</code> 开始递增）</strong>。
+  </p>
+  <p>
+    因为硬盘比内存条慢上千倍，当你拿着文件 <code>fd</code> 调用普通 <code>write()</code> 写数据时，内核为了不让你干等慢硬盘，采用了<strong>先写内存 <code>Page Cache（页缓存）</code> 再后台刷盘</strong>的两步机制：
+  </p>
+
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 228" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="os-pc-title os-pc-desc">
+        <title id="os-pc-title">Linux 内核 Page Cache 缓冲写入与 fsync 强制刷盘对比链路图</title>
+        <desc id="os-pc-desc">展示用户态进程调用 write(fd) 将数据拷入物理内存条中的内核 Page Cache 并标为脏页后即刻返回成功；随后由内核后台线程每隔数秒异步刷入 SSD，或由数据库主动调用 fsync(fd) 立即落盘防断电丢失。</desc>
+        <defs>
+          <marker id="ospc-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+            <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#1F1F23"/>
+          </marker>
+          <marker id="ospc-coral" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+            <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- 连接线（先于节点框绘制） -->
+        <line x1="224" y1="104" x2="308" y2="104" stroke="#1F1F23" stroke-width="2" marker-end="url(#ospc-ink)"/>
+        <rect x="232" y="78" width="68" height="18" rx="3" fill="#FFFDF7"/>
+        <text x="266" y="90" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" font-weight="700" fill="#1F1F23">write(fd)</text>
+
+        <line x1="604" y1="84" x2="696" y2="84" stroke="#1F1F23" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#ospc-ink)"/>
+        <rect x="612" y="58" width="76" height="18" rx="3" fill="#FFFDF7"/>
+        <text x="650" y="70" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="9.5" fill="#5A5860">后台异步刷盘</text>
+
+        <line x1="604" y1="132" x2="696" y2="132" stroke="#bf4520" stroke-width="2.2" marker-end="url(#ospc-coral)"/>
+        <rect x="612" y="140" width="76" height="18" rx="3" fill="#FFFDF7"/>
+        <text x="650" y="152" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" font-weight="700" fill="#bf4520">fsync(fd)</text>
+
+        <!-- 节点 1：用户进程 -->
+        <rect x="32" y="48" width="192" height="112" rx="8" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.8"/>
+        <text x="128" y="76" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="12" font-weight="800" fill="#1F1F23">① 用户态进程内存</text>
+        <text x="128" y="100" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" fill="#5A5860">应用日志 / 数据库日志</text>
+        <text x="128" y="122" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#1b5e20">进程自己崩溃？</text>
+        <text x="128" y="140" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#1b5e20">已进右边框的数据不丢！</text>
+
+        <!-- 节点 2：内核 Page Cache (Focal) -->
+        <rect x="310" y="36" width="294" height="136" rx="8" fill="#FBE9E7" stroke="#bf4520" stroke-width="2.2"/>
+        <text x="457" y="62" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">② 内核 Page Cache（物理内存条）</text>
+        <text x="457" y="86" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" fill="#1F1F23">读文件：命中缓存直接返回，免读慢盘</text>
+        <text x="457" y="108" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" font-weight="700" fill="#bf4520">写文件：拷入此处标为“脏页”即返回成功</text>
+        <text x="457" y="132" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">注意：若此时整机断电，未刷盘脏页会丢失！</text>
+        <text x="457" y="152" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">（对应 free -h 中的 buff/cache）</text>
+
+        <!-- 节点 3：物理 SSD -->
+        <rect x="698" y="48" width="190" height="112" rx="8" fill="#E8F5E9" stroke="#1F1F23" stroke-width="1.8"/>
+        <text x="793" y="76" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="12" font-weight="800" fill="#1b5e20">③ 物理 SSD 硬盘</text>
+        <text x="793" y="100" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" fill="#1F1F23">永久非易失存储</text>
+        <text x="793" y="122" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">MySQL 双 1 配置每次提交</text>
+        <text x="793" y="140" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">调用 fsync 确保零丢失</text>
+
+        <!-- 底部串联提示 -->
+        <text x="460" y="204" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11.5" font-weight="600" fill="#5A5860">串联花园全栈知识：MySQL 的 innodb_flush_log_at_trx_commit 与 Redis 的 appendfsync，本质都是在权衡何时调 fsync()！</text>
+      </svg>
+    </div>
+  </figure>
+</div>
+
+<!-- 04.3 · 网络端口查看（ss -lntp）、epoll 多路复用与零拷贝直觉 -->
+<div class="wb-card" id="port-epoll" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 04.3 · 网络与高并发：怎么查 8080 端口被谁占了？1 个线程凭什么能管住 1 万个客户端连接？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 04.3 <code>ss</code> 端口诊断、<code>epoll</code> 多路复用与零拷贝直觉</h3>
+
+  <p>
+    在现代 Linux 上查端口与网络连接，优先用直接读取内核接口的 <strong><code>ss</code>（Socket Statistics，比老旧的 <code>netstat</code> 快数倍，连接上万时也不卡顿）</strong>：
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:14px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> net_check.sh · 查看监听端口、占用进程与 TCP 连接状态统计</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-os-ss', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-os-ss"><code><span class="c-cm"># 1. 查看所有正在监听(l)的 TCP(t) 端口，不做慢速域名反解(n)，并显示进程 PID(p；普通账号 $ 前加 sudo)</span>
+<span class="c-fn">ss</span> <span class="c-flag">-lntp</span>
+<span class="c-cm"># 注意看 Local Address 列：127.0.0.1:6379 代表仅本机能连；0.0.0.0:8080 或 *:8080 代表允许外部网卡连入！</span>
+
+<span class="c-cm"># 2. 一行汇总当前机器的 TCP 连接总数（ESTAB 活跃连接数、TIME-WAIT 等待回收连接数）</span>
+<span class="c-fn">ss</span> <span class="c-flag">-s</span></code></pre>
+  </div>
+
+  <p>
+    理解了“每个网络连接也是一个 <code>fd</code>”，就能立刻打通后端最常问的两个高性能机制：
+  </p>
+  <ul>
+    <li><strong>为什么需要 <code>epoll</code>（I/O 多路复用）？</strong>假设网关同时连着 <strong>10,000 个客户端连接（10,000 个 <code>fd</code>）</strong>，同一毫秒其实只有 5 个连接真发来了请求。如果开 1 万个线程一对一傻等，光线程栈内存和切换开销就把机器撑爆了；如果让 1 个线程从 <code>fd=3</code> 到 <code>fd=10000</code> 挨个问一遍“有数据吗？”（老式 <code>select / poll</code>），9995 次都是白跑腿。<strong><code>epoll</code> 的聪明做法是“事件门铃”</strong>：先把 1 万个连接登记到内核红黑树上，平时你的单线程安心休眠；哪个网卡收到了数据，内核中断自动把那 5 个活跃连接的 <code>fd</code> 放进“就绪链表”再按铃叫醒你——这就是单线程 <a href="../redis/principles.html">Redis</a>、Nginx 与 <a href="../node/principles.html#eventloop">Node.js 事件循环</a>能轻松扛住数万并发连接的底层底座！</li>
+    <li><strong>为什么发静态文件和 <a href="../mq/principles.html#storage">Kafka</a> 消费快靠「零拷贝（Zero-Copy）」？</strong>把磁盘文件原样发给客户端网络时，普通 <code>read + write</code> 会把数据从内核 <code>Page Cache</code> 搬进你程序内存，你一字不改又搬回内核 Socket 缓冲区，白折腾两趟 CPU 拷贝与 4 次态切换；改调系统调用 <strong><code>sendfile(out_sock_fd, in_file_fd, ...)</code></strong>，内核直接在内部把页缓存数据推给网卡 DMA 发走，<strong>0 次经过用户态内存搬运</strong>。</li>
+  </ul>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:14px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong><code>select / poll / epoll</code> 的内核数据结构差异、水平触发（LT）vs 边缘触发（ET）以及 <code>mmap / sendfile / splice</code> 拷贝次数拆解，详见 <a href="principles.html#epoll">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 07.3 epoll 内核与 07.4 零拷贝图解》</a>。
+  </p>
+
+  <h4 id="quiz-04" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 你在云服务器上把后端服务启动好了，本机 <code>curl http://127.0.0.1:8080/health</code> 返回 200 正常，但同事在局域网或公网（云安全组已放行 8080）怎么都连不上，敲 <code>sudo ss -lntp</code> 应该重点检查哪一列？</span></summary>
+    <div class="drawer-body">
+      <p>重点看 <strong><code>Local Address:Port</code> 监听绑定地址列</strong>！如果显示的是 <strong><code>127.0.0.1:8080</code></strong>（比如 Vite/Flask/Redis 默认只绑本地回环网卡），那么来自外部物理网卡的数据包会被内核直接丢弃拒绝；要允许外部或跨容器访问，代码监听地址必须改为 <strong><code>0.0.0.0:8080</code></strong>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 业务进程调用 <code>write(fd, buf, len)</code> 写完一条关键记账记录并收到返回值成功，1 秒后<strong>业务进程自己因空指针崩溃退出了（但服务器没断电也没死机）</strong>，这条记录会丢失吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不会丢失！</strong>这是一个非常经典的边界题：只要 <code>write()</code> 系统调用已经返回，数据就已经从用户态进程内存拷进了<strong>操作系统内核的 <code>Page Cache</code></strong> 里。哪怕你的业务进程下一毫秒崩溃了，内核依然健在，后台刷盘线程照常会在几秒后把这页脏数据稳稳刷进 SSD 硬盘——只有<strong>整机断电或内核崩溃（Kernel Panic）</strong>才会丢失尚未 <code>fsync</code> 的 <code>Page Cache</code> 数据。</p>
+    </div>
+  </details>
+</div>

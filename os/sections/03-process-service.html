@@ -1,0 +1,198 @@
+<!-- ====================================================================
+     PART 03: 进程、线程、信号与 systemd 服务托管
+     ==================================================================== -->
+<div class="wb-sec-header" id="process" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">进程、线程、信号与 systemd 服务托管</span>
+  <span class="plop-tag mint">PROCESS VS THREAD × R/S/D/Z STATES × KILL -15 VS -9 × SYSTEMD</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>说清程序、进程与线程在资源隔离上的区别，用 <code>ps / top</code> 看懂进程的 5 种状态码（<code>R / S / D / Z / T</code>），分清 <code>kill -15</code> 与 <code>kill -9</code> 的线上边界，并用 <code>systemctl</code> 规范管理后台常驻服务。
+</div>
+
+<!-- 03.1 · 程序 vs 进程 vs 线程直觉图解 -->
+<div class="wb-card" id="proc-thread" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 03.1 · 核心直觉：躺在硬盘上的二进制文件，是怎么变成独立进程与同屋协作线程的？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 03.1 程序、进程与线程：独立房间隔离 vs 同屋共享协作</h3>
+
+  <p>
+    编译出来的二进制文件（如 <code>/opt/order-api/server</code>）静静躺在硬盘上时叫<strong>程序（Program）</strong>；当你把它运行起来，Linux 内核为这一次运行分配独立的内存空间、记录当前执行进度并赋予唯一编号 <code>PID（Process ID，进程标识符）</code>，这个活生生的运行实例就叫<strong>进程（Process）</strong>——同一个程序同时跑两次，就会诞生两个互不干扰的进程。
+  </p>
+  <p>
+    如果一个进程内部既要接收网络请求、又要后台刷日志，只靠一条执行路线就会在等待时卡住其他活。于是可以在<strong>同一个进程房间里拆出多条执行路线，称为线程（Thread）</strong>：
+  </p>
+
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 276" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="os-pt-title os-pt-desc">
+        <title id="os-pt-title">两个独立进程的内存隔离与同一进程内多线程共享协作对比图</title>
+        <desc id="os-pt-desc">左侧展示两个独立进程各自拥有隔离的虚拟内存与打开文件表，一个崩溃不影响另一个；右侧展示同一进程内的两条线程共享堆内存、全局变量与打开文件 fd，但各自独享调用栈与指令执行进度。</desc>
+        <defs>
+          <marker id="ospt-coral" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+            <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- 左栏：两个独立进程 -->
+        <rect x="24" y="20" width="412" height="236" rx="10" fill="#F4EFE6" stroke="#1F1F23" stroke-width="2"/>
+        <text x="230" y="44" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#1F1F23">两个独立进程（两套独立房间 · 资源强隔离）</text>
+
+        <rect x="44" y="60" width="176" height="176" rx="8" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.8"/>
+        <text x="132" y="84" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11.5" font-weight="800" fill="#1F1F23">进程 A (PID 1024)</text>
+        <rect x="60" y="98" width="144" height="36" rx="6" fill="#E8EAF6" stroke="#1F1F23" stroke-width="1.4"/>
+        <text x="132" y="120" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" font-weight="700" fill="#1F1F23">私有虚拟内存空间 A</text>
+        <rect x="60" y="144" width="144" height="36" rx="6" fill="#F4EFE6" stroke="#1F1F23" stroke-width="1.4"/>
+        <text x="132" y="166" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" fill="#1F1F23">独立打开文件表 fd</text>
+        <text x="132" y="210" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#1b5e20">A 崩溃不影响进程 B</text>
+
+        <rect x="240" y="60" width="176" height="176" rx="8" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.8"/>
+        <text x="328" y="84" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11.5" font-weight="800" fill="#1F1F23">进程 B (PID 2048)</text>
+        <rect x="256" y="98" width="144" height="36" rx="6" fill="#E8EAF6" stroke="#1F1F23" stroke-width="1.4"/>
+        <text x="328" y="120" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" font-weight="700" fill="#1F1F23">私有虚拟内存空间 B</text>
+        <rect x="256" y="144" width="144" height="36" rx="6" fill="#F4EFE6" stroke="#1F1F23" stroke-width="1.4"/>
+        <text x="328" y="166" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11" fill="#1F1F23">独立打开文件表 fd</text>
+        <text x="328" y="210" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">传数据必须走内核 IPC</text>
+
+        <!-- 右栏：同一进程内的两个线程 -->
+        <rect x="484" y="20" width="412" height="236" rx="10" fill="#E8F5E9" stroke="#1F1F23" stroke-width="2"/>
+        <text x="690" y="44" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#1b5e20">同一进程内的多线程（同屋共享内存 · 各自推进）</text>
+
+        <!-- 连接线（先于框绘制） -->
+        <line x1="592" y1="120" x2="592" y2="148" stroke="#bf4520" stroke-width="1.8" marker-end="url(#ospt-coral)"/>
+        <line x1="788" y1="120" x2="788" y2="148" stroke="#bf4520" stroke-width="1.8" marker-end="url(#ospt-coral)"/>
+
+        <rect x="504" y="60" width="372" height="60" rx="8" fill="#FBE9E7" stroke="#bf4520" stroke-width="2"/>
+        <text x="690" y="84" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11.5" font-weight="800" fill="#bf4520">全进程共享：堆内存 · 全局变量 · 打开文件 fd</text>
+        <text x="690" y="104" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#1F1F23">并发修改须加锁保护；任一线程段错误会终止整个进程</text>
+
+        <rect x="504" y="148" width="176" height="88" rx="8" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.6"/>
+        <text x="592" y="172" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11.5" font-weight="700" fill="#1F1F23">工作线程 T1</text>
+        <text x="592" y="194" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">独享调用栈 Stack 1</text>
+        <text x="592" y="214" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">独享当前指令进度 PC</text>
+
+        <rect x="700" y="148" width="176" height="88" rx="8" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.6"/>
+        <text x="788" y="172" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="11.5" font-weight="700" fill="#1F1F23">工作线程 T2</text>
+        <text x="788" y="194" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">独享调用栈 Stack 2</text>
+        <text x="788" y="214" text-anchor="middle" font-family="'Geist','Noto Sans SC',sans-serif" font-size="10.5" fill="#5A5860">T1 等磁盘时 T2 照常跑</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>Linux 内核里进程和线程都用同一个 <code>task_struct</code> 表示，那 <code>fork()</code> 创建子进程为什么不用把父进程几个 GB 的内存真拷一遍？以及 Go 的协程（Goroutine）和内核线程又差在哪？详见 <a href="principles.html#thread">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.3 进程/线程/协程对比与 fork 写时复制》</a>。
+  </p>
+</div>
+
+<!-- 03.2 · ps 看懂进程状态码（R/S/D/Z/T）与 kill -15 vs kill -9 -->
+<div class="wb-card" id="ps-signal" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 03.2 · 查进程与停进程：STAT 列的 R/S/D/Z 是什么意思？为什么线上严禁上来就敲 kill -9？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 03.2 <code>ps</code> 进程状态码（<code>R/S/D/Z/T</code>）与 <code>kill -15</code> 优雅停机</h3>
+
+  <div class="wb-grid-2">
+    <div class="table-wrap" style="margin:0;">
+      <table class="plop-table" style="margin:0;">
+        <thead>
+          <tr>
+            <th style="width:16%">STAT 码</th>
+            <th style="width:28%">状态名称</th>
+            <th>线上看到它意味着什么</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong><code>R</code></strong></td>
+            <td>Running / Runnable</td>
+            <td>正在 CPU 上跑，或在就绪队列里排队等 CPU</td>
+          </tr>
+          <tr>
+            <td><strong><code>S</code></strong></td>
+            <td>Interruptible Sleep</td>
+            <td><strong>最正常的休眠态</strong>：等网络请求或定时器，不占 CPU，随时可被信号唤醒</td>
+          </tr>
+          <tr>
+            <td><span style="color:var(--plop-tomato);"><strong><code>D</code></strong></span></td>
+            <td>Uninterruptible Disk Sleep</td>
+            <td><strong>不可中断睡眠</strong>：正卡在内核态等底层磁盘或 NFS 返回，<strong>此时连 <code>kill -9</code> 都杀不死</strong>，且会推高整机 Load！</td>
+          </tr>
+          <tr>
+            <td><span style="color:var(--plop-tomato);"><strong><code>Z</code></strong></span></td>
+            <td>Zombie（僵尸进程）</td>
+            <td>进程早已死透释放了内存，只剩一个空的退出码壳子等父进程调用 <code>wait()</code> 收尸（详见 <a href="#prod-zombie-dstate">07.3</a>）</td>
+          </tr>
+          <tr>
+            <td><strong><code>T</code></strong></td>
+            <td>Stopped / Traced</td>
+            <td>你在终端误按了 <code>Ctrl + Z</code> 把前台任务暂停挂起了（敲 <code>fg</code> 恢复前台运行）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> proc_ops.sh · 查进程并按标准顺序安全停止</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-os-ps', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-os-ps"><code><span class="c-cm"># 1. 在后台启动一个模拟长任务（末尾 &amp; 放后台），观察它的 STAT 状态（S 休眠态）</span>
+<span class="c-fn">sleep</span> <span class="c-num">300</span> &amp;
+<span class="c-fn">ps</span> aux <span class="c-flag">--sort</span>=-%mem | <span class="c-fn">head</span> <span class="c-flag">-n</span> <span class="c-num">10</span>
+
+<span class="c-cm"># 2. 精准按名字查出刚才 sleep 的 PID（避免 ps | grep 把 grep 自己也匹配出来）</span>
+<span class="c-fn">pgrep</span> <span class="c-flag">-af</span> <span class="c-str">"sleep 300"</span>
+
+<span class="c-cm"># 3. ✅ 第一选择：发送 15 号信号 SIGTERM 礼貌终止它（pkill 按名字发信号，或 kill -15 &lt;PID&gt;）</span>
+<span class="c-fn">pkill</span> <span class="c-flag">-15</span> <span class="c-flag">-f</span> <span class="c-str">"sleep 300"</span>
+
+<span class="c-cm"># 4. ⚠️ 兜底手段：仅当线上进程死锁卡死超过 15 秒拒不退出时，才用 kill -9 &lt;PID&gt; 强杀！</span></code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 03.3 · 告别脆弱的 nohup：用 systemd 托管后台常驻服务 -->
+<div class="wb-card" id="systemd-basics" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 03.3 · 后台常驻正道：为什么关掉 SSH 窗口你的程序就跟着死了？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 03.3 从前后台切换到 <code>systemd</code> 生产服务管理</h3>
+
+  <p>
+    新手在服务器上直接敲 <code>./order-api</code> 启动后端服务，一旦笔记本合盖断网或关掉 SSH 窗口，内核会向该终端会话下的子进程广播 <strong><code>SIGHUP（挂断信号）</code></strong>，你的服务当场跟着暴毙。哪怕临时加了 <code>nohup ./order-api &gt; app.log 2&gt;&amp;1 &amp;</code> 躲过挂断，<strong>只要进程半夜崩溃或服务器重启，它也不会自己活过来</strong>。
+  </p>
+  <p>
+    在现代 Linux 发行版（Ubuntu / Debian / Rocky）中，非容器部署的后端服务一律交由系统内置的大管家 <strong><code>systemd</code>（<code>PID 1</code> 初始化系统）</strong> 托管（完整的 <code>.service</code> 编写模板见 <a href="#sc-systemd-deploy">06.6 实战场景</a>），日常只需掌握这 6 条命令：
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:16px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> systemctl_daily.sh · 云服务器实机服务管理（注：Docker 容器内无 systemd，仅供实机使用）</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-os-systemd', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-os-systemd"><code><span class="c-cm"># 启动 / 优雅停止 / 重启 / 重新加载配置（不中断连接，如 nginx）</span>
+<span class="c-fn">sudo</span> systemctl start order-api
+<span class="c-fn">sudo</span> systemctl restart order-api
+<span class="c-fn">sudo</span> systemctl reload nginx
+
+<span class="c-cm"># 设为服务器开机自动拉起，并查看当前运行状态、PID 与内存占用</span>
+<span class="c-fn">sudo</span> systemctl enable order-api
+<span class="c-fn">systemctl</span> status order-api
+
+<span class="c-cm"># 实时追踪该服务最近 100 行及后续标准输出日志（支持按 --since "10 minutes ago" 查历史）</span>
+<span class="c-fn">journalctl</span> <span class="c-flag">-u</span> order-api <span class="c-flag">-n</span> <span class="c-num">100</span> <span class="c-flag">-f</span></code></pre>
+  </div>
+
+  <h4 id="quiz-03" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 你在终端用 <code>vim config.yaml</code> 改配置时不小心按到了 <code>Ctrl + Z</code>，屏幕跳回命令行提示 <code>[1]+ Stopped vim config.yaml</code>；接着你又重新敲了一遍 <code>vim config.yaml</code>，为什么它报警说交换文件 <code>.config.yaml.swp</code> 已存在？</span></summary>
+    <div class="drawer-body">
+      <p>因为 <code>Ctrl + Z</code> 不是退出，而是发出了暂停信号把刚才那个 <code>vim</code> 进程冻成了 <strong><code>T（Stopped）</code> 状态</strong>扔在当前终端后台，它还占着锁文件没死！先退出新开的 vim，敲 <strong><code>jobs</code></strong> 查看后台挂起任务，再敲 <strong><code>fg</code>（Foreground）</strong> 就能把刚才编辑到一半的原 vim 进程重新拉回前台继续改。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 同一个进程里的两条工作线程共享内存，如果线程 1 因为空指针解引用触发了 <code>SIGSEGV（段错误）</code>，线程 2 还能独自幸存继续提供服务吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不能，整个进程连同线程 2 会一起当场终止。</strong>因为信号终止与虚拟地址空间都是以“进程”为单位的：一旦某条线程破坏了内存边界触发未捕获的致命异常（或 Go 里未 <code>recover</code> 的 <code>panic</code>），内核为了防止被污染的共享堆内存写出脏数据，会直接回收整个进程。</p>
+    </div>
+  </details>
+</div>

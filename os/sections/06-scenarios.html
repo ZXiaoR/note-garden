@@ -1,0 +1,320 @@
+<!-- ====================================================================
+     PART 06: 常见线上场景实战（8 大真实排障、服务部署与日志分析闭环）
+     ==================================================================== -->
+<div class="wb-sec-header" id="scenarios" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">常见线上场景实战：8 大真实排障、服务部署与日志分析闭环</span>
+  <span class="plop-tag tomato">PORT CONFLICT × LSOF DELETED × ULIMIT × LOAD AVG × OOM × SYSTEMD</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>把前面学过的进程、权限、<code>fd</code>、内存和管道串成线上实战SOP——遇到端口被占、磁盘莫名 100%、句柄超限、机器高负载卡顿、进程半夜消失，都能在 3 分钟内敲出成套命令定位根因，并独立写出生产级 <code>systemd</code> 服务与防重入定时任务。
+</div>
+
+<!-- 场景 1：端口被占用 Address already in use -->
+<div class="wb-card" id="sc-port-in-use" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.1 · 场景一：发版启动服务报错 bind: address already in use（端口被占）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.1 端口冲突快速定位与 <code>TIME_WAIT</code> 辨析</h3>
+
+  <ul>
+    <li><strong>现象与需求</strong>：发布新版 Go / Node.js 服务监听 <code>:8080</code> 时启动失败退出，日志报 <code>listen tcp :8080: bind: address already in use</code>。</li>
+    <li><strong>排查思路</strong>：先用 <code>sudo ss -lntp</code>（或 <code>sudo lsof -i :8080</code>）精准查出究竟是哪个 PID 占着 <code>8080</code>，再通过 <code>ps -fp &lt;PID&gt;</code> 看清它的完整工作目录与启动命令，确认是“上一版残留僵死实例”还是“同机其他同事的服务”后再动手。</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> fix_port_conflict.sh · 查清端口占用元凶并优雅释放</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-port', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-port"><code><span class="c-cm"># 1. 查谁在监听 8080（务必加 sudo，否则非当前用户启动的进程不显示进程名与 PID！）</span>
+<span class="c-fn">sudo</span> ss <span class="c-flag">-lntp</span> <span class="c-str">'sport = :8080'</span>
+<span class="c-cm"># 输出示例：LISTEN 0 4096 *:8080 *:* users:(("order-api",pid=19420,fd=7))</span>
+
+<span class="c-cm"># 2. 看清 PID 19420 的来龙去脉（启动时间、所属用户、精确工作目录）</span>
+<span class="c-fn">ps</span> <span class="c-flag">-fp</span> <span class="c-num">19420</span>
+<span class="c-fn">sudo</span> ls <span class="c-flag">-l</span> /proc/<span class="c-num">19420</span>/cwd
+
+<span class="c-cm"># 3. 确认是残留旧实例后，先发 SIGTERM(-15) 优雅停机（如果是 systemd 或 Docker 管的服务，用 systemctl stop / docker stop 停，否则直接 kill 后又会被守护进程自动拉起一个新 PID！）</span>
+<span class="c-fn">sudo</span> kill <span class="c-flag">-15</span> <span class="c-num">19420</span></code></pre>
+  </div>
+
+  <p style="font-size:13px; margin:0 0 8px;">
+    <strong>避坑提示</strong>：如果服务端代码没开启套接字复用选项 <code>SO_REUSEADDR</code>（现代 Go <code>net.Listen</code> 与 Node.js <code>http</code> 已默认开启），主动关闭连接留下的 <code>TIME_WAIT</code> 状态也可能导致重启后 60 秒内绑不上端口——用 <code>ss -ant 'sport = :8080'</code> 即可一眼看清。
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#socket">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 04.3 Socket 通信与端口绑定机制》</a>。
+  </p>
+</div>
+
+<!-- 场景 2：磁盘 100% 报警但 du 找不到大文件 -->
+<div class="wb-card" id="sc-disk-full" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.2 · 场景二：磁盘报警 No space left on device，但 du 算出来只占了 40%！</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.2 磁盘满三步排查：大目录、<code>inode</code> 耗尽与已删未关句柄（<code>deleted</code>）</h3>
+
+  <ul>
+    <li><strong>现象与需求</strong>：数据库或日志写入突然全线报错 <code>No space left on device</code>。最常踩的坑是：运维情急之下敲了 <code>rm -f /var/log/app/huge.log</code> 删掉一个 40GB 的日志文件，结果再敲 <code>df -h</code> 一看，<strong>磁盘占用率居然还是 100%，一兆都没腾出来！</strong></li>
+    <li><strong>根因拆解</strong>：除了正常的目录写满外，Linux 报磁盘满还有两个经典盲区：① 百万个几字节的零碎临时小文件把磁盘的<strong>档案卡配额（<code>inode</code>）全领光了</strong>（即使容量还剩 50GB 也建不出一个新文件）；② 你用 <code>rm</code> 删掉的只是目录名标签，只要那个正在跑的业务进程<strong>还攥着该日志文件的打开句柄 <code>fd</code> 没松手</strong>，底层 <code>inode</code> 引用计数就不为 0，内核绝不会回收那 40GB 磁盘块！</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> disk_full_sop.sh · 磁盘爆满三步闭环与不断进程瞬间清盘技巧</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-disk', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-disk"><code><span class="c-cm"># 第一步：同时核对「磁盘块容量 (df -h)」与「inode 档案卡余量 (df -i)」</span>
+<span class="c-fn">df</span> <span class="c-flag">-h</span> &amp;&amp; <span class="c-fn">df</span> <span class="c-flag">-i</span>
+<span class="c-cm"># 若 IUse% = 100%，说明是海量碎小文件把 inode 耗尽了（常见于 /tmp 或未清理的 session 目录）</span>
+
+<span class="c-cm"># 第二步：逐层定位真正占空间的大目录（--max-depth=1 只汇总当前下一级，避免刷屏）</span>
+<span class="c-fn">sudo</span> du <span class="c-flag">-h</span> <span class="c-flag">--max-depth</span>=<span class="c-num">1</span> /var 2&gt;/dev/null | <span class="c-fn">sort</span> <span class="c-flag">-hr</span> | <span class="c-fn">head</span> <span class="c-flag">-n</span> <span class="c-num">10</span>
+
+<span class="c-cm"># 第三步：若 df 显示满了但 du 加起来很小 —— 揪出持有「已删除文件句柄 (+L1)」的元凶进程！</span>
+<span class="c-fn">sudo</span> lsof +L1
+<span class="c-cm"># 输出示例：order-api 19420 appuser 4w REG 253,1 42949672960 0 /var/log/app/huge.log (deleted)</span>
+<span class="c-cm"># 释放空间：通知该进程重新打开日志（如 nginx -s reopen）或滚动重启该进程即可立刻归还 40GB！</span>
+
+<span class="c-cm"># ✅ 黄金习惯：以后线上急需清空一个正在被写入的大日志，永远别敲 rm，改用「重定向截断」：</span>
+<span class="c-fn">sudo</span> truncate <span class="c-flag">-s</span> <span class="c-num">0</span> /var/log/app/huge.log   <span class="c-cm"># 或 : &gt; /var/log/app/huge.log（瞬间释放空间且无需重启服务！）</span></code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#fs">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 07.1 dentry / inode 引用计数与 VFS 架构》</a>（若因 Docker 容器占满 <code>/var/lib/docker</code>，联动见 <a href="../docker/index.html#sc-disk-full">Docker 笔记 06.7</a>）。
+  </p>
+</div>
+
+<!-- 场景 3：Too many open files 句柄耗尽 -->
+<div class="wb-card" id="sc-too-many-files" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 06.3 · 场景三：压测到 1000 并发突然大面积报错 Too many open files</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 06.3 文件描述符（<code>fd</code>）超限排查与 <code>LimitNOFILE</code> 永久调优</h3>
+
+  <ul>
+    <li><strong>现象与需求</strong>：网关或后端服务平时好好的，大促流量一上来同时连进上千个客户端，日志狂刷 <code>accept4: too many open files</code>，连新的数据库连接都建不出来。</li>
+    <li><strong>排查思路</strong>：Linux 出于防失控保护，默认给单个进程限制最多只能打开 <strong><code>1024</code> 个文件描述符 <code>fd</code></strong>——别忘了每条客户端 TCP 连接、每条后端 Redis/MySQL 连接池长连接都占 1 个 <code>fd</code>，并发稍高瞬间突破 1024！但调大配额前，务必先看一眼 <code>/proc/&lt;pid&gt;/fd</code> 里是不是代码忘了 <code>defer resp.Body.Close()</code> 发生了句柄泄漏。</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> check_and_tune_fd.sh · 核查进程真实生效的 fd 上限与打开明细</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-fd', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-fd"><code><span class="c-cm"># 1. 统计目标进程当前已经打开了多少个 fd，以及分布在哪类对象上（socket 还是未关文件）</span>
+<span class="c-fn">sudo</span> ls /proc/<span class="c-num">19420</span>/fd | <span class="c-fn">wc</span> <span class="c-flag">-l</span>
+<span class="c-fn">sudo</span> ls <span class="c-flag">-l</span> /proc/<span class="c-num">19420</span>/fd | <span class="c-fn">head</span> <span class="c-flag">-n</span> <span class="c-num">20</span>
+
+<span class="c-cm"># 2. 看该进程实际生效的内核硬/软上限（不要只信当前终端敲 ulimit -n，要看目标进程自己的 limits！）</span>
+<span class="c-fn">grep</span> <span class="c-str">"Max open files"</span> /proc/<span class="c-num">19420</span>/limits
+<span class="c-cm"># Max open files            1024                 1048576              files</span>
+
+<span class="c-cm"># 3. 永久调高上限（重要避坑：systemd 托管的服务默认忽略 /etc/security/limits.conf！）</span>
+<span class="c-cm"># • 若通过 systemd 启动：在对应的 xxx.service [Service] 段加一行 LimitNOFILE=65535 后 restart</span>
+<span class="c-cm"># • 若通过 SSH 会话启动：写入 /etc/security/limits.d/99-nofile.conf（* soft/hard nofile 65535）</span></code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#fs">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 07.1 进程级打开文件表 files_struct 与系统级上限》</a>。
+  </p>
+</div>
+
+<!-- 场景 4：Load Average 飙高但 CPU 使用率很低 -->
+<div class="wb-card" id="sc-high-load" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 06.4 · 场景四：监控告警 8 核机器 Load Average 飙到 35，登上去看 CPU% 怎么才 8%？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 06.4 服务器卡顿 60 秒体检链：区分 CPU 满、锁切换与磁盘 I/O 阻塞</h3>
+
+  <ul>
+    <li><strong>现象与误区</strong>：很多人以为 <code>uptime / top</code> 第一行的 <code>load average: 35.20, 18.40, 6.10</code>（过去 1/5/15 分钟平均负载）等于 CPU 使用率。其实在 Linux 中，<strong><code>Load Average</code> 统计的是「正在跑/排队等 CPU 的 <code>R</code> 态线程数」加上「卡在内核等磁盘/网络存储的不可中断 <code>D</code> 态线程数」</strong>！</li>
+    <li><strong>三条分支一眼定性</strong>：
+      ① <strong>高 Load + 高 <code>%us</code>（用户态 CPU 90%+）</strong> → 业务代码死循环、正则回溯或频繁 GC；
+      ② <strong>高 Load + 高 <code>%sy</code>（内核态 CPU 高）+ <code>vmstat cs</code> 暴增</strong> → 开了过多线程激烈抢锁或频繁上下文切换；
+      ③ <strong>高 Load + 低 <code>%us</code> + 高 <code>%wa</code>（I/O Wait 高）+ 大量 <code>D</code> 态进程</strong> → <strong>CPU 根本不忙，是底层磁盘 I/O 被慢查询全表扫描或大日志刷盘彻底打爆了！</strong></li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> linux_60s_triage.sh · 登录卡顿服务器前 60 秒标准体检四连招</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-load', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-load"><code><span class="c-cm"># 1. 看过去 1 / 5 / 15 分钟负载趋势（1分钟远高于15分钟说明故障刚刚爆发，正在恶化）</span>
+<span class="c-fn">uptime</span>
+
+<span class="c-cm"># 2. 每秒采样全局瓶颈：重点盯 r(CPU排队数)、b(D态磁盘阻塞数！)、cs(切换数)、us/sy/wa</span>
+<span class="c-fn">vmstat</span> <span class="c-num">1</span> <span class="c-num">5</span>
+
+<span class="c-cm"># 3. 若 %us 高：找出吃 CPU 最高的进程 PID，再加 -Hp 精确揪出该进程里哪条线程在狂算</span>
+<span class="c-fn">top</span> <span class="c-flag">-Hp</span> &lt;PID&gt;
+
+<span class="c-cm"># 4. 若 b 列或 %wa 高：查哪块磁盘 %util 贴近 100%、await 延迟飙高，并抓出狂读写磁盘的进程</span>
+<span class="c-fn">iostat</span> <span class="c-flag">-xz</span> <span class="c-num">1</span> <span class="c-num">3</span>
+<span class="c-fn">pidstat</span> <span class="c-flag">-d</span> <span class="c-num">1</span> <span class="c-num">3</span></code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>完整 <code>top</code> 六项百分比（含软中断 <code>%si</code> 与云超卖 <code>%st</code>）及火焰图采样，详见 <a href="principles.html#tools">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 08.2 线上性能排查 SOP》</a>。
+  </p>
+</div>
+
+<!-- 场景 5：进程半夜莫名消失 OOM Killer 查凶 -->
+<div class="wb-card" id="sc-oom-killer" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 06.5 · 场景五：应用半夜突然没了，业务日志里连一行报错都没留下！</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 06.5 实锤内核 <code>OOM Killer</code> 查杀现场（<code>dmesg -T</code>）</h3>
+
+  <ul>
+    <li><strong>现象与需求</strong>：早上发现 Node.js / Go / MySQL 进程重启过或彻底退出了，去翻应用自己的错误日志，最后一秒还在正常打 <code>INFO</code>，连半句 <code>panic</code> 遗言都没有。</li>
+    <li><strong>根因拆解</strong>：业务进程来不及写遗言就暴毙，十有八九是被内核用不可捕获的 <code>SIGKILL (9)</code> 一枪爆头了！当整机物理内存与 Swap 被吃光（或触发容器 Cgroups 内存上限），Linux 内核为了自保防止整机死机，会唤醒 <strong><code>OOM Killer（内存溢出查杀器）</code></strong>，挑出吃内存最多的进程当场处决，并把判决书只记在<strong>内核环状日志（<code>dmesg</code>）</strong>里。</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> check_oom.sh · 调取带人类可读时间戳的内核 OOM 处决铁证</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-oom', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-oom"><code><span class="c-cm"># -T 把枯燥的开机秒数转为可读日期时间，搜寻 Out of memory / Killed process 判决书</span>
+<span class="c-fn">sudo</span> dmesg <span class="c-flag">-T</span> | <span class="c-fn">grep</span> <span class="c-flag">-i</span> <span class="c-flag">-E</span> <span class="c-str">"out of memory|killed process|oom-kill"</span> | <span class="c-fn">tail</span> <span class="c-flag">-n</span> <span class="c-num">15</span>
+<span class="c-cm"># 典型输出解读：</span>
+<span class="c-cm"># [Sat Nov 28 03:14:22 2026] Out of memory: Killed process 18290 (node) total-vm:4821900kB, anon-rss:3612400kB</span>
+<span class="c-cm"># 铁证：03:14:22 时 PID 18290 (node) 独占匿名堆内存 anon-rss 达 3.6GB，被内核 OOM Killer 强杀！</span>
+
+<span class="c-cm"># 若是 systemd 托管的服务，也可直接从 status 看到 status=9/KILL 或 oom-kill 标记：</span>
+<span class="c-fn">systemctl</span> status order-api</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#alloc">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 03.5 Linux 内存分配、PSS 与内存耗尽机制》</a> 及 <a href="../docker/principles.html#cfs-oom">《Docker 原理篇 · Cgroups OOM Exit 137》</a>。
+  </p>
+</div>
+
+<!-- 场景 6：systemd 生产守护服务完整模板 -->
+<div class="wb-card" id="sc-systemd-deploy" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.6 · 场景六：在云主机上直接部署 Go / Node.js 服务，要求开机自启、崩溃秒拉起、优雅停机</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.6 生产级 <code>systemd</code> 服务单元（<code>.service</code>）标准模板</h3>
+
+  <p>
+    单台云服务器不想装容器编排时，直接把下面这份 <code>/etc/systemd/system/order-api.service</code> 拷过去改一下路径就能直接上生产——它一次性配齐了<strong>低权限账号、独立环境变量文件、65535 句柄上限、崩溃 3 秒自动重启与 <code>SIGTERM</code> 优雅停机</strong>：
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> /etc/systemd/system/order-api.service · 生产守护进程配置与启用闭环</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-systemd', this)">复制配置</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-systemd"><code>[Unit]
+Description=Order Backend API Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=appuser
+Group=appuser
+WorkingDirectory=/opt/order-api
+EnvironmentFile=/opt/order-api/.env
+<span class="c-cm"># 注意：ExecStart 必须写可执行文件的绝对路径！（Node 项目填 /usr/bin/node /opt/order-api/dist/server.js）</span>
+ExecStart=/opt/order-api/server
+
+<span class="c-cm"># 异常退出（非 0 状态码或被信号杀死）自动等待 3 秒拉起</span>
+Restart=on-failure
+RestartSec=3s
+
+<span class="c-cm"># 停机时先发 SIGTERM 给足 20 秒处理完在途 HTTP 请求，超时未退再发 SIGKILL</span>
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+
+<span class="c-cm"># 放开高并发文件句柄上限 + 最小安全加固</span>
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+
+<span class="c-cm"># ========= 保存文件后执行以下 3 行生效（注意每次改完 .service 文件必须先 daemon-reload！） =========</span>
+<span class="c-cm"># sudo systemctl daemon-reload</span>
+<span class="c-cm"># sudo systemctl enable --now order-api</span>
+<span class="c-cm"># journalctl -u order-api -f</span></code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>服务端代码内部该如何捕获 <code>SIGTERM</code> 实现连接排水？联动见 <a href="principles.html#signal">《核心原理篇 · 04.3 信号机制》</a> 与 <a href="../go/index.html#engineering">《Go 实战篇 · 优雅停机》</a>。
+  </p>
+</div>
+
+<!-- 场景 7：十万行日志快速排查 Top IP 与 5xx -->
+<div class="wb-card" id="sc-log-analytics" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.7 · 场景七：没搭 ELK 日志系统，线上接口被打刷或偶发 502，怎么 10 秒统计出元凶？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.7 <code>grep + awk + sort + uniq</code> 线上日志救急三板斧</h3>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> nginx_log_top.sh · 标准 Nginx access.log 应急统计脚本</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-log', this)">复制命令</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-log"><code><span class="c-cm"># 1. 抓出请求量最高的前 10 个客户端 IP（防爬虫或 CC 攻击封禁依据）</span>
+<span class="c-fn">awk</span> <span class="c-str">'{print $1}'</span> /var/log/nginx/access.log | <span class="c-fn">sort</span> | <span class="c-fn">uniq</span> <span class="c-flag">-c</span> | <span class="c-fn">sort</span> <span class="c-flag">-nr</span> | <span class="c-fn">head</span> <span class="c-flag">-n</span> <span class="c-num">10</span>
+
+<span class="c-cm"># 2. 统计所有 HTTP 状态码（200 / 404 / 499 / 502 / 504）各自的占比次数</span>
+<span class="c-fn">awk</span> <span class="c-str">'{print $9}'</span> /var/log/nginx/access.log | <span class="c-fn">sort</span> | <span class="c-fn">uniq</span> <span class="c-flag">-c</span> | <span class="c-fn">sort</span> <span class="c-flag">-nr</span>
+
+<span class="c-cm"># 3. 过滤出所有报 502 / 504 的异常请求，看集中挂在哪个接口路径（$7）上</span>
+<span class="c-fn">awk</span> <span class="c-str">'$9 ~ /^50[24]$/ {print $7}'</span> /var/log/nginx/access.log | <span class="c-fn">sort</span> | <span class="c-fn">uniq</span> <span class="c-flag">-c</span> | <span class="c-fn">sort</span> <span class="c-flag">-nr</span> | <span class="c-fn">head</span> <span class="c-flag">-n</span> <span class="c-num">10</span></code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>竖线 <code>|</code> 为什么不用等前一个命令把几十 MB 全算完落盘，两边进程就能流式边产边消？详见 <a href="principles.html#pipe">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 04.1 匿名管道内核环形缓冲区》</a>。
+  </p>
+</div>
+
+<!-- 场景 8：crontab 定时任务防踩坑与 flock 防重入 -->
+<div class="wb-card" id="sc-cron-flock" style="background:var(--plop-paper);">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 06.8 · 场景八：手敲备份脚本好好的，放进 crontab 就不跑，或者慢任务叠罗汉把库拖死！</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 06.8 <code>crontab</code> 定时任务与 <code>flock</code> 文件锁防重叠执行</h3>
+
+  <ul>
+    <li><strong>三大高频坑</strong>：
+      ① <strong>环境变量极简</strong>：<code>cron</code> 后台守护进程的默认 <code>PATH</code> 只有 <code>/usr/bin:/bin</code>，不加载你的 <code>~/.bashrc</code>，所以脚本里直接写 <code>docker</code> 或 <code>node</code> 常报 <code>command not found</code>（<strong>必须在脚本头部显式声明 <code>PATH</code> 或全写绝对路径</strong>）；
+      ② <strong>百分号 <code>%</code> 陷阱</strong>：在 <code>crontab -e</code> 行内直接写 <code>date +%F</code> 会报错，因为 <code>%</code> 在 cron 语法里代表换行符（<strong>把逻辑封装进独立 <code>.sh</code> 脚本文件最干净</strong>）；
+      ③ <strong>慢任务重入雪崩</strong>：每 5 分钟跑一次报表统计，某天数据变慢跑了 8 分钟还没结束，第 5 分钟第二轮又启动叠上去，半小时叠出十几个慢查询直接把数据库拖垮——<strong>用系统自带的 <code>flock -xn</code> 非阻塞文件锁一键根治</strong>！</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:16px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> cron_with_flock.sh · 带显式 PATH 与 flock 防重入锁的定时任务标准写法</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-cron', this)">复制配置</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-cron"><code><span class="c-cm"># 1. 脚本文件 /opt/scripts/backup_db.sh（记得 chmod 755 赋可执行权限）：</span>
+#!/usr/bin/env bash
+<span class="c-kw">set</span> -euo pipefail
+<span class="c-kw">export</span> PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+BACKUP_FILE=<span class="c-str">"/var/backups/shop_$(date +%F_%H%M).sql.gz"</span>
+mysqldump <span class="c-flag">--single-transaction</span> <span class="c-flag">-h</span> 127.0.0.1 <span class="c-flag">-u</span> backup_ro shop | gzip &gt; <span class="c-str">"$BACKUP_FILE"</span>
+find /var/backups <span class="c-flag">-name</span> <span class="c-str">"shop_*.sql.gz"</span> <span class="c-flag">-mtime</span> +7 <span class="c-flag">-delete</span>
+
+<span class="c-cm"># 2. 执行 crontab -e 添加定时规则（分 时 日 月 周）：</span>
+<span class="c-cm"># 每天凌晨 02:30 执行；flock -xn 若发现上一轮锁未释放则立即跳过本轮，日志追加落盘备查</span>
+30 2 * * * /usr/bin/flock -xn /tmp/backup_db.lock /opt/scripts/backup_db.sh &gt;&gt; /var/log/backup_db.log 2&gt;&amp;1</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:14px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>Shell 脚本启动子进程时内核是如何通过 <code>fork() + execve()</code> 传递环境变量表的？详见 <a href="principles.html#ctxswitch">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.4 fork / execve 与进程创建链路》</a>。
+  </p>
+
+  <h4 id="quiz-06" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 你修改了 <code>/etc/systemd/system/order-api.service</code> 里的 <code>LimitNOFILE=65535</code>，保存后直接敲了 <code>sudo systemctl restart order-api</code>，为什么终端弹出黄色警告且新上限没生效？</span></summary>
+    <div class="drawer-body">
+      <p>因为 <code>systemd</code> 启动后把单元配置缓存在内存里，每次修改磁盘上的 <code>.service</code> 文件后，<strong>必须先执行 <code>sudo systemctl daemon-reload</code> 重新加载配置</strong>，再执行 <code>sudo systemctl restart order-api</code> 才会真正生效。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 磁盘还剩 30GB 空闲容量，但往目录里新建一个 1KB 的空文件都报 <code>No space left on device</code>，应该敲哪条命令验证原因？</span></summary>
+    <div class="drawer-body">
+      <p>敲 <strong><code>df -i</code></strong> 查看各分区的 <code>IUse%（inode 使用率）</code>！如果容量充裕但 <code>IUse%</code> 达到 <code>100%</code>，说明某个目录里堆积了数百万个零碎小文件耗光了该分区的索引节点配额，清理掉该碎文件目录即可恢复。</p>
+    </div>
+  </details>
+</div>

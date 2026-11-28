@@ -1,0 +1,140 @@
+<!-- ====================================================================
+     PART 07: 上线前必须知道（安全加固、内核参数、僵尸/D 态进程与演进边界）
+     ==================================================================== -->
+<div class="wb-sec-header" id="production" style="background:var(--plop-mint);">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">上线前必须知道：SSH 安全加固、内核参数、僵尸进程与演进边界</span>
+  <span class="plop-tag tomato">SSH HARDENING × SYSCTL TUNING × ZOMBIE/D-STATE × EVOLUTION</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>新云服务器到手 5 分钟内完成防暴力破解加固，看懂生产高并发必调的几项 <code>sysctl</code> 内核参数（避开早已废弃的网传错参），正确处置 <code>kill -9</code> 都杀不死的僵尸进程与 <code>D</code> 态进程，厘清裸机到容器集群的演进代价。
+</div>
+
+<!-- 07.1 · 新服务器到手第一件事：SSH 密钥加固与防火墙红线 -->
+<div class="wb-card" id="prod-ssh-sec" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.1 · 防扫防爆破：公网机器刚开半小时就会收到几千次 root 密码试探，怎么一劳永逸封死？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.1 SSH 密钥登录加固与端口防火墙双保险</h3>
+
+  <p>
+    任何暴露公网 IP 的 Linux 服务器，只要开着 <code>22</code> 端口允许密码登录，全网自动化扫描脚本每分钟都会往 <code>/var/log/auth.log</code> 里刷上百条密码爆破记录。新机初始化务必按顺序做完三步：
+  </p>
+
+  <ol style="line-height:1.68;">
+    <li><strong>先配好公钥免密登录，验证新窗口能连上再禁密码（防把自己锁在门外！）</strong>：在本机生成密钥 <code>ssh-keygen -t ed25519</code>，用 <code>ssh-copy-id ubuntu@服务器IP</code> 把公钥写入服务器的 <code>~/.ssh/authorized_keys</code>；<strong>先不要关当前终端窗口</strong>，新开一个窗口确认免密能顺利登进去。</li>
+    <li><strong>收紧 <code>/etc/ssh/sshd_config</code> 关闭密码认证与直接 root 登录</strong>：设置 <code>PasswordAuthentication no</code> 与 <code>PermitRootLogin no</code>，检查语法 <code>sudo sshd -t</code> 无误后执行 <code>sudo systemctl reload ssh</code>。</li>
+    <li><strong>云安全组 + 主机防火墙最小开放</strong>：只对公网开放 <code>80 / 443</code>（SSH <code>22</code> 端口建议在云安全组限定公司办公网/跳板机 IP）。<strong>特别提醒</strong>：如果这台机器同时跑了 Docker，切记 <code>docker run -p 3306:3306</code> 会通过内核 <code>PREROUTING</code> 链直接绕过主机 <code>ufw</code> 防火墙——数据库端口务必绑 <code>127.0.0.1</code> 或靠外层云安全组兜底（详见 <a href="../docker/principles.html#iptables-nat">Docker 原理篇 03.2</a>）。</li>
+  </ol>
+</div>
+
+<!-- 07.2 · 高并发服务器核心 sysctl.conf 参数表（含辟谣） -->
+<div class="wb-card" id="prod-limits-sysctl" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 · 内核参数实话实说：别再盲抄早已删除的 tcp_tw_recycle 了！真正有用的就这 5 项</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 生产常用 <code>sysctl</code> 内核参数速查表（Linux 5.x / 6.x）</h3>
+
+  <p>
+    修改内核运行参数不要直接编辑主文件，规范做法是单独建一份 <code>/etc/sysctl.d/99-custom.conf</code>，写完执行 <code>sudo sysctl --system</code> 加载生效：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:12px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:32%">内核参数名与推荐值</th>
+          <th style="width:22%">默认常见痛点</th>
+          <th>调优作用与适用边界</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>net.core.somaxconn = 4096</code></td>
+          <td>旧内核默认仅 <code>128</code>（5.4+ 已升至 <code>4096</code>）</td>
+          <td>TCP 三次握手<strong>全连接队列（Accept Queue）上限</strong>。队列太小会导致突发流量下客户端连接被静默丢弃或重置（需与应用层 Nginx/Go 监听 backlog 匹配）。</td>
+        </tr>
+        <tr>
+          <td><code>net.ipv4.ip_local_port_range = 10240 65535</code></td>
+          <td>默认 <code>32768 60999</code>（仅约 2.8 万个）</td>
+          <td>本机作为客户端向外发起连接（如网关反代后端、压测机）可用的<strong>临时源端口范围</strong>，调宽至 5.5 万个防高并发端口耗尽。</td>
+        </tr>
+        <tr>
+          <td><code>net.ipv4.tcp_tw_reuse = 1</code></td>
+          <td>短连接高频调下游堆满数万 <code>TIME_WAIT</code></td>
+          <td>允许在安全时间戳条件下<strong>复用处于 <code>TIME_WAIT</code> 状态的出向连接端口</strong>（注意：仅对客户端出向 <code>connect</code> 生效；最佳根治手段依然是改用 HTTP Keep-Alive 连接池！）。</td>
+        </tr>
+        <tr>
+          <td><code>vm.swappiness = 10</code><br><span style="font-size:11px;">(数据库专机可设为 <code>1</code>)</span></td>
+          <td>默认 <code>60</code>（物理内存还剩不少就开始换出到磁盘）</td>
+          <td>控制内核把匿名内存换出到慢速磁盘 Swap 分区的积极度。调低至 <code>1~10</code> 可避免 MySQL / Redis 因内存页换入换出引发百毫秒级延迟抖动。</td>
+        </tr>
+        <tr>
+          <td><code>fs.file-max = 1048576</code></td>
+          <td>整机所有进程总打开句柄上限</td>
+          <td>配合单进程 <code>LimitNOFILE=65535</code>，确保整机百万长连接网关不会触碰全局文件表天花板。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-callout warn" style="margin:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 辟谣避坑：严禁从老旧博客照抄 <code>net.ipv4.tcp_tw_recycle = 1</code>！</strong><br>
+    在办公室 Wi-Fi 或移动蜂窝网络（<code>NAT</code> 环境，多部手机共用同一个公网出口 IP）下，开启 <code>tcp_tw_recycle</code> 会因各设备时钟微差直接把正常用户的握手包当成过期包丢弃，引发大面积随机连不上故障！<strong>Linux 4.12 内核已彻底移除该参数</strong>，在新系统配置里写它还会直接报错。
+  </div>
+</div>
+
+<!-- 07.3 · 为什么 kill -9 也杀不掉 Z 态（僵尸）和 D 态进程？ -->
+<div class="wb-card" id="prod-zombie-dstate" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 07.3 · 杀不死的进程：敲了十遍 sudo kill -9 进程还在 ps 里纹丝不动，是系统坏了吗？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 07.3 僵尸进程（<code>Z</code> 态）与不可中断睡眠（<code>D</code> 态）的正确处置</h3>
+
+  <p>
+    线上唯独有两类进程连至高无上的 <code>kill -9 (SIGKILL)</code> 都无能为力，但两者的成因和处置方法完全相反：
+  </p>
+
+  <div class="wb-grid-2">
+    <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:10px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:13.8px; color:var(--plop-tomato); margin-bottom:6px;">① 僵尸进程 <code>Z (defunct)</code> —— “死人无法再死一次”</div>
+      <p style="margin:0; font-size:12.7px; line-height:1.62; color:var(--plop-ink-text);">
+        • <strong>为什么杀不死</strong>：它其实<strong>早就已经退出了</strong>，内存和文件全释放了，只剩内核进程表里一行几十字节的退出码记录，苦等它不负责任的父进程调 <code>waitpid()</code> 收尸（若泄漏上万个会把整机可用 PID 号占光！）。<br>
+        • <strong>怎么清理</strong>：不要杀僵尸自己，敲 <strong><code>ps -o ppid= -p &lt;僵尸PID&gt;</code> 查出它的父进程 PPID</strong>，通知或重启那个有 Bug 的父进程；一旦父进程退出，所有僵尸会被系统 <code>PID 1 (systemd / tini)</code> 自动领养并一秒收尸清空！
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:10px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:13.8px; color:#15803d; margin-bottom:6px;">② 不可中断睡眠 <code>D</code> 态 —— “正卡在内核保护区等硬件”</div>
+      <p style="margin:0; font-size:12.7px; line-height:1.62; color:var(--plop-ink-text);">
+        • <strong>为什么杀不死</strong>：线程此时正陷在内核态与磁盘控制器或远程 <code>NFS</code> 网络盘做 DMA 交互，若半途被信号强行打断会导致内核数据结构与硬件状态错乱崩溃，因此内核故意在此时屏蔽一切信号（包括 <code>SIGKILL</code>）。<br>
+        • <strong>怎么处置</strong>：恢复断联的 NFS 挂载（<code>umount -lf</code> 懒卸载故障网络盘）、排查故障坏盘；若底层硬件彻底死锁不响应，只能重启宿主机恢复。
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- 07.4 · 部署方式演进阶梯：裸机 systemd -> Docker Compose -> K8s -->
+<div class="wb-card" id="prod-bare-to-ctn" style="background:var(--plop-paper);">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-layers"></use></svg> 07.4 · 交付演进：什么时候直接用 Linux systemd 跑二进制，什么时候上 Docker 与集群？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-layers"></use></svg> 07.4 服务端部署演进阶梯与维护代价</h3>
+
+  <ul>
+    <li><strong>第一阶（单机 1~2 个无外部运行时依赖的纯静态二进制，如单个 Go 工具或 Agent）</strong>：直接拷二进制 + 本篇 <code>06.6</code> 的 <strong><code>systemd (.service)</code></strong> 托管，零额外内存开销、排障最直观。</li>
+    <li><strong>第二阶（一台机器同时跑前端 Nginx + Node/Python 多版本运行库 + MySQL/Redis）</strong>：果断切到 <a href="../docker/index.html#compose"><strong>Docker Compose</strong></a>，彻底告别本机动态库版本打架与环境漂移，同时保留本篇全部宿主机排障手段。</li>
+    <li><strong>第三阶（5 台以上服务器、十几个微服务需自动跨机故障转移与弹性扩缩容）</strong>：演进至托管 Kubernetes（ACK / TKE），但无论上层编排怎么变，Pod 落地到每台 Worker 节点上依然受本篇讲的 Linux 进程、<code>Cgroups</code>、<code>Page Cache</code>、<code>fd</code> 与 <code>sysctl</code> 支配。</li>
+  </ul>
+
+  <h4 id="quiz-07" style="margin:14px 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 你在 <code>ps aux</code> 里看到 500 个状态为 <code>Z</code>、名字带 <code>[sh] &lt;defunct&gt;</code> 的僵尸进程，你写循环对这 500 个 PID 逐一执行 <code>sudo kill -9</code>，能把它们清掉吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>一个都清不掉。</strong><code>Z</code> 态进程已经死亡，不再接收任何信号。正确做法是用 <code>ps -ef</code> 找出生成这 500 个子进程的<strong>共同父进程（PPID）</strong>，修复父进程忘记调用 <code>wait()</code> 回收子进程的代码并重启该父进程，僵尸进程就会被 <code>PID 1</code> 瞬间清理干净。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 修改 <code>/etc/ssh/sshd_config</code> 禁用密码登录准备重启 SSH 服务前，最关键的一条防失联操作习惯是什么？</span></summary>
+    <div class="drawer-body">
+      <p><strong>绝不要关掉当前已经登录成功的 SSH 终端窗口！</strong>先执行 <code>sudo sshd -t</code> 校验配置语法无报错，<code>reload ssh</code> 后，<strong>另外新开一个终端窗口测试公钥免密能否成功登录并拿到 <code>sudo</code> 权限</strong>；万一公钥权限配错连不上，你手头保留的旧窗口依然活着，可以随时改回配置自救，不用去云控制台挂救援盘。</p>
+    </div>
+  </details>
+</div>

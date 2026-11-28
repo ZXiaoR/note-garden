@@ -1,0 +1,140 @@
+<!-- ====================================================================
+     PART 05: 多任务通信（IPC）、并发加锁与处理器调度直觉
+     ==================================================================== -->
+<div class="wb-sec-header" id="ipc-sync" style="background:var(--plop-periwinkle);">
+  <span class="wb-sec-num">05</span>
+  <span class="wb-sec-title">多任务通信、并发加锁与处理器调度直觉</span>
+  <span class="plop-tag tomato">5 IPC MECHANISMS × RACE &amp; MUTEX/COND × DEADLOCK × CFS</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>按业务场景选对本机或跨机进程间通信方式（管道、共享内存、信号、Socket），用最朴素的例子说清竞态条件、互斥锁、条件变量与预防死锁的固定加锁顺序，并理解 CPU 调度器是怎样兼顾响应速度与公平性的。
+</div>
+
+<!-- 05.1 · 5 类进程间通信（IPC）选型速查表 -->
+<div class="wb-card" id="ipc-ways" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-mq"></use></svg> 05.1 · 跨进程传数据：既然两个进程的虚拟内存互相隔离，怎么安全高效地交换消息？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-mq"></use></svg> 05.1 Linux 进程间通信（<code>IPC</code>）选型速查表</h3>
+
+  <p>
+    第 03 章看到两个独立进程隔着墙互不能读对方内存，因此必须借助操作系统提供的约定通道交换信息，统称 <strong><code>IPC（Inter-Process Communication，进程间通信）</code></strong>。不用死记内核 API，按“传什么、在不在一台机器”直接对号入座：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">通信方式</th>
+          <th style="width:20%">生活类比与数据形态</th>
+          <th style="width:20%">内核拷贝与范围</th>
+          <th>你在日常开发里哪儿见过它</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 管道（<code>Pipe / FIFO</code>）</strong></td>
+          <td>单向流动的<strong>自来水管</strong>（无边界字节流，读走即空）</td>
+          <td>本机 · 经内核缓冲区拷贝 2 次</td>
+          <td>终端里每天敲的竖线 <code>ps aux | grep nginx</code>（匿名管道连接父子/兄弟进程）；命名管道 <code>mkfifo</code> 可连无亲缘进程</td>
+        </tr>
+        <tr>
+          <td><strong>2. 消息队列（Message Queue）</strong></td>
+          <td>贴好类型标签的<strong>快递柜</strong>（有独立消息边界）</td>
+          <td>本机 · 经内核链表拷贝 2 次</td>
+          <td>本机多进程按消息类型取件；跨机器大规模解耦则升级为独立中间件（见 <a href="../mq/index.html">《消息队列笔记》</a>）</td>
+        </tr>
+        <tr>
+          <td><strong>3. 共享内存（Shared Memory）</strong></td>
+          <td>两本通讯录<strong>指往同一个物理内存格</strong></td>
+          <td>本机 · <strong>0 次内核中转，速度最快</strong></td>
+          <td>PostgreSQL 缓冲池、Chrome 浏览器渲染进程与 GPU 进程传大图帧（注意：必须配合锁或信号量防同时改乱！）</td>
+        </tr>
+        <tr>
+          <td><strong>4. 信号（<code>Signal</code>）</strong></td>
+          <td>不传长数据，直接<strong>拍肩膀打断通知</strong></td>
+          <td>本机 · 异步事件编号（如 <code>2/9/15</code>）</td>
+          <td>终端按 <code>Ctrl+C (SIGINT)</code>、<code>docker stop</code> 或 <code>systemctl stop</code> 发送 <code>SIGTERM (15)</code> 触发优雅停机</td>
+        </tr>
+        <tr>
+          <td><strong>5. 套接字（<code>Socket</code>）</strong></td>
+          <td>通用标准<strong>网络/本机插口</strong></td>
+          <td><strong>支持跨机器网络</strong> &amp; 本机 <code>Unix Domain Socket</code></td>
+          <td>所有 HTTP/RPC/数据库连接；本机同宿主机上的 Nginx 连 PHP-FPM 或 <code>docker CLI</code> 连 <code>/var/run/docker.sock</code> 则走更快的 Unix Socket（免走 TCP/IP 协议栈）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么信号处理函数里严禁调用 <code>printf / malloc</code>（可重入安全问题），以及本机 Unix Domain Socket 比走 <code>127.0.0.1</code> 快在哪？详见 <a href="principles.html#shm">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 04.2 六大 IPC 与 04.3 信号/Socket 细节》</a>。
+  </p>
+</div>
+
+<!-- 05.2 · 竞态条件、互斥锁、条件变量与预防死锁 -->
+<div class="wb-card" id="race-lock" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 05.2 · 并发保护四步曲：为什么 count++ 会少算？光有互斥锁为什么还不够？怎么防死锁？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 05.2 从竞态丢失到互斥锁、条件变量与死锁破局</h3>
+
+  <p>
+    只要多个线程（或挂了共享内存的多个进程）同时读写同一份数据，就会遇到并发编程最核心的四个问题——顺着下面这条递进链一次理顺：
+  </p>
+
+  <ol style="line-height:1.7;">
+    <li>
+      <strong>第一步 · 为什么两个线程各做一次 <code>count++</code>，10 加两次最后等于 11？（竞态条件 Race Condition）</strong><br>
+      因为代码里的一行 <code>count++</code> 在 CPU 指令层其实是三步：<code>① 从内存读旧值到寄存器 → ② 寄存器加 1 → ③ 写回内存</code>。线程 T1 刚读出 <code>10</code> 还没来得及写回，线程 T2 也读出了同一个旧值 <code>10</code>；随后两人各自算出 <code>11</code> 先后写回，白白丢掉了一次累加！（同理，参见 <a href="../mysql/index.html#trx">MySQL 笔记防超卖</a> 与 <a href="../go/index.html#concurrency">Go 并发安全</a>）。
+    </li>
+    <li style="margin-top:8px;">
+      <strong>第二步 · 怎么保护？用互斥锁（<code>Mutex</code>）或原子指令（<code>Atomic CAS</code>）包住临界区</strong><br>
+      如果是单个整数增减，直接用 CPU 硬件级<strong>原子操作（如 Go 的 <code>atomic.AddInt64</code>）</strong>最快；如果要保护多步关联修改（如扣减内存账户余额并追加流水），就用<strong>互斥锁（Mutex）</strong>把“读-算-写”整段代码（临界区）包起来，确保同一时刻只有一个线程拿钥匙进屋。
+    </li>
+    <li style="margin-top:8px;">
+      <strong>第三步 · 拿到锁进屋发现“任务队列还是空的”怎么办？用条件变量（<code>Condition Variable</code>）交钥匙休眠</strong><br>
+      消费者线程抢到锁进屋一看队列空空如也：如果攥着锁在屋里硬等，门外的生产者线程永远进不来放数据；如果退出来每秒抢锁看十万次（忙轮询），CPU 会白白跑满 100%。标准解法是配合<strong>条件变量</strong>——自动<strong>原子地交出互斥锁并挂起休眠</strong>，等生产者放进数据按铃（<code>signal / broadcast</code>）后再醒来重拿锁，且醒来第一行必须用 <strong><code>while (queue.empty())</code> 循环复检</strong>（防止被别的消费者线程捷足先登抢空，即“虚假唤醒”防护）。
+    </li>
+    <li style="margin-top:8px;">
+      <strong>第四步 · 两个线程互相卡死一动不动（死锁 Deadlock）怎么防？</strong><br>
+      线程 A 攥着<strong>锁 1</strong> 等<strong>锁 2</strong>，线程 B 攥着<strong>锁 2</strong> 等<strong>锁 1</strong>，双方互不相让就构成了死锁。工程上最铁的两条防线：① <strong>全局约定严格的固定加锁顺序</strong>（例如涉及两个账户转账时，一律先锁 <code>user_id</code> 较小的那个账户，再锁较大的账户，彻底打破循环等待）；② <strong>持锁期间严禁发起慢速网络 RPC 或磁盘调用</strong>，尽量缩小锁粒度。
+    </li>
+  </ol>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>互斥锁没抢到时是原地自旋还是立刻睡觉？Linux 内核的 <code>futex（快速用户态互斥锁）</code> 是怎样做到无竞争时 0 次系统调用的？详见 <a href="principles.html#lock">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 05.2 CAS 原子指令与 futex 及 05.4 死锁四大条件》</a>。
+  </p>
+</div>
+
+<!-- 05.3 · CPU 调度直觉：等待不占 CPU、时间片轮转与上下文切换成本 -->
+<div class="wb-card" id="sched-intuition" style="background:var(--plop-paper);">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 05.3 · 调度权衡：4 核服务器跑着 300 个进程为什么不卡？开 5 万个线程为什么反而变慢了？</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 05.3 处理器调度直觉：时间片轮转与上下文切换开销</h3>
+
+  <p>
+    一台只有 4 颗 CPU 核的云服务器，敲 <code>ps aux | wc -l</code> 往往能看到两三百个进程同时存在，为什么系统依然丝滑响应？靠的是内核<strong>调度器（Scheduler）</strong>的两条配合机制：
+  </p>
+  <ul>
+    <li><strong>等 I/O 的任务主动让位（阻塞休眠）</strong>：两三百个进程里，95% 此刻其实都处于 <code>S</code> 态在等网络请求或定时器，根本不在运行队列里争抢 CPU。</li>
+    <li><strong>都在猛算的任务按毫微秒级轮流分账（<code>CFS / EEVDF</code> 公平调度）</strong>：如果两个进程都在做视频压缩或加密计算，调度器不会让第一个算完半小时再理第二个，而是记下每个人已经用了多少虚拟运行时间（<code>vruntime</code>），谁欠的账多（刚从 I/O 等待醒来的交互接口请求）就优先让谁上 CPU 跑几毫秒，兼顾<strong>低延迟响应</strong>与<strong>吞吐公平</strong>。</li>
+    <li><strong>为什么线程不是开得越多越快？—— 上下文切换（Context Switch）有硬成本！</strong>每次从线程 A 切到线程 B，CPU 都得保存 A 的寄存器现场、恢复 B 的现场（若是跨进程切换还要刷新页表基址寄存器 <code>CR3</code>，冲刷掉热乎的 CPU 缓存与 <code>TLB</code>，单次耗时约数微秒）。如果盲目开出几万个活跃线程争抢 4 颗核，CPU 光顾着来回“存书签、翻书签”（<code>top</code> 里 <code>%sy</code> 内核态飙高、<code>vmstat</code> 里 <code>cs</code> 每秒百万次），真正干业务活的时间反而所剩无几！</li>
+  </ul>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:14px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>Linux 经典 <code>CFS（完全公平调度器）</code> 的红黑树 + <code>vruntime</code> 记账公式，以及 Linux 6.6 新引入的 <code>EEVDF</code> 调度器改进了什么？详见 <a href="principles.html#cfs">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.3 CFS 红黑树与 EEVDF 演进》</a>。
+  </p>
+
+  <h4 id="quiz-05" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 为了优化一个纯 CPU 密集的图像哈希计算任务（中间没有任何磁盘与网络等待），在 8 核服务器上把工作线程池从 8 个线程调大到 500 个线程，总耗时是缩短还是变长？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不仅不会缩短，反而会明显变长！</strong>因为纯 CPU 计算没有 I/O 空隙可穿插，8 颗物理核同一时刻最多只能并行跑 8 条线程；硬塞 500 条活跃线程只会制造剧烈的抢占式上下文切换与 CPU L1/L2 缓存失效。纯计算型线程池大小设为 <strong><code>CPU 核数</code>（或 <code>核数 + 1</code>）</strong> 即可达到峰值吞吐。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 转账接口支持用户 A 转给用户 B，代码里写 <code>lock(fromUser); lock(toUser);</code>，上线后小林给小周转 10 元的同时，小周正好也给小林转 20 元，会发生什么？怎么改一行代码根治？</span></summary>
+    <div class="drawer-body">
+      <p>会触发经典<strong>双向交叉死锁</strong>：请求 1 锁住小林等小周，请求 2 锁住小周等小林，两个请求永久卡死！只需在加锁前按唯一主键排好固定顺序：<code>first, second := min(fromID, toID), max(fromID, toID)</code>，两个请求都<strong>统一先锁 ID 小的小林、再锁 ID 大的小周</strong>，死锁条件当场瓦解。</p>
+    </div>
+  </details>
+</div>

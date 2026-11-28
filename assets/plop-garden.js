@@ -561,6 +561,29 @@
       const isNodePage = curPath.includes('/node/');
       const isMysqlPage = curPath.includes('/mysql/');
       const isDockerPage = curPath.includes('/docker/');
+      const isOsPage = curPath.includes('/os/');
+      const osToPrinciplesMap = {
+        overview: 'why',
+        quickstart: 'link',
+        'perms-text': 'fs',
+        process: 'process',
+        'mem-io-net': 'hierarchy',
+        'ipc-sync': 'race',
+        scenarios: 'link',
+        production: 'link',
+        quiz: 'link'
+      };
+      const osToPracticeMap = {
+        why: 'overview',
+        what: 'overview',
+        process: 'process',
+        hierarchy: 'mem-io-net',
+        pipe: 'ipc-sync',
+        race: 'ipc-sync',
+        sched: 'ipc-sync',
+        fs: 'mem-io-net',
+        link: 'scenarios'
+      };
       const dockerToPrinciplesMap = {
         overview: 'why',
         quickstart: 'why',
@@ -709,6 +732,12 @@
           } else if (base.includes('index.html') && dockerToPracticeMap[currentId]) {
             targetHash = dockerToPracticeMap[currentId];
           }
+        } else if (isOsPage) {
+          if (base.includes('principles.html') && osToPrinciplesMap[currentId]) {
+            targetHash = osToPrinciplesMap[currentId];
+          } else if (base.includes('index.html') && osToPracticeMap[currentId]) {
+            targetHash = osToPracticeMap[currentId];
+          }
         } else if (base.includes('principles.html') && principlesAnchorMap[currentId]) {
           targetHash = principlesAnchorMap[currentId];
         } else if (base.includes('index.html') && curPath.includes('/redis/') && practiceAnchorMap[currentId]) {
@@ -726,7 +755,7 @@
   }
 
   // 10. 自动并行加载拆分的纯 HTML 章节子文件 ([data-plop-section="sections/01-xxx.html"])
-  const SECTION_CACHE_PREFIX = 'plop-sec-v21:';
+  const SECTION_CACHE_PREFIX = 'plop-sec-v24:';
 
   const EMOJI_TO_PLOP_ICON = {
     '🌱': 'plop-ico-sprout',
