@@ -69,6 +69,9 @@
 
 <span class="c-cm">// 2. 标准事务模板：开启事务后下一行立刻 defer tx.Rollback()（若后面成功 Commit 了，Rollback 会安全空转）</span>
 <span class="c-kw">func</span> <span class="c-fn">CreateOrderTx</span>(ctx context.Context, db *sql.DB, skuID <span class="c-fn">int64</span>, qty <span class="c-fn">int</span>) <span class="c-fn">error</span> {
+    <span class="c-kw">if</span> skuID &lt;= 0 || qty &lt;= 0 {
+        <span class="c-kw">return</span> errors.<span class="c-fn">New</span>(<span class="c-str">"商品 ID 和购买数量必须为正数"</span>)
+    }
     tx, err := db.<span class="c-fn">BeginTx</span>(ctx, <span class="c-kw">nil</span>)
     <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
         <span class="c-kw">return</span> err
@@ -80,8 +83,12 @@
     <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
         <span class="c-kw">return</span> err
     }
-    <span class="c-kw">if</span> affected, _ := res.<span class="c-fn">RowsAffected</span>(); affected == 0 {
-        <span class="c-kw">return</span> errors.<span class="c-fn">New</span>(<span class="c-str">"库存不足"</span>)
+    affected, err := res.<span class="c-fn">RowsAffected</span>()
+    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+        <span class="c-kw">return</span> fmt.<span class="c-fn">Errorf</span>(<span class="c-str">"读取库存更新行数失败: %w"</span>, err)
+    }
+    <span class="c-kw">if</span> affected != 1 {
+        <span class="c-kw">return</span> errors.<span class="c-fn">New</span>(<span class="c-str">"商品不存在或库存不足"</span>)
     }
     <span class="c-kw">if</span> _, err := tx.<span class="c-fn">ExecContext</span>(ctx,
         <span class="c-str">"INSERT INTO orders(sku_id, qty) VALUES(?, ?)"</span>, skuID, qty); err != <span class="c-kw">nil</span> {
