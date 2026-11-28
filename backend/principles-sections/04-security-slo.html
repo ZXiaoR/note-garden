@@ -1,0 +1,60 @@
+<!-- ====================================================================
+     PART 04: 内核连接级安全与尾延迟统计数学 · DNS TOCTOU 与多窗口燃烧率
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="security-slo">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">内核连接级安全与尾延迟统计数学：DNS TOCTOU 与多窗口燃烧率</span>
+  <span class="plop-tag tomato">DNS REBINDING TOCTOU · DIALER.CONTROL HOOK · FAN-OUT TAIL LATENCY · MULTI-BURN-RATE</span>
+</div>
+
+<!-- 04.1 · DNS Rebinding 的 TOCTOU 攻击窗口与内核钩子拦截点 -->
+<div class="wb-card" id="dns-toctou" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.1 · 检查与使用分离漏洞：DNS Rebinding 如何击穿先解析后请求，以及 Dialer.Control 内核拦截位置</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.1 TOCTOU 时间窗漏洞与 <code>socket() → connect()</code> 拦截时序 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#tenant-ssrf">实战篇 04.2</a> 与 <a href="index.html#sc-webhook-ssrf">05.5</a> —— 为什么在业务函数里先调 <code>net.LookupIP(u.Hostname())</code> 逐个检查 IP 全部合法，紧接着下一行调 <code>http.Get(rawURL)</code>，依然防不住 SSRF（Server-Side Request Forgery，服务端请求伪造）内网穿透？
+  </p>
+
+  <p>
+    安全工程中有一类经典并发缺陷叫做 <strong>TOCTOU（Time-of-Check to Time-of-Use，检查时刻与使用时刻分离）</strong>：当你校验的对象（域名字符串）和底层真正操作的对象（操作系统发起连接的套接字目标 IP）经历了<strong>两次独立的解析过程</strong>，攻击者就能在两次解析之间偷换目标。
+  </p>
+
+  <ul>
+    <li><strong>脆弱的两阶段路径（发生两次 DNS 查询）</strong>：第 1 次在你的业务校验函数里调 <code>net.LookupIP("rebind.attacker.example")</code>；攻击者自建的权威 DNS 服务器将响应记录的 <code>TTL（Time To Live，缓存生存时间）</code> 设为 <code>0 秒</code>，首次查询返回合法的公网 IP <code>93.184.216.34</code>，校验通过。紧接着第 2 次在 <code>http.Transport.dialConn</code> 内部只拿到了原 URL 字符串，由于 <code>TTL = 0</code> 本地无缓存，标准库再次向攻击者 DNS 发起解析，这次对方返回云主机内网元数据凭证地址 <code>169.254.169.254</code>，直接建立连接读走临时密钥。</li>
+    <li><strong><code>net.Dialer.Control</code> 的无时间窗内核态边界</strong>：追踪 Go 标准库 <code>net/sock_posix.go</code> 的建连调用链，顺序严格固定为：① 调用一次 DNS 解析拿到单个确定的 <code>net.IPAddr</code> → ② 调用系统调用 <code>socket(AF_INET, SOCK_STREAM, 0)</code> 创建未连接的文件描述符 <code>fd</code> → ③ **执行用户注册的 <code>Dialer.Control(network, ip:port, rawConn)</code> 回调** → ④ 若 <code>Control</code> 返回 <code>nil</code>，直接把刚才同一个内存结构体里的 <code>sockaddr</code> 传进系统调用 <code>connect(fd, sockaddr)</code> 发出首个 <code>TCP SYN</code> 握手包。从检查 <code>ip:port</code> 到内核发包之间<strong>不再发生任何二次域名解析</strong>，TOCTOU 窗口被彻底归零（即使遇到 <code>HTTP 302</code> 重定向跳往新域名，新连接在步骤 ③ 同样会被拦截）。</li>
+  </ul>
+</div>
+
+<!-- 04.2 · 扇出尾延迟放大公式与 Google SRE 多窗口燃烧率推导 -->
+<div class="wb-card" id="tail-burnrate" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 04.2 · 尾延迟与告警数学：扇出放大公式 1−(1−p)^N 与 Google SRE 双窗口燃烧率推导</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 04.2 微服务扇出尾延迟放大与 <code>14.4x</code> 多窗口燃烧率怎么算出来的 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#prod-slo">实战篇 06.3</a> —— 为什么单个微服务 <code>P99</code> 达标，拼成聚合网关后用户却频繁觉得卡？以及告警规则里神秘的 <code>Burn Rate &gt; 14.4</code> 和 <code>1h + 5m</code> 双窗口是怎么推导出来的？
+  </p>
+
+  <h4 style="margin:10px 0 6px;">1. 扇出调用的尾延迟放大（Tail Latency Amplification）</h4>
+  <p>
+    假设一个电商商品聚合页需要并行（Fan-out）调用 <code>N = 20</code> 个下游微服务（商品、价格、库存、店铺、评价、优惠券等），整页响应耗时取决于<strong>最慢的那 1 个下游</strong>。即便每个下游都做到了 <code>99%</code> 的请求小于 <code>50ms</code>（单服务慢请求概率 <code>p = 0.01</code>），在各服务相互独立的前提下，20 个下游<strong>全部不落入慢长尾</strong>的概率仅为 <code>(1 − 0.01)<sup>20</sup> ≈ 0.8179</code>；也就是说，用户打开一次页面遇到卡顿的概率高达：
+  </p>
+  <p style="text-align:center; font-family:var(--font-mono); font-size:14.5px; font-weight:800; background:#FFFDF7; border:1.8px solid var(--plop-ink); border-radius:10px; padding:9px 14px; margin:10px 0;">
+    P(整页命中长尾) = 1 − (1 − p)<sup>N</sup> = 1 − 0.99<sup>20</sup> ≈ 18.2%
+  </p>
+  <p>
+    每 5 次刷新就有近 1 次卡顿。应对扇出尾延迟除了压缩单服务 <code>P99</code> 与非核心分支超时降级外，对纯只读无状态的底层存储查询可采用 <strong>Hedged Requests（对冲请求）</strong>：当首个请求耗时超过该接口的 <code>P95</code>（如 <code>15ms</code>）仍未返回时，不等超时直接向另一副本发出第 2 个并发读请求，取最先返回的一个并立即取消另一个（以增加约 <code>5%</code> 的额外读负载换取 <code>P99</code> 下降数倍）。
+  </p>
+
+  <h4 style="margin:14px 0 6px;">2. 错误预算燃烧率 <code>14.4x</code> 与长短双窗口与门的推导</h4>
+  <p>
+    设月度（<code>30 天 = 720 小时</code>）SLO（Service Level Objective，服务等级目标）为 <code>99.9%</code>，则整月允许的错误率预算 <code>ErrorBudget = 1 − 0.999 = 0.001 (0.1%)</code>。定义<strong>燃烧率 <code>Burn Rate = 当前实际错误率 / 0.001</code></strong>：
+  </p>
+  <ul>
+    <li><code>Burn Rate = 1</code> 代表照此错误率刚好在 <code>720 小时（30 天）</code> 末耗尽预算；</li>
+    <li>Google SRE 推荐的紧急寻呼（Page）标准是：<strong>“如果在 <code>1 小时</code> 的观测窗口内，照当前速度就已经消耗掉了整月错误预算的 <code>2%</code>”</strong>。由比例关系：<code>1 小时消耗 2% 预算 &lt;=&gt; 50 小时耗尽 100% 预算</code>，故对应的燃烧率阈值为 <strong><code>720 小时 / 50 小时 = 14.4</code></strong>（即当前实际错误率达到 <code>14.4 × 0.1% = 1.44%</code>）。</li>
+    <li><strong>为什么要加 <code>5 分钟</code> 短窗口组成 <code>AND</code> 与门？</strong>如果只看 <code>1 小时</code> 单窗口：假设线上故障爆发了 <code>10 分钟</code>（期间错误率 <code>15%</code>，烧掉了 <code>2.5%</code> 月度预算）后已被工程师紧急回滚修好，但因为这 10 分钟的错误一直留在“过去 1 小时滑动窗口”里，告警还会持续响满剩下的 <code>50 分钟</code>（重置延迟极长）。反过来如果只看 <code>5 分钟</code> 短窗口，轻微网络抖动又太容易误报。因此同时要求 <strong><code>rate_1h &gt; 14.4x AND rate_5m &gt; 14.4x</code></strong>：既保证了真故障持续满 5 分钟且足以伤及月度预算才叫醒值班人员，又保证了故障修好后 5 分钟内短窗口跌破阈值即可立即自动消警。</li>
+  </ul>
+</div>

@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="服务端稳定性核心原理篇：深入推导利特尔法则与亚稳态雪崩循环、指数退避三种抖动概率分布、环形分桶滑动窗口与 GCRA 虚拟到达时间、Google SRE 自适应节流公式、HTTP Keep-Alive 空闲连接 EOF 竞态、Kubernetes 删 Pod 双异步链路 502 时序、DNS Rebinding TOCTOU 内核拦截点与多窗口燃烧率告警数学模型。" />
+  <title>服务端稳定性与上线防线 · 核心原理篇 · note-garden 技术知识花园</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <script src="../assets/plop-garden.js"></script>
+  <script defer src="../assets/analytics.js"></script>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部固定导航与手账桌面材质切换栏
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="切换基础与实战篇与核心原理篇" style="margin-left:6px;">
+        <a href="index.html" data-edition-target="index.html" title="回到实战篇：七件套全景、本地故障靶场、超时重试熔断限流幂等安全代码、七大业务场景与上线必知"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 基础与实战篇 ↗</a>
+        <a href="principles.html" class="active principles" aria-current="page" title="深入利特尔法则、退避抖动分布、环形窗口与 GCRA、自适应熔断、Keep-Alive 竞态、K8s 502 时序与燃烧率推导"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸栏：阅读进度贴 + 章节书签耳标 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与底层机制速查">
+      <div class="rail-sticky-cluster">
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <nav class="plop-index-tabs" id="toc-tabs" aria-label="服务端稳定性核心原理章节书签">
+          <a href="#avalanche" class="plop-ear-tab active" data-toc="avalanche">
+            <span class="ear-dot"></span>
+            <span>00 排队论与雪崩模型</span>
+          </a>
+          <a href="#limiter-breaker" class="plop-ear-tab" data-toc="limiter-breaker">
+            <span class="ear-dot mint"></span>
+            <span>01 限流窗口与自适应熔断</span>
+          </a>
+          <a href="#net-pool" class="plop-ear-tab" data-toc="net-pool">
+            <span class="ear-dot periwinkle"></span>
+            <span>02 连接池与超时竞态</span>
+          </a>
+          <a href="#zero-downtime" class="plop-ear-tab" data-toc="zero-downtime">
+            <span class="ear-dot mustard"></span>
+            <span>03 滚动发版与双写竞态</span>
+          </a>
+          <a href="#security-slo" class="plop-ear-tab" data-toc="security-slo">
+            <span class="ear-dot pink"></span>
+            <span>04 内核钩子与尾延迟数学</span>
+          </a>
+          <a href="#kernel-quiz" class="plop-ear-tab" data-toc="kernel-quiz">
+            <span class="ear-dot tomato"></span>
+            <span>05 12 题原理自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="content">
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#avalanche" class="active">00 排队与雪崩</a>
+        <a href="#limiter-breaker">01 限流与熔断</a>
+        <a href="#net-pool">02 连接池竞态</a>
+        <a href="#zero-downtime">03 发版与双写</a>
+        <a href="#security-slo">04 安全与尾延迟</a>
+        <a href="#kernel-quiz">05 原理自测</a>
+      </nav>
+
+      <div class="wb-sheet plop-journal-book">
+        <div class="washi-tape periwinkle"></div>
+        <div class="journal-spine-rings" aria-hidden="true"></div>
+
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card periwinkle">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-tomato);">EDITION 02 / PRINCIPLES</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:32px; font-weight:900; color:var(--plop-ink); line-height:1.08; margin:6px 0;">Reliability</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag periwinkle"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> EDITION 2 · 核心原理篇</span>
+              <span class="plop-tag tomato">LITTLE'S LAW · JITTER · LEAPARRAY · GCRA</span>
+              <span class="plop-tag mint">KEEP-ALIVE RACE · K8S 502 · TOCTOU · BURN RATE</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 34px); font-weight:900; color:var(--plop-ink-text); line-height:1.2; margin:0 0 8px;">
+              服务端稳定性与上线防线 · 核心原理篇：排队论雪崩、限流数据结构与并发时序推导
+            </h1>
+            <p style="font-size:14.6px; color:var(--plop-ink-soft); margin:0; font-weight:600; line-height:1.6;">
+              本篇不重复数据库页结构或容器隔离等单组件知识，专注拆解跨组件分布式系统稳定性的底层数学模型与协议栈竞态：从利特尔法则揭示慢调用为何引发亚稳态雪崩、指数退避抖动如何消除同步共振，深入到零锁环形滑动窗口、虚拟到达时间算法与自适应丢弃公式，再追踪长连接复用意外断开、滚动发版偶发网关报错、域名重绑定时间窗与扇出尾延迟放大的精确时序。
+            </p>
+
+            <div class="wb-kpi-grid">
+              <a href="#avalanche" class="plop-ticket-kpi" style="background:var(--plop-mustard);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">① 雪崩数学与算法结构</div>
+                <div style="font-size:12px; font-weight:700;">章节 00—01：利特尔法则、三种抖动、环形窗口、GCRA 与自适应熔断</div>
+              </a>
+              <a href="#net-pool" class="plop-ticket-kpi" style="background:var(--plop-mint);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">② 协议栈与发版并行竞态</div>
+                <div style="font-size:12px; font-weight:700;">章节 02—03：Keep-Alive EOF 竞态、连接归还状态机与 K8s 502 时序</div>
+              </a>
+              <a href="#security-slo" class="plop-ticket-kpi" style="background:var(--plop-bubblegum);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">③ 内核安全与尾延迟统计</div>
+                <div style="font-size:12px; font-weight:700;">章节 04—05：DNS TOCTOU 窗口、扇出尾延迟放大、燃烧率与 12 题自测</div>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <div class="plop-callout tip" style="margin:24px 0 14px;">
+          <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 怎么读这篇《核心原理篇》：</strong>建议先读完 <a href="index.html">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 基础与实战篇》</a> 把分阶段超时、重试预算、熔断降级、令牌桶限流与平滑发版代码跑通，遇到每节末尾的「<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 背后的原理」钩子再跳进来查底层推导。文中每个小节开头第一行都写明了<strong>「这节回答实战篇哪个问题」</strong>，并做了两级阅读标注：优先掌握标有 <span class="plop-tag tomato" style="padding:1px 6px; font-size:11px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span> 的核心机制（利特尔法则与亚稳态雪崩、退避抖动分布、环形滑动窗口、自适应熔断公式、Keep-Alive 反向超时竞态、K8s 删 Pod 双异步链路 502、DNS TOCTOU 与多窗口燃烧率）；标有 <span class="plop-tag periwinkle" style="padding:1px 6px; font-size:11px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span> 的进阶细节（GCRA 单时间戳等价算法与热点预取、Go Transport 读写协程归还状态机、双写与回填并发写覆盖）可按需选读。
+        </div>
+
+        <details class="plop-drawer" id="rel-arch-flow" style="margin:0 0 22px;">
+          <summary><span class="plop-drawer-title"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-map"></use></svg> 先看一张全局因果图：局部慢抖动是如何一步步演变成全站亚稳态死循环的？（点击展开）</span></summary>
+          <div class="drawer-body">
+            <p style="margin-top:0;">
+              分布式系统的全面崩溃很少源于单一硬件损坏，而是由<strong>「耗时膨胀 → 并发池占满 → 超时重试叠加 → 恢复后积压重放」</strong>组成的正反馈闭环。本篇五个章节正是分别切开这个正反馈环上的五个关键节点：
+            </p>
+            <figure style="margin:12px 0 4px;">
+              <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+                <svg viewBox="0 0 880 236" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="rel-p0-title rel-p0-desc">
+                  <title id="rel-p0-title">分布式系统故障正反馈闭环与原理篇五章切入点全景图</title>
+                  <desc id="rel-p0-desc">从下游毛刺使平均耗时 W 上升出发，经利特尔法则推高在途并发 L 占满连接池（第00/02章），触发上游超时与同步重试放大负载（第00章），需靠限流与自适应熔断切断正反馈（第01章），并在滚动发版与安全边界消除时间窗竞态（第03/04章）。</desc>
+                  <defs>
+                    <marker id="rp0-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                      <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+                    </marker>
+                    <marker id="rp0-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                      <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+                    </marker>
+                    <marker id="rp0-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                      <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+                    </marker>
+                  </defs>
+
+                  <!-- Connectors BEFORE boxes -->
+                  <line x1="200" y1="84" x2="240" y2="84" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#rp0-arr)"/>
+                  <line x1="428" y1="84" x2="468" y2="84" stroke="#bf4520" stroke-width="1.7" marker-end="url(#rp0-arr-accent)"/>
+                  <line x1="656" y1="84" x2="696" y2="84" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#rp0-arr-link)"/>
+
+                  <!-- Feedback loop from Node 3 bottom back to Node 1 bottom -->
+                  <path d="M 562,132 V 172 Q 562,180 554,180 H 124 Q 116,180 116,172 V 132" fill="none" stroke="#bf4520" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#rp0-arr-accent)"/>
+                  <rect x="240" y="190" width="200" height="16" rx="2" fill="#FFFDF7"/>
+                  <text x="340" y="201" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#bf4520">RETRY AMPLIFICATION LOOP</text>
+
+                  <!-- Node 1 -->
+                  <rect x="32" y="36" width="168" height="96" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+                  <text x="116" y="62" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">1. 延迟退化 W 上升</text>
+                  <text x="116" y="84" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">慢查询 / GC / 网络抖动</text>
+                  <text x="116" y="108" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">Ch.04 扇出尾延迟放大</text>
+
+                  <!-- Node 2 -->
+                  <rect x="240" y="36" width="188" height="96" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+                  <text x="334" y="62" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">2. 在途并发 L 激增</text>
+                  <text x="334" y="84" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" fill="#2d3142">L = lambda * W</text>
+                  <text x="334" y="108" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">Ch.00 &amp; Ch.02 连接池耗尽</text>
+
+                  <!-- Node 3 (Focal) -->
+                  <rect x="468" y="36" width="188" height="96" rx="6" fill="#FFFDF7"/>
+                  <rect x="468" y="36" width="188" height="96" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+                  <text x="562" y="62" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">3. 亚稳态雪崩正反馈</text>
+                  <text x="562" y="84" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">同步重试波峰压垮恢复期</text>
+                  <text x="562" y="108" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#bf4520">Ch.00 Jitter + 重试预算</text>
+
+                  <!-- Node 4 -->
+                  <rect x="696" y="36" width="152" height="96" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.5"/>
+                  <text x="772" y="62" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2e5aa8">4. 断路与无损演进</text>
+                  <text x="772" y="84" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">自适应节流 · 平滑摘流</text>
+                  <text x="772" y="108" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#2e5aa8">Ch.01 &amp; Ch.03</text>
+                </svg>
+              </div>
+            </figure>
+          </div>
+        </details>
+
+        <noscript>
+          <div class="plop-callout warn" style="margin:14px 0;">
+            <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 静态阅读与无 JS 导航模式：</strong>当前环境未启用 JavaScript，下方已展示全篇 6 大章节的核心脉络摘要与独立章节 HTML 直达链接，点击任意章节即可直接阅读完整正文。
+          </div>
+        </noscript>
+
+        <div data-plop-section="principles-sections/00-avalanche.html">
+          <section class="wb-card" id="avalanche" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="principles-sections/00-avalanche.html">00 · 排队论与雪崩数学模型：利特尔法则、亚稳态故障与三种退避抖动</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">定量推导 L = λ × W 如何将延迟退化转化为并发槽位枯竭，解析故障消除后系统为何仍卡在亚稳态死循环，对比 Full / Equal / Decorrelated Jitter 的冲突分布。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="principles-sections/01-limiter-breaker.html">
+          <section class="wb-card" id="limiter-breaker" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="principles-sections/01-limiter-breaker.html">01 · 限流与熔断底层数据结构：环形分桶窗口、GCRA 与自适应节流公式</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">图解 Sentinel/Hystrix 如何用定长环形数组 + CAS 桶复用实现 O(1) 内存滑动窗口，推导 GCRA 虚拟到达时间 TAT 公式、热点 Key 本地预取及 Google SRE 无状态概率熔断。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="principles-sections/02-net-pool.html">
+          <section class="wb-card" id="net-pool" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="principles-sections/02-net-pool.html">02 · 连接池复用与 TCP/HTTP 超时竞态：Keep-Alive EOF 与归还状态机</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">还原服务端发 FIN 关闭空闲连接与客户端同毫秒取连接发请求引发 unexpected EOF 的飞行时间窗，剖析 Go Transport readLoop/writeLoop 连接复用与 TIME_WAIT 产生条件。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="principles-sections/03-zero-downtime.html">
+          <section class="wb-card" id="zero-downtime" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="principles-sections/03-zero-downtime.html">03 · 零停机发版与平滑迁移竞态：K8s 双异步链路 502 与双写覆盖推导</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">追踪 kubelet 发送 SIGTERM 与 Endpoints 同步 iptables/Ingress 两条异步通道的时间差，并推演 Expand-Contract 双写阶段实时更新与后台回填乱序覆盖的防御条件。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="principles-sections/04-security-slo.html">
+          <section class="wb-card" id="security-slo" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="principles-sections/04-security-slo.html">04 · 内核连接级安全与尾延迟统计数学：DNS TOCTOU 与多窗口燃烧率</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">剖析应用层先解析再请求为何存在 TOCTOU 攻击窗口及 socket->connect 内核钩子位置，推导微服务扇出尾延迟退化公式与 1h+5m 双窗口错误预算燃烧率阈值。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="principles-sections/05-quiz.html">
+          <section class="wb-card" id="kernel-quiz" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="principles-sections/05-quiz.html">05 · 核心原理闭卷自测：12 道高频分布式稳定性底层机制问答</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">覆盖利特尔法则定量计算、抖动策略对比、LeapArray 桶重置、GCRA 单时间戳、Keep-Alive 竞态、K8s 滚动更新 502 与双窗口燃烧率的 12 道折叠核对题。</p>
+          </section>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+</body>
+</html>

@@ -1,0 +1,458 @@
+<!-- ====================================================================
+     PART 05: 常见业务场景实战 · 7 大高并发交易、流式网关与平滑迁移闭环
+     ==================================================================== -->
+<div class="wb-sec-header" id="scenarios" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">05</span>
+  <span class="wb-sec-title">常见业务场景实战：7 大高并发交易、流式网关与平滑迁移闭环</span>
+  <span class="plop-tag tomato">COUPON OUTBOX · WEBHOOK · STREAMING · QUOTA · SSRF · EXPAND-CONTRACT · SSE DRAIN</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>把前四章学到的单个积木组装到 7 个高频生产需求中——从大促领券核销、第三方支付异步回调、流式客服问答、开放平台商户配额、安全抓取回调，一路打通到千万级订单表不停机拆字段与 SSE 长连接滚动发版零中断。
+</div>
+
+<!-- 05.1 · 场景一：电商大促优惠券核销与本地消息表异步投递 -->
+<div class="wb-card" id="sc-coupon" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 05.1 · 场景一：大促优惠券防重核销与本地事务消息表（Outbox）异步通知闭环</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 05.1 电商优惠券核销：同事务写 Outbox + 后台分批投递</h3>
+
+  <p>
+    <strong>① 业务需求</strong>：顾客提交订单核销店铺满减券时，既要保证弱网重试不重复扣券、并发抢购不超卖，又要在核销成功后可靠触发积分发放与公众号消息通知（不能丢通知，也不能让慢通知阻塞下单主事务）。
+  </p>
+  <p>
+    <strong>② 表结构与方案设计</strong>：主事务代码直接复用 <a href="#three-questions">04.1 的 <code>RedeemCouponSafe</code></a>（在同一个 <a href="../mysql/index.html">MySQL</a> 事务中写入 <code>coupon_redeem_logs</code>、原子扣减 <code>shop_coupons</code>、插入 <code>outbox_events</code>），另起后台轮询协程使用 <code>FOR UPDATE SKIP LOCKED</code>（MySQL 8.0+ 跳过已被其他实例锁定的行，免锁竞争）批量捞取待发事件投递至 <a href="../mq/index.html">Kafka</a>：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> MySQL 8.0+ · 核销幂等表与 Outbox 本地消息表 DDL + 抢单 SQL</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-outbox', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-outbox"><code><span class="c-kw">CREATE TABLE</span> coupon_redeem_logs (
+  id         <span class="c-kw">BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT</span>,
+  shop_id    <span class="c-kw">BIGINT NOT NULL</span>,
+  idem_key   <span class="c-kw">VARCHAR</span>(<span class="c-num">64</span>) <span class="c-kw">NOT NULL</span>,
+  coupon_id  <span class="c-kw">BIGINT NOT NULL</span>,
+  created_at <span class="c-kw">DATETIME</span>(<span class="c-num">3</span>) <span class="c-kw">NOT NULL DEFAULT CURRENT_TIMESTAMP</span>(<span class="c-num">3</span>),
+  <span class="c-kw">UNIQUE KEY</span> uk_shop_idem (shop_id, idem_key)
+) <span class="c-kw">ENGINE</span>=InnoDB;
+
+<span class="c-kw">CREATE TABLE</span> outbox_events (
+  id          <span class="c-kw">BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT</span>,
+  topic       <span class="c-kw">VARCHAR</span>(<span class="c-num">64</span>) <span class="c-kw">NOT NULL</span>,
+  biz_id      <span class="c-kw">BIGINT UNSIGNED NOT NULL</span>,
+  status      <span class="c-kw">TINYINT NOT NULL DEFAULT</span> <span class="c-num">0</span>, <span class="c-cm">-- 0=待投递, 1=已投递</span>
+  retry_count <span class="c-kw">INT NOT NULL DEFAULT</span> <span class="c-num">0</span>,
+  next_run_at <span class="c-kw">DATETIME</span>(<span class="c-num">3</span>) <span class="c-kw">NOT NULL DEFAULT CURRENT_TIMESTAMP</span>(<span class="c-num">3</span>),
+  <span class="c-kw">KEY</span> idx_poll (status, next_run_at)
+) <span class="c-kw">ENGINE</span>=InnoDB;
+
+<span class="c-cm">-- 多实例并发安全拉取待投递事件（跳过其他 Pod 正在处理的行）</span>
+<span class="c-kw">SELECT</span> id, topic, biz_id <span class="c-kw">FROM</span> outbox_events
+<span class="c-kw">WHERE</span> status = <span class="c-num">0</span> <span class="c-kw">AND</span> next_run_at &lt;= <span class="c-fn">NOW</span>(<span class="c-num">3</span>)
+<span class="c-kw">ORDER BY</span> id <span class="c-kw">ASC LIMIT</span> <span class="c-num">100</span> <span class="c-kw">FOR UPDATE SKIP LOCKED</span>;</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> ④ 关键配置 &amp; ⑤ 常见误区</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.9px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>索引设计</strong>：<code>idx_poll(status, next_run_at)</code> 保证轮询只扫描未投递的小范围记录；已投递（<code>status = 1</code>）的历史数据按天归档清理，防止表体积膨胀拖慢缓冲池。</li>
+        <li><strong>下游仍需消费幂等</strong>：Outbox 保证的是<strong>至少投递一次（At-Least-Once）</strong>——若消息已发到 Kafka，但更新 <code>status = 1</code> 时进程刚好重启，恢复后会重复投递一次，积分消费端凭 <code>biz_id</code> 去重即可。</li>
+      </ul>
+      <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>主事务耗时从 <code>300ms</code> 压降到 <code>4ms</code> 对整机最大吞吐的提升倍数，详见 <a href="principles.html#littles-law">《核心原理篇 · 00.1 利特尔法则容量推导》</a>。
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- 05.2 · 场景二：第三方支付异步回调验签与状态机单向推进 -->
+<div class="wb-card" id="sc-pay-webhook" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 05.2 · 场景二：支付平台异步通知重放治理（验签 + 订单状态机单向 CAS 推进）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 05.2 第三方支付回调：应对阶梯重试、乱序到达与并发通知</h3>
+
+  <p>
+    <strong>① 业务需求</strong>：微信支付 / 支付宝在顾客付款后会向商户后端发起异步 HTTP 通知；只要商户未在 <code>5 秒</code>内返回成功应答，支付平台就会按阶梯间隔反复重推多次，甚至偶发“异步回调”与“前端主动查单补单”在同一毫秒并发抵达。
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go · 验签 + 金额核对 + 订单状态单向原子跃迁</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-pay', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-pay"><code><span class="c-kw">func</span> <span class="c-fn">HandlePayCallback</span>(ctx context.Context, rawBody []byte, sig string) error {
+    <span class="c-cm">// 1. 必须先用支付平台公钥校验数字签名，防止伪造回调直接把未付款订单改成功</span>
+    event, err := payVerifier.<span class="c-fn">VerifyAndParse</span>(rawBody, sig)
+    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+        <span class="c-kw">return</span> ErrInvalidSignature
+    }
+    <span class="c-cm">// 2. 状态机单向推进：仅允许从 UNPAID 跃迁到 PAID，同时核对实付金额 pay_cent</span>
+    res := db.<span class="c-fn">WithContext</span>(ctx).<span class="c-fn">Model</span>(&amp;Order{}).
+        <span class="c-fn">Where</span>(<span class="c-str">"order_no = ? AND status = ? AND amount_cent = ?"</span>,
+            event.OutTradeNo, <span class="c-str">"UNPAID"</span>, event.PaidAmountCent).
+        <span class="c-fn">Updates</span>(<span class="c-kw">map</span>[string]any{<span class="c-str">"status"</span>: <span class="c-str">"PAID"</span>, <span class="c-str">"trade_no"</span>: event.TradeNo})
+    <span class="c-kw">if</span> res.Error != <span class="c-kw">nil</span> {
+        <span class="c-kw">return</span> res.Error <span class="c-cm">// 返回 500 让支付平台稍后重推</span>
+    }
+    <span class="c-kw">if</span> res.RowsAffected == 0 {
+        <span class="c-cm">// 已被前一次回调或主动查单改为 PAID / CLOSED，幂等返回 200 OK 停止对方重推</span>
+        <span class="c-kw">return nil</span>
+    }
+    <span class="c-kw">return</span> <span class="c-fn">enqueueFulfillmentJob</span>(ctx, event.OutTradeNo)
+}</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> ④ 关键配置 &amp; ⑤ 常见误区</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.9px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>严禁不带旧状态条件裸 <code>UPDATE status = 'PAID'</code></strong>：若订单因超时已被关单任务改为 <code>CLOSED</code> 并退回了库存，无条件更新会导致“已退库存却变成已支付待发货”；当检测到超时订单收到迟到付款时，应转入自动退款分支。</li>
+        <li><strong>务必核对实付金额 <code>amount_cent</code></strong>：防止客户端篡改拉起支付时的金额参数（1 分钱买千元商品）。</li>
+      </ul>
+      <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>第三方回调平台为什么普遍采用阶梯退避而非固定每秒重推？详见 <a href="principles.html#jitter-math">《核心原理篇 · 00.2 退避抖动防惊群原理》</a>。
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- 05.3 · 场景三：智能售后客服流式接口（双超时 + 熔断 + 检索兜底） -->
+<div class="wb-card" id="sc-stream-api" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bot"></use></svg> 05.3 · 场景三：售后智能客服流式回答（首包超时 + 滚动空闲读 + 主备模型与知识库降级）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bot"></use></svg> 05.3 外部大模型流式调用：双超时串联多级降级</h3>
+
+  <p>
+    <strong>① 业务需求 &amp; ② 方案组合</strong>：电商售后客服助手调用外部大模型 API 流式回答退换货政策。直接组合 <a href="#timeout-stages">02.1 的 <code>streamHTTPClient + WrapIdleTimeout</code></a> 与 <a href="#circuit-breaker">03.1 的 <code>gobreaker/v2</code></a>，搭建三级韧性链路：<strong>主模型流式生成 → 触发熔断或首包超 10s 秒切轻量备用模型 → 两路均不可用时降级返回高频退换货 FAQ（Frequently Asked Questions，常见问题解答）静态卡片</strong>：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go · 流式双超时 + 熔断切备模 + FAQ 静态卡片兜底</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-llm', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-llm"><code><span class="c-kw">func</span> <span class="c-fn">StreamSupportAnswer</span>(reqCtx context.Context, question string, writeChunk <span class="c-kw">func</span>(string) error) error {
+    <span class="c-cm">// 1. 先经主模型熔断器（仅在首包阶段与网络异常时计入失败，排除 400 敏感词拦截）</span>
+    _, err := primaryLLMCB.<span class="c-fn">Execute</span>(<span class="c-kw">func</span>() (<span class="c-kw">struct</span>{}, error) {
+        ctx, cancel := context.<span class="c-fn">WithCancel</span>(reqCtx)
+        <span class="c-kw">defer</span> <span class="c-fn">cancel</span>()
+        resp, err := <span class="c-fn">openSSEStream</span>(ctx, streamHTTPClient, primaryEndpoint, question)
+        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return struct</span>{}{}, err <span class="c-cm">// 首包超 10s 或返 502/503，立刻触发回退</span>
+        }
+        body := <span class="c-fn">WrapIdleTimeout</span>(cancel, resp.Body, 15*time.Second)
+        <span class="c-kw">defer</span> body.<span class="c-fn">Close</span>()
+        <span class="c-kw">return struct</span>{}{}, <span class="c-fn">pumpSSELines</span>(body, writeChunk)
+    })
+    <span class="c-kw">if</span> err == <span class="c-kw">nil</span> || errors.<span class="c-fn">Is</span>(err, context.Canceled) {
+        <span class="c-kw">return</span> err
+    }
+    <span class="c-cm">// 2. 主模型熔断或超时（且尚未吐出内容时）-> 切换轻量备用模型或返回本地 FAQ 文档条目</span>
+    faqCard := faqStore.<span class="c-fn">SearchTopMatched</span>(question, 3)
+    <span class="c-kw">return</span> <span class="c-fn">writeChunk</span>(<span class="c-str">"[高峰保护模式] 为您匹配到以下官方退换货指引：\n"</span> + faqCard)
+}</code></pre>
+  </div>
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>多上游渠道按健康度动态分配流量的概率计算模型，详见 <a href="principles.html#adaptive-breaker">《核心原理篇 · 01.3 自适应节流公式》</a>。
+  </p>
+</div>
+
+<!-- 05.4 · 场景四：多店铺开放平台动态配额限流与标准响应头 -->
+<div class="wb-card" id="sc-shop-quota" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-redis"></use></svg> 05.4 · 场景四：开放平台按商户等级动态限流（预扣结算 + 标准 RateLimit 响应头 + Redis 故障降级）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-redis"></use></svg> 05.4 多商户 API 动态配额中间件</h3>
+
+  <p>
+    <strong>① 业务需求 &amp; ② 方案设计</strong>：电商开放平台供第三方 ERP（Enterprise Resource Planning，企业资源计划系统）拉取订单与调用批量打单接口，普通店铺限制 <code>600 次/分钟</code>，旗舰店铺限制 <code>6000 次/分钟</code>。调用 <a href="#rate-limit">03.2 的 Redis Lua 令牌桶脚本</a>，并在被限流时返回标准 <code>Retry-After</code> 头引导对方 SDK 礼貌退避（而非盲目死循环重发），同时内置 Redis 超时切本机限流兜底：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go · 多商户分级配额中间件（含 Retry-After 头与 Redis 故障退化兜底）</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-quota', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-quota"><code><span class="c-kw">func</span> <span class="c-fn">ShopQuotaMiddleware</span>(rdb *redis.Client, fallbackLocal *rate.Limiter) <span class="c-kw">func</span>(http.Handler) http.Handler {
+    <span class="c-kw">return func</span>(next http.Handler) http.Handler {
+        <span class="c-kw">return</span> http.<span class="c-fn">HandlerFunc</span>(<span class="c-kw">func</span>(w http.ResponseWriter, r *http.Request) {
+            shop := <span class="c-fn">ShopMetaFromContext</span>(r.<span class="c-fn">Context</span>())
+            <span class="c-cm">// Redis 限流调用绑定 40ms 极短超时，防止 Redis 抖动卡住网关主链路</span>
+            rCtx, cancel := context.<span class="c-fn">WithTimeout</span>(r.<span class="c-fn">Context</span>(), 40*time.Millisecond)
+            res, err := quotaLuaScript.<span class="c-fn">Run</span>(rCtx, rdb, []string{<span class="c-str">"rate:api:"</span> + shop.ID},
+                shop.BurstCap, shop.RefillPerMs, 1).<span class="c-fn">Int64Slice</span>()
+            <span class="c-fn">cancel</span>()
+
+            <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+                <span class="c-cm">// Redis 短暂异常时自动退化为单机内存令牌桶兜底，避免全站误拒单</span>
+                <span class="c-kw">if</span> !fallbackLocal.<span class="c-fn">Allow</span>() {
+                    w.Header().<span class="c-fn">Set</span>(<span class="c-str">"Retry-After"</span>, <span class="c-str">"1"</span>)
+                    http.<span class="c-fn">Error</span>(w, <span class="c-str">`{"code":"RATE_LIMITED"}`</span>, http.StatusTooManyRequests)
+                    <span class="c-kw">return</span>
+                }
+                next.<span class="c-fn">ServeHTTP</span>(w, r)
+                <span class="c-kw">return</span>
+            }
+            w.Header().<span class="c-fn">Set</span>(<span class="c-str">"X-RateLimit-Remaining"</span>, strconv.<span class="c-fn">FormatInt</span>(res[1], 10))
+            <span class="c-kw">if</span> res[0] == 0 {
+                waitSec := <span class="c-fn">max</span>(1, (res[2]+999)/1000)
+                w.Header().<span class="c-fn">Set</span>(<span class="c-str">"Retry-After"</span>, strconv.<span class="c-fn">FormatInt</span>(waitSec, 10))
+                http.<span class="c-fn">Error</span>(w, <span class="c-str">`{"code":"RATE_LIMITED"}`</span>, http.StatusTooManyRequests)
+                <span class="c-kw">return</span>
+            }
+            next.<span class="c-fn">ServeHTTP</span>(w, r)
+        })
+    }
+}</code></pre>
+  </div>
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么脚本内使用 <code>redis.call('TIME')</code> 比由业务机器传 <code>time.Now().UnixMilli()</code> 更可靠？详见 <a href="principles.html#gcra-clock">《核心原理篇 · 01.2 时钟漂移与 GCRA 虚拟时间算法》</a>。
+  </p>
+</div>
+
+<!-- 05.5 · 场景五：商户 Webhook 回调与外部商品图安全抓取 -->
+<div class="wb-card" id="sc-webhook-ssrf" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 05.5 · 场景五：远程商品主图转存与商户 Webhook 推送（防 SSRF + 防 302 跳转 + 防响应炸弹）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 05.5 安全访问用户提供的外部 URL 三件套</h3>
+
+  <p>
+    <strong>① 业务需求 &amp; ⑤ 常见误区</strong>：商户导入商品时填入外部图片链接由服务端下载转存对象存储。仅挂载 <a href="#tenant-ssrf">04.2 的 <code>ssrfSafeDialer</code></a> 还差两步闭环：① 攻击者可返回 <code>HTTP 302</code> 跳转到非 HTTP 协议或刷满重定向次数；② 攻击者可返回一个无限吐零字节的 <code>10GB</code> 伪造图片流耗尽服务端内存（OOM，Out Of Memory，内存溢出）。完整安全抓取器需同时锁死<strong>协议白名单、连接级 IP 校验、响应体字节上限（<code>io.LimitReader</code>）</strong>：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go · 外部 URL 安全下载器（连接级防 SSRF + 限跳转 + 5MB 体积硬上限）</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-ssrf', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-ssrf"><code><span class="c-kw">var</span> untrustedURLClient = &amp;http.Client{
+    Timeout:   6 * time.Second,
+    Transport: &amp;http.Transport{DialContext: ssrfSafeDialer.DialContext, TLSHandshakeTimeout: 3 * time.Second},
+    CheckRedirect: <span class="c-kw">func</span>(req *http.Request, via []*http.Request) error {
+        <span class="c-kw">if</span> <span class="c-fn">len</span>(via) &gt;= 3 {
+            <span class="c-kw">return</span> errors.<span class="c-fn">New</span>(<span class="c-str">"too many redirects"</span>)
+        }
+        <span class="c-kw">if</span> req.URL.Scheme != <span class="c-str">"http"</span> &amp;&amp; req.URL.Scheme != <span class="c-str">"https"</span> {
+            <span class="c-kw">return</span> errors.<span class="c-fn">New</span>(<span class="c-str">"unsupported redirect scheme"</span>)
+        }
+        <span class="c-kw">return nil</span> <span class="c-cm">// 跳转后的新域名建连时仍会自动再次经过 ssrfSafeDialer.Control 校验</span>
+    },
+}
+
+<span class="c-kw">func</span> <span class="c-fn">FetchProductImageSafely</span>(ctx context.Context, rawURL string) ([]byte, error) {
+    u, err := url.<span class="c-fn">Parse</span>(rawURL)
+    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> || (u.Scheme != <span class="c-str">"http"</span> &amp;&amp; u.Scheme != <span class="c-str">"https"</span>) {
+        <span class="c-kw">return nil</span>, errors.<span class="c-fn">New</span>(<span class="c-str">"only http/https URLs are allowed"</span>)
+    }
+    req, err := http.<span class="c-fn">NewRequestWithContext</span>(ctx, http.MethodGet, u.<span class="c-fn">String</span>(), <span class="c-kw">nil</span>)
+    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+        <span class="c-kw">return nil</span>, err
+    }
+    resp, err := untrustedURLClient.<span class="c-fn">Do</span>(req)
+    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+        <span class="c-kw">return nil</span>, err
+    }
+    <span class="c-kw">defer</span> resp.Body.<span class="c-fn">Close</span>()
+    <span class="c-cm">// 最多读取 5MB + 1 字节：若读满超过 5MB 立即中断报错，防止恶意超大流撑爆内存</span>
+    <span class="c-kw">const</span> maxBytes = 5 &lt;&lt; 20
+    data, err := io.<span class="c-fn">ReadAll</span>(io.<span class="c-fn">LimitReader</span>(resp.Body, maxBytes+1))
+    <span class="c-kw">if</span> <span class="c-fn">len</span>(data) &gt; maxBytes {
+        <span class="c-kw">return nil</span>, errors.<span class="c-fn">New</span>(<span class="c-str">"image exceeds 5MB limit"</span>)
+    }
+    <span class="c-kw">return</span> data, err
+}</code></pre>
+  </div>
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>302 重定向与 DNS 重绑定攻击链路的内核拦截证明，详见 <a href="principles.html#dns-toctou">《核心原理篇 · 04.1 TOCTOU 漏洞与 connect 前拦截》</a>。
+  </p>
+</div>
+
+<!-- 05.6 · 场景六：千万级订单表不停机拆字段（Expand-Contract 四步法） -->
+<div class="wb-card" id="sc-expand-contract" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mustard"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 05.6 · 场景六：千万级订单表零停机演进（Expand-Contract 扩列、双写回填、对账切读与缩容）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 05.6 大表结构不兼容变更：Expand-Contract 四阶段迁移实战</h3>
+
+  <p>
+    <strong>① 业务需求</strong>：电商平台升级支持“跨店通兑履约”，需要将 2000 万行 <code>orders</code> 表里的单一 <code>shop_id</code> 拆分为 <code>sale_shop_id</code>（售卖店铺）与 <code>fulfill_shop_id</code>（履约发货店铺）。
+  </p>
+  <p>
+    <strong>② 为什么不能直接改列名</strong>：在 K8s（Kubernetes，开源容器编排系统）滚动发版期间，集群内会同时运行旧版实例 <code>Pod v1</code> 与新版实例 <code>Pod v2</code>。若直接执行 DDL（Data Definition Language，数据定义语言）<code>ALTER TABLE orders RENAME COLUMN shop_id TO sale_shop_id</code>，仍在运行的 <code>v1</code> 实例执行 <code>SELECT shop_id</code> 会立即批量报错；且一旦发现 <code>v2</code> 代码有缺陷需要回滚镜像，表结构已经破坏无法一键切回。标准解法是拆分为四次向后兼容发布（<strong>Expand-Contract 模式</strong>）：
+  </p>
+
+  <!-- Editorial SVG 5: Expand-Contract 4-Stage Migration -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 880 288" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="ec-mig-title ec-mig-desc">
+        <title id="ec-mig-title">Expand-Contract 零停机数据库结构演进四阶段图</title>
+        <desc id="ec-mig-desc">以订单表拆分售卖与履约店铺字段为例，依次经过扩充可空新列（Stage 1）、新代码双写与按主键分批回填（Stage 2）、灰度对账切读新列（Stage 3）、稳定数天后单独发版删除旧列（Stage 4），并在前三阶段保持随时可秒级回滚。</desc>
+        <defs>
+          <marker id="ecm-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="ecm-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Connectors (drawn BEFORE boxes) -->
+        <line x1="212" y1="96" x2="244" y2="96" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#ecm-arr)"/>
+        <line x1="420" y1="96" x2="452" y2="96" stroke="#bf4520" stroke-width="1.7" marker-end="url(#ecm-arr-accent)"/>
+        <line x1="628" y1="96" x2="660" y2="96" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#ecm-arr)"/>
+
+        <!-- Stage 1 -->
+        <rect x="36" y="40" width="176" height="112" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <rect x="48" y="50" width="56" height="14" rx="2" fill="none" stroke="rgba(45,49,66,0.4)" stroke-width="0.8"/>
+        <text x="76" y="60" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#4f5d75">STAGE 1</text>
+        <text x="124" y="88" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">EXPAND · 扩新列</text>
+        <text x="124" y="110" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">ADD sale_shop_id NULL</text>
+        <text x="124" y="130" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">INSTANT 加列 · v1 照跑</text>
+
+        <!-- Stage 2 (Focal) -->
+        <rect x="244" y="40" width="176" height="112" rx="8" fill="#FFFDF7"/>
+        <rect x="244" y="40" width="176" height="112" rx="8" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <rect x="256" y="50" width="56" height="14" rx="2" fill="none" stroke="rgba(191,69,32,0.5)" stroke-width="0.8"/>
+        <text x="284" y="60" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#bf4520">STAGE 2</text>
+        <text x="332" y="88" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">DUAL-WRITE · 双写</text>
+        <text x="332" y="110" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">v2 同写新旧列（仍读旧列）</text>
+        <text x="332" y="130" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#bf4520">按主键每批 1000 行回填</text>
+
+        <!-- Stage 3 -->
+        <rect x="452" y="40" width="176" height="112" rx="8" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.6"/>
+        <rect x="464" y="50" width="56" height="14" rx="2" fill="none" stroke="rgba(46,90,168,0.45)" stroke-width="0.8"/>
+        <text x="492" y="60" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#2e5aa8">STAGE 3</text>
+        <text x="540" y="88" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2e5aa8">CUT-OVER · 对账切读</text>
+        <text x="540" y="110" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">灰度读新列并核对零差异</text>
+        <text x="540" y="130" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">发 v3 切换主读并停写旧列</text>
+
+        <!-- Stage 4 -->
+        <rect x="660" y="40" width="184" height="112" rx="8" fill="#FFFFFF" stroke="#4f5d75" stroke-width="1.4"/>
+        <rect x="672" y="50" width="56" height="14" rx="2" fill="none" stroke="rgba(79,93,117,0.45)" stroke-width="0.8"/>
+        <text x="700" y="60" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#4f5d75">STAGE 4</text>
+        <text x="752" y="88" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">CONTRACT · 清理旧列</text>
+        <text x="752" y="110" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">稳定观察数天确认无回滚后</text>
+        <text x="752" y="130" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">DROP COLUMN shop_id</text>
+
+        <!-- Safe Rollback Band -->
+        <rect x="36" y="172" width="592" height="36" rx="6" fill="rgba(46,90,168,0.07)" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="4,3"/>
+        <text x="332" y="195" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2e5aa8">安全回滚窗口（Stage 1 ~ 3）：旧列数据实时完整，新版本异常可随时秒级切回旧镜像</text>
+
+        <!-- Bottom Legend -->
+        <line x1="36" y1="228" x2="844" y2="228" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <text x="36" y="254" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">存量回填约束：严禁执行无条件全表 UPDATE orders SET ...（会产生巨型事务锁表并拉大主从延迟），须按主键游标每批 1000 行条件更新。</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> MySQL 8.0+ · 秒级加列与按主键游标安全回填 SQL 模板</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-backfill', this)">复制 SQL</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-backfill"><code><span class="c-cm">-- Stage 1: 允许 NULL 或带常量默认值，使用 ALGORITHM=INSTANT 仅改元数据，毫秒级完成不阻塞读写</span>
+<span class="c-kw">ALTER TABLE</span> orders
+  <span class="c-kw">ADD COLUMN</span> sale_shop_id    <span class="c-kw">BIGINT NULL</span>,
+  <span class="c-kw">ADD COLUMN</span> fulfill_shop_id <span class="c-kw">BIGINT NULL</span>,
+  <span class="c-kw">ALGORITHM</span>=INSTANT;
+
+<span class="c-cm">-- Stage 2: 脚本循环按主键游标 (last_id -> last_id + 1000) 小批次推进，每批间隔 sleep 20ms 让出 I/O</span>
+<span class="c-cm">-- 必须带上 AND sale_shop_id IS NULL，避免覆盖双写新请求刚刚写入的最新店铺值</span>
+<span class="c-kw">UPDATE</span> orders
+<span class="c-kw">SET</span> sale_shop_id = shop_id, fulfill_shop_id = shop_id
+<span class="c-kw">WHERE</span> id &gt; <span class="c-num">1050000</span> <span class="c-kw">AND</span> id &lt;= <span class="c-num">1051000</span>
+  <span class="c-kw">AND</span> sale_shop_id <span class="c-kw">IS NULL</span>;</code></pre>
+  </div>
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>如果回填脚本漏写了 <code>AND sale_shop_id IS NULL</code>（或在更新型业务中并发撞车），实时双写与后台回填会怎样互相覆盖产生脏数据？详见 <a href="principles.html#dualwrite-race">《核心原理篇 · 03.2 双写与存量回填并发乱序推导》</a>。
+  </p>
+</div>
+
+<!-- 05.7 · 场景七：SSE 长连接滚动发版双信号优雅排水 -->
+<div class="wb-card" id="sc-sse-drain" style="background:var(--plop-paper);">
+  <div class="washi-tape tomato"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 05.7 · 场景七：订单大屏与客服 SSE 长连接滚动发版不断流（双信号排水 + Last-Event-ID 续推）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 05.7 解决 <code>http.Server.Shutdown</code> 不唤醒活跃 SSE 连接的双信号排水</h3>
+
+  <p>
+    <strong>① 业务需求 &amp; 底层边界</strong>：很多开发者以为调了 Go 标准库的 <code>srv.Shutdown(ctx)</code> 就能优雅处理所有连接。实际上，<code>srv.Shutdown</code> <strong>只会关闭监听端口停止接收新连接，并不会主动取消已经在运行中的请求 <code>r.Context()</code></strong>。如果一条 SSE 实时推送流要持续数分钟，而 K8s 配置的宽限期 <code>terminationGracePeriodSeconds</code> 是 <code>45s</code>，等待到第 45 秒时容器会被内核发送 <code>SIGKILL（Signal Kill，不可捕获的强制终止信号）</code> 直接强行终止，前端看到的就是网络报错中断。
+  </p>
+  <p>
+    <strong>② 标准双信号编排方案</strong>：额外维护一个进程级广播通道 <code>drainCh</code>；收到 <code>SIGTERM</code> 后，先让就绪探针 <code>/readyz</code> 返回 <code>503</code> 等待网关摘除流量，再执行 <code>close(drainCh)</code> 唤醒所有在线 SSE 协程在完整事件边界主动刷出一条 <code>event: reconnect</code> 帧，引导浏览器原生 <code>EventSource</code> 携带 <code>Last-Event-ID</code> 无缝连向新启动的 Pod：
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:16px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go 1.22+ · 摘流等待 + drainCh 广播交接 + Shutdown 收尾四步编排</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sse-drain', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sse-drain"><code><span class="c-kw">var</span> (
+    isReady atomic.Bool
+    drainCh = <span class="c-fn">make</span>(<span class="c-kw">chan struct</span>{}) <span class="c-cm">// close(drainCh) 可零开销同时唤醒全部在线 SSE 协程</span>
+)
+
+<span class="c-kw">func</span> <span class="c-fn">OrderStreamHandler</span>(w http.ResponseWriter, r *http.Request) {
+    flusher, ok := w.(http.Flusher)
+    <span class="c-kw">if</span> !ok {
+        http.<span class="c-fn">Error</span>(w, <span class="c-str">"streaming unsupported"</span>, http.StatusInternalServerError)
+        <span class="c-kw">return</span>
+    }
+    w.Header().<span class="c-fn">Set</span>(<span class="c-str">"Content-Type"</span>, <span class="c-str">"text/event-stream"</span>)
+    seq, _ := strconv.<span class="c-fn">Atoi</span>(r.Header.<span class="c-fn">Get</span>(<span class="c-str">"Last-Event-ID"</span>)) <span class="c-cm">// 新 Pod 接手后从断点序号继续推送</span>
+
+    <span class="c-kw">for</span> {
+        <span class="c-kw">select</span> {
+        <span class="c-kw">case</span> &lt;-r.<span class="c-fn">Context</span>().<span class="c-fn">Done</span>():
+            <span class="c-kw">return</span>
+        <span class="c-kw">case</span> &lt;-drainCh:
+            <span class="c-cm">// 收到滚动发版停机广播：刷出当前序号与重连提示，正常结束当前 HTTP 流</span>
+            fmt.<span class="c-fn">Fprintf</span>(w, <span class="c-str">"id: %d\nevent: reconnect\nretry: 500\ndata: {\"last_seq\":%d}\n\n"</span>, seq, seq)
+            flusher.<span class="c-fn">Flush</span>()
+            <span class="c-kw">return</span>
+        <span class="c-kw">case</span> msg, ok := &lt;-<span class="c-fn">subscribeOrderUpdates</span>(r.<span class="c-fn">Context</span>(), seq):
+            <span class="c-kw">if</span> !ok {
+                <span class="c-kw">return</span>
+            }
+            seq = msg.Seq
+            fmt.<span class="c-fn">Fprintf</span>(w, <span class="c-str">"id: %d\nevent: update\ndata: %s\n\n"</span>, seq, msg.JSON)
+            flusher.<span class="c-fn">Flush</span>()
+        }
+    }
+}
+
+<span class="c-cm">// GracefulShutdown 对应 K8s terminationGracePeriodSeconds: 45s</span>
+<span class="c-kw">func</span> <span class="c-fn">GracefulShutdown</span>(srv *http.Server) {
+    isReady.<span class="c-fn">Store</span>(<span class="c-kw">false</span>)        <span class="c-cm">// Step 1 (T+0s): /readyz 返回 503，通知 K8s 从转发列表摘除本实例</span>
+    time.<span class="c-fn">Sleep</span>(5 * time.Second) <span class="c-cm">// Step 2 (T+5s): 等待 kube-proxy 与 Ingress 路由表完成异步更新</span>
+    <span class="c-fn">close</span>(drainCh)              <span class="c-cm">// Step 3 (T+5s): 唤醒所有 SSE 长连接写出 reconnect 帧平滑迁移至新实例</span>
+    ctx, cancel := context.<span class="c-fn">WithTimeout</span>(context.<span class="c-fn">Background</span>(), 25*time.Second)
+    <span class="c-kw">defer</span> <span class="c-fn">cancel</span>()
+    _ = srv.<span class="c-fn">Shutdown</span>(ctx)       <span class="c-cm">// Step 4 (T+30s 内): 等待在途普通短事务请求执行完毕后安全退出</span>
+}</code></pre>
+  </div>
+
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:0 0 16px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么 Step 2 里必须先等几秒再调 <code>srv.Shutdown</code>，一旦收到 <code>SIGTERM</code> 立即关闭监听端口就会在发版瞬间报出一批 <code>502 Bad Gateway</code>？详见 <a href="principles.html#k8s-502-race">《核心原理篇 · 03.1 K8s 删 Pod 双异步链路并行竞态证明》</a>。
+  </p>
+
+  <h4 id="quiz-05" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 在场景六中，给 <code>orders</code> 表新增字段时如果写成了 <code>ADD COLUMN sale_shop_id BIGINT NOT NULL</code>（不带默认值，也不允许为 NULL），在 Stage 1 一上线就会触发什么事故？</span></summary>
+    <div class="drawer-body">
+      <p>集群里正在运行的旧版 <code>Pod v1</code> 执行的 <code>INSERT INTO orders (shop_id, amount_cent) VALUES (...)</code> 根本不知道新列 <code>sale_shop_id</code> 的存在；开启严格模式（MySQL 8.0 默认开启 <code>STRICT_TRANS_TABLES</code>）后，所有来自 <code>v1</code> 的下单写入都会因缺少非空无默认值字段而直接报 SQL 错误失败。因此 Expand 阶段新增的列<strong>必须允许 <code>NULL</code> 或带有显式常量 <code>DEFAULT</code></strong>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在场景五中，如果只在外层业务函数用 <code>net.LookupIP</code> 解析一次域名确认不是内网 IP，然后把原 URL 交给标准 <code>http.Get(rawURL)</code> 去请求，为什么防不住 <code>302</code> 跳转攻击？</span></summary>
+    <div class="drawer-body">
+      <p>攻击者提交的初始 URL（如 <code>https://evil.example/pic.jpg</code>）确实解析到合法公网 IP，顺利通过外层检查；但当 <code>http.Get</code> 访问它时，它返回一个 <code>HTTP 302 Location: http://169.254.169.254/latest/meta-data/</code>，Go 默认客户端会自动跟随最多 10 次重定向直接去连内网元数据地址。而将检查沉入 <code>Dialer.Control</code> 后，每一次重定向建立新 TCP 连接前都会强制过一遍目标 IP 校验。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 场景一里的 Outbox 后台轮询协程如果部署了 4 个副本同时跑，为什么不用额外加 Redis 分布式锁也不会把同一行事件同时捞出来发 4 遍？</span></summary>
+    <div class="drawer-body">
+      <p>因为查询语句末尾使用了 MySQL 8.0+ / PostgreSQL 9.5+ 原生支持的 <strong><code>FOR UPDATE SKIP LOCKED</code></strong>：副本 A 的事务锁住前 100 行待发记录时，副本 B 同一毫秒执行相同 SQL 不会阻塞等待，而是自动跳过这 100 行直接锁取第 101~200 行，既免去了外部锁开销，又实现了多副本线性水平扩容。</p>
+    </div>
+  </details>
+</div>

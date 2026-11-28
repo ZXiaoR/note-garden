@@ -1,0 +1,278 @@
+<!-- ====================================================================
+     PART 03: 熔断、降级与限流基本功 · 错误分类过滤、有损兜底与 Redis Lua 令牌桶
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="breaker-limit">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">熔断、降级与限流基本功：错误分类过滤、有损兜底与 Redis Lua 令牌桶</span>
+  <span class="plop-tag mint">CIRCUIT BREAKER · 4XX FILTER · GRACEFUL DEGRADATION · LUA TOKEN BUCKET</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用 <code>sony/gobreaker/v2</code> 写出排除客户端参数错与主动取消信号的三态熔断器及多级有损降级链路，分清四种限流算法的适用场景，并独立写出支持预扣与差额退还的 Redis Lua 原子令牌桶。
+</div>
+
+<!-- 03.1 · 熔断器三态流转、4xx 错误过滤与多级降级闭环 -->
+<div class="wb-card" id="circuit-breaker" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 03.1 · 出口熔断与降级：三态状态机、排除 4xx 业务错与三级有损兜底实战</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 03.1 熔断器错误分类过滤与多级降级闭环</h3>
+
+  <p>
+    即使配了 <code>500ms</code> 超时，当下游推荐服务彻底宕机时，如果每秒 2000 个请求仍然全部实打实地去等满 <code>500ms</code> 才走降级，上游平均延迟依然会整体抬高半秒并持续给故障下游施压。<strong>熔断器（Circuit Breaker）</strong>的作用就像家庭配电箱里的空气开关：检测到下游错误率超标后自动跳闸（<code>Open</code>），在接下来的冷却期内 <code>0ms</code> 直接走本地降级逻辑，随后放少量探针请求（<code>Half-Open</code>）确认下游恢复后再合闸（<code>Closed</code>）。
+  </p>
+
+  <p>
+    落地熔断器最常见的工程误区是<strong>未过滤客户端业务错误</strong>：某次营销活动链接拼错了商品编号，导致大量请求返回 <code>404 Not Found</code> 或 <code>400 Bad Request</code>；此时下游服务本身完全健康，如果熔断器把 <code>4xx</code> 或用户切页触发的 <code>context.Canceled</code> 也计入故障次数，就会误跳闸切断所有正常用户的访问。
+  </p>
+
+  <!-- Editorial SVG 4: Circuit Breaker State Machine -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 880 328" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="cb-sm-title cb-sm-desc">
+        <title id="cb-sm-title">熔断器三态流转与错误过滤状态机图</title>
+        <desc id="cb-sm-desc">展示熔断器在关闭态（Closed）仅统计 5xx 与网络超时并忽略 400/404 业务错，样本满 20 次且失败率超 50% 时跳入打开态（Open）零耗时走降级，冷却 20s 后进入半开态（Half-Open）放行 3 个探针决定恢复或重开。</desc>
+        <defs>
+          <marker id="cbs-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="cbs-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Connectors (drawn BEFORE boxes, >=8px label gap, mask clear of nodes) -->
+        <!-- Closed (236,140) -> Open (340,140) -->
+        <line x1="236" y1="140" x2="340" y2="140" stroke="#bf4520" stroke-width="1.7" marker-end="url(#cbs-arr-accent)"/>
+        <rect x="252" y="114" width="72" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="288" y="125" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#bf4520">5XX &gt;= 50%</text>
+
+        <!-- Open (540,140) -> Half-Open (644,140) -->
+        <line x1="540" y1="140" x2="644" y2="140" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#cbs-arr-link)"/>
+        <rect x="556" y="114" width="72" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="592" y="125" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#2e5aa8">AFTER 20S</text>
+
+        <!-- Half-Open top (740,104) -> Closed top (140,104) -->
+        <path d="M 740,104 V 56 Q 740,48 732,48 H 148 Q 140,48 140,56 V 104" fill="none" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#cbs-arr-link)"/>
+        <rect x="356" y="24" width="168" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="440" y="35" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#2e5aa8">3 PROBES OK -&gt; CLOSED</text>
+
+        <!-- Half-Open bottom (740,176) -> Open bottom (440,176) -->
+        <path d="M 740,176 V 224 Q 740,232 732,232 H 448 Q 440,232 440,224 V 176" fill="none" stroke="#bf4520" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#cbs-arr-accent)"/>
+        <rect x="508" y="242" width="164" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="590" y="253" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#bf4520">ANY FAIL -&gt; RE-OPEN</text>
+
+        <!-- State 1: CLOSED -->
+        <rect x="44" y="104" width="192" height="72" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <rect x="54" y="112" width="52" height="14" rx="2" fill="none" stroke="rgba(45,49,66,0.4)" stroke-width="0.8"/>
+        <text x="80" y="122" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#4f5d75">STATE 1</text>
+        <text x="140" y="144" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="13" font-weight="700" fill="#2d3142">CLOSED · 闭合放行</text>
+        <text x="140" y="164" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">req &gt;= 20 · skip 4xx</text>
+
+        <!-- State 2: OPEN (Focal) -->
+        <rect x="340" y="104" width="200" height="72" rx="8" fill="#FFFDF7"/>
+        <rect x="340" y="104" width="200" height="72" rx="8" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <rect x="350" y="112" width="52" height="14" rx="2" fill="none" stroke="rgba(191,69,32,0.5)" stroke-width="0.8"/>
+        <text x="376" y="122" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#bf4520">STATE 2</text>
+        <text x="440" y="144" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="13" font-weight="700" fill="#bf4520">OPEN · 跳闸快败</text>
+        <text x="440" y="164" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#bf4520">0ms -&gt; ErrOpenState</text>
+
+        <!-- State 3: HALF-OPEN -->
+        <rect x="644" y="104" width="192" height="72" rx="8" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.6"/>
+        <rect x="654" y="112" width="52" height="14" rx="2" fill="none" stroke="rgba(46,90,168,0.45)" stroke-width="0.8"/>
+        <text x="680" y="122" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="7.5" fill="#2e5aa8">STATE 3</text>
+        <text x="740" y="144" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="13" font-weight="700" fill="#2e5aa8">HALF-OPEN · 半开</text>
+        <text x="740" y="164" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">MaxRequests = 3 probes</text>
+
+        <!-- Legend Strip -->
+        <line x1="36" y1="276" x2="844" y2="276" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <line x1="36" y1="298" x2="68" y2="298" stroke="#bf4520" stroke-width="1.7" marker-end="url(#cbs-arr-accent)"/>
+        <text x="78" y="302" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">服务端 5xx / 超时超阈值跳闸或试探失败重开</text>
+        <line x1="384" y1="298" x2="416" y2="298" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#cbs-arr-link)"/>
+        <text x="426" y="302" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">冷却期结束放行探针与连续成功恢复闭合</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go 1.22+ &amp; sony/gobreaker/v2 · 过滤 4xx 客户端错 + 商品推荐三级有损降级</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-cb-fallback', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-cb-fallback"><code><span class="c-cm">// 依赖版本：go get github.com/sony/gobreaker/v2 （v2 支持泛型 NewCircuitBreaker[T]）</span>
+<span class="c-kw">var</span> recommendCB = gobreaker.<span class="c-fn">NewCircuitBreaker</span>[[]Item](gobreaker.Settings{
+    Name:        <span class="c-str">"personalized-recommend-rpc"</span>,
+    MaxRequests: 3,                <span class="c-cm">// Half-Open 期间仅放行 3 个并发探针，第 4 个并发直接返回 ErrTooManyRequests</span>
+    Interval:    30 * time.Second, <span class="c-cm">// Closed 状态下每 30 秒重置一次统计窗口</span>
+    Timeout:     20 * time.Second, <span class="c-cm">// Open 状态持续 20 秒冷却后转入 Half-Open</span>
+    IsSuccessful: <span class="c-kw">func</span>(err error) bool {
+        <span class="c-kw">if</span> err == <span class="c-kw">nil</span> {
+            <span class="c-kw">return true</span>
+        }
+        <span class="c-cm">// 关键边界：400/404 客户端参数错与调用方主动取消 (context.Canceled) 不属于下游服务故障</span>
+        <span class="c-kw">var</span> upErr *UpstreamHTTPError
+        <span class="c-kw">if</span> errors.<span class="c-fn">As</span>(err, &amp;upErr) &amp;&amp; upErr.StatusCode &gt;= 400 &amp;&amp; upErr.StatusCode &lt; 500 &amp;&amp; upErr.StatusCode != 429 {
+            <span class="c-kw">return true</span>
+        }
+        <span class="c-kw">return</span> errors.<span class="c-fn">Is</span>(err, context.Canceled)
+    },
+    ReadyToTrip: <span class="c-kw">func</span>(c gobreaker.Counts) bool {
+        <span class="c-cm">// 至少攒够 20 个样本且故障率 >= 50% 才跳闸，防止凌晨 2 个请求偶发失败 1 个就误熔断</span>
+        <span class="c-kw">return</span> c.Requests &gt;= 20 &amp;&amp; float64(c.TotalFailures)/float64(c.Requests) &gt;= 0.5
+    },
+})
+
+<span class="c-cm">// 三级有损降级闭环：① 实时个性化推荐 -> ② Redis 同类目热销缓存 -> ③ 进程内存静态兜底榜单</span>
+<span class="c-kw">func</span> <span class="c-fn">GetFeedItems</span>(ctx context.Context, userID int64, categoryID int) (items []Item, degraded bool, err error) {
+    items, err = recommendCB.<span class="c-fn">Execute</span>(<span class="c-kw">func</span>() ([]Item, error) {
+        <span class="c-kw">return</span> recClient.<span class="c-fn">FetchPersonalized</span>(ctx, userID, categoryID)
+    })
+    <span class="c-kw">if</span> err == <span class="c-kw">nil</span> {
+        <span class="c-kw">return</span> items, <span class="c-kw">false</span>, <span class="c-kw">nil</span>
+    }
+    <span class="c-kw">if</span> errors.<span class="c-fn">Is</span>(err, context.Canceled) {
+        <span class="c-kw">return nil</span>, <span class="c-kw">false</span>, err <span class="c-cm">// 用户自己关掉了页面，直接结束无需查缓存兜底</span>
+    }
+    <span class="c-cm">// 触发熔断 (ErrOpenState / ErrTooManyRequests) 或超时 5xx -> 降级读 Redis 热销榜</span>
+    <span class="c-kw">if</span> cached, rErr := cache.<span class="c-fn">GetCategoryHotList</span>(ctx, categoryID); rErr == <span class="c-kw">nil</span> &amp;&amp; <span class="c-fn">len</span>(cached) &gt; 0 {
+        <span class="c-kw">return</span> cached, <span class="c-kw">true</span>, <span class="c-kw">nil</span>
+    }
+    <span class="c-cm">// 最终内存静态榜单兜底，确保商品详情主页面始终正常渲染</span>
+    <span class="c-kw">return</span> localStaticTopItems, <span class="c-kw">true</span>, <span class="c-kw">nil</span>
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:12px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>传统三态熔断一旦跳闸就是 100% 拒绝，如果下游只是容量缩水了一半（能抗 50% 流量），半开恢复后会立刻再次被打挂形成锯齿抖动。如何实现按故障比例平滑丢弃请求的自适应熔断？详见 <a href="principles.html#adaptive-breaker">《核心原理篇 · 01.3 Google SRE 自适应节流概率公式》</a>。
+  </p>
+</div>
+
+<!-- 03.2 · 四大限流算法选型表与单机/分布式令牌桶实战 -->
+<div class="wb-card" id="rate-limit" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 03.2 · 入口限流选型与实现：四大算法对比表、单机令牌桶与 Redis Lua 预扣结算脚本</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 03.2 四大限流算法选型速查与 Redis Lua 预扣结算式令牌桶</h3>
+
+  <p>
+    限流部署在入口网关或开放接口层，用于在流量超过系统承载能力时主动拒绝多余请求（返回 <code>HTTP 429 Too Many Requests</code> 与建议重试等待秒数 <code>Retry-After</code>）。工程上常用的四种限流算法各有明确的适用边界：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:14px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">限流算法</th>
+          <th style="width:22%">核心记账方式与空间开销</th>
+          <th style="width:22%">能否容忍合理突发流量</th>
+          <th style="width:20%">主要短板</th>
+          <th>典型适用场景</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 固定窗口计数器</strong><br><span style="font-size:11px;">(Fixed Window)</span></td>
+          <td>按自然秒/分拼接 Key 执行 <code>INCR</code>，空间 <code>O(1)</code></td>
+          <td>窗口内可突发</td>
+          <td>窗口交界处（如 <code>00:59</code> 与 <code>01:00</code>）会出现 <strong><code>2 倍</code>临界突发毛刺</strong></td>
+          <td>粗粒度后台日调用总量统计</td>
+        </tr>
+        <tr>
+          <td><strong>2. 滑动时间窗口</strong><br><span style="font-size:11px;">(Sliding Window)</span></td>
+          <td>Redis ZSET（Sorted Set，有序集合）存每次请求毫秒戳，空间 <code>O(N)</code>；或内存分桶环形数组 <code>O(桶数)</code></td>
+          <td>精确卡死任意滚动窗口上限</td>
+          <td>ZSET 方案在高 QPS（Queries Per Second，每秒查询率）下极占内存</td>
+          <td>低频高精度防刷（如每手机号每小时最多发 5 条验证码短信）</td>
+        </tr>
+        <tr>
+          <td><strong>3. 漏桶算法</strong><br><span style="font-size:11px;">(Leaky Bucket)</span></td>
+          <td>请求进队列缓冲，以恒定速率流出处理，空间 <code>O(1)</code></td>
+          <td><strong>不支持突发流出</strong>（强行削成直线）</td>
+          <td>本身闲置时遇到合理小波峰也要排队等待</td>
+          <td>调用严格限制固定速率的老旧第三方银行/清结算网关</td>
+        </tr>
+        <tr>
+          <td><strong>4. 令牌桶算法（首选）</strong><br><span style="font-size:11px;">(Token Bucket)</span></td>
+          <td>仅存当前余量 <code>tokens</code> 与上次补充时间 <code>last_ms</code> 两个数值，空间恒为 <strong><code>O(1)</code></strong></td>
+          <td><strong>天然支持合理突发</strong>（最多放行桶容量 <code>burst</code>）且限制长期均值</td>
+          <td>跨多机共享配额时需借助 Redis Lua 保证读写原子性</td>
+          <td><strong>API 网关入口限流、单机实例保护、按商户 QPS / TPM 动态配额</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    <strong>单机 vs 分布式怎么配合？</strong>如果是保护本实例 CPU 与内存不被打满，直接用 Go 官方扩展库 <code>golang.org/x/time/rate.NewLimiter(rate.Limit(500), 1000)</code> 纯内存判断即可（纳秒级开销，零网络往返）。如果是跨 10 个实例限制“某商户每分钟最多消耗 60,000 个计费单元或 TPM（Tokens Per Minute，每分钟 Token 消耗上限）”，且请求发出去前只知道预估消耗、流结束后才知道真实消耗，生产中采用<strong>「请求前按预估上限原子预扣（Reserve）→ 结束后按差额退还（Reconcile）」</strong>两阶段 Lua 脚本（兼容 <code>Redis 6.2+ / 7.x</code>）：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-redis"></use></svg> Redis 7.x Lua · 使用服务端统一时钟 + 支持预扣与差额退还的原子令牌桶</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-lua-bucket', this)">复制 Lua 脚本</button>
+    </div>
+    <pre class="plop-code-pre" id="code-lua-bucket"><code><span class="c-cm">-- KEYS[1]: rate:quota:{shop_id}</span>
+<span class="c-cm">-- ARGV[1]: capacity (桶最大突发容量, 如 60000)</span>
+<span class="c-cm">-- ARGV[2]: refill_per_ms (每毫秒补充速率, 如 60000/60000 = 1.0/ms)</span>
+<span class="c-cm">-- ARGV[3]: delta (正数 = 请求前预扣额度; 负数 = 结束后多退少补差额, 如预扣 4000 实耗 1200 则传 -2800)</span>
+
+<span class="c-kw">local</span> capacity = <span class="c-fn">tonumber</span>(ARGV[1])
+<span class="c-kw">local</span> rate     = <span class="c-fn">tonumber</span>(ARGV[2])
+<span class="c-kw">local</span> delta    = <span class="c-fn">tonumber</span>(ARGV[3])
+
+<span class="c-cm">-- 直接读取 Redis 服务端时钟，消除多台业务机器 NTP 时钟偏移造成的令牌计算错乱</span>
+<span class="c-kw">local</span> redis_time = redis.<span class="c-fn">call</span>(<span class="c-str">'TIME'</span>)
+<span class="c-kw">local</span> now_ms = <span class="c-fn">tonumber</span>(redis_time[1]) * 1000 + math.<span class="c-fn">floor</span>(<span class="c-fn">tonumber</span>(redis_time[2]) / 1000)
+
+<span class="c-kw">local</span> data    = redis.<span class="c-fn">call</span>(<span class="c-str">'HMGET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, <span class="c-str">'last_ms'</span>)
+<span class="c-kw">local</span> tokens  = <span class="c-fn">tonumber</span>(data[1]) <span class="c-kw">or</span> capacity
+<span class="c-kw">local</span> last_ms = <span class="c-fn">tonumber</span>(data[2]) <span class="c-kw">or</span> now_ms
+
+<span class="c-cm">-- 1. 惰性补充令牌：按距上次访问流逝的毫秒数补齐，上限不超过桶容量 capacity</span>
+<span class="c-kw">local</span> elapsed = math.<span class="c-fn">max</span>(0, now_ms - last_ms)
+tokens = math.<span class="c-fn">min</span>(capacity, tokens + elapsed * rate)
+
+<span class="c-cm">-- 2. 结算退还阶段（delta &lt;= 0）：将多预扣的额度退回桶内（封顶不超过 capacity）</span>
+<span class="c-kw">if</span> delta &lt;= 0 <span class="c-kw">then</span>
+  tokens = math.<span class="c-fn">min</span>(capacity, tokens - delta)
+  redis.<span class="c-fn">call</span>(<span class="c-str">'HSET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, tokens, <span class="c-str">'last_ms'</span>, now_ms)
+  redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[1], 120000)
+  <span class="c-kw">return</span> {1, math.<span class="c-fn">floor</span>(tokens), 0}
+<span class="c-kw">end</span>
+
+<span class="c-cm">-- 3. 预扣拦截阶段（delta &gt; 0）：余量不足时精确返回还需等待多少毫秒，供外层写入 Retry-After 头</span>
+<span class="c-kw">if</span> tokens &lt; delta <span class="c-kw">then</span>
+  <span class="c-kw">local</span> retry_after_ms = math.<span class="c-fn">ceil</span>((delta - tokens) / rate)
+  redis.<span class="c-fn">call</span>(<span class="c-str">'HSET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, tokens, <span class="c-str">'last_ms'</span>, now_ms)
+  redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[1], 120000)
+  <span class="c-kw">return</span> {0, math.<span class="c-fn">floor</span>(tokens), retry_after_ms}
+<span class="c-kw">end</span>
+
+tokens = tokens - delta
+redis.<span class="c-fn">call</span>(<span class="c-str">'HSET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, tokens, <span class="c-str">'last_ms'</span>, now_ms)
+redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[1], 120000)
+<span class="c-kw">return</span> {1, math.<span class="c-fn">floor</span>(tokens), 0}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:12px 0 16px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>① Sentinel 等本地组件不用 ZSET 怎么实现内存恒定的高精度滑动窗口？② 当单个热门商品限流 Key 达到 20 万 QPS 打满单台 Redis 分片时怎么拆分？详见 <a href="principles.html#ring-window">《核心原理篇 · 01.1 环形分桶滑动窗口》</a> 与 <a href="principles.html#gcra-clock">《01.2 GCRA 算法与本地批量预取配额》</a>。
+  </p>
+
+  <h4 id="quiz-03" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 在应用代码里先调 <code>HGET</code> 读出 Redis 当前剩余令牌数，在 Go 内存里判断够用后再调 <code>HSET</code> 写回扣减后的值，不写 Lua 脚本行不行？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不行，高并发下会彻底突破限流阈值。</strong>“先读、再算、再写”拆成了两次独立的网络请求，中间存在并发竞态窗口：当桶里只剩 1 个令牌时，20 个并发请求可能同时通过 <code>HGET</code> 读到余量为 <code>1</code> 并全部放行。使用 Redis Lua 脚本可将读取、补充计算与扣减打包进单线程原子执行，中间不会插入其他客户端命令。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 为什么熔断器的 <code>ReadyToTrip</code> 不能只写“失败率 &gt;= 50% 就打开”，而必须同时加上 <code>c.Requests &gt;= 20</code> 最小请求基数门槛？</span></summary>
+    <div class="drawer-body">
+      <p>在凌晨低峰期或刚重置完 30 秒统计窗口的第 1 秒，总共可能只有 1~2 个请求进入。如果第 1 个请求刚好因为网络偶发毛刺超时，此时算出来的失败率就是 <code>1 / 1 = 100%</code>；不设最小样本量门槛会导致熔断器在低流量时段频繁误跳闸。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 如果用作分布式限流的 Redis 集群自身突然发生主从切换短暂不可用（报错 <code>connection refused</code>），网关限流中间件应该全部拒单（Fail-Closed）还是降级放行（Fail-Open）？</span></summary>
+    <div class="drawer-body">
+      <p>常规用户请求应采用<strong>「降级转为本机内存令牌桶限流（受控 Fail-Open）」</strong>：如果 Redis 一抖动网关就把全站流量全部报 500 拦死，原本用于保护系统的限流组件反而成了单点故障源；完全不限流裸放又有风险，因此在捕获 Redis 超时（设 <code>30~50ms</code> 极短超时）后立即退化到进程内的 <code>rate.Limiter</code>（按 <code>全局配额 / 实例数</code> 兜底）是最稳妥的工程实践。</p>
+    </div>
+  </details>
+</div>

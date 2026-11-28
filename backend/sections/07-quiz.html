@@ -1,0 +1,191 @@
+<!-- ====================================================================
+     PART 07: 场景自测 · 10 道线上雪崩与发版排障题 + 15 题一句话速记表
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="quiz">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">场景自测：10 道线上雪崩与发版排障题 + 15 题一句话速记表</span>
+  <span class="plop-tag tomato">10 TROUBLESHOOTING QUIZZES · 15 ONE-LINE CHEAT SHEET · SOURCES</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 怎么用本章复习：</strong>先遮住解析独立判断“故障放大链路是什么、先止血哪一步、代码改哪一行”，再点击展开核对实战篇与原理篇锚点。
+</div>
+
+<!-- 07.1 · 10 道综合实战与排障题（默认折叠） -->
+<div class="wb-card" id="self-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 07.1 · 实战闭卷检验：10 道高频雪崩、资损、越权与发版故障定位题（点击展开解析）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 07.1 综合场景自测 10 题</h3>
+
+  <div class="wb-grid-2">
+    <div>
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">01. 商品详情页只是顺带调用了一个非核心的“猜你喜欢推荐服务”，昨晚推荐服务响应从 <code>30ms</code> 变慢到 <code>12s</code>（并未报 500），为什么连商品主信息展示和加入购物车接口也跟着全部报 503 挂掉了？</span></summary>
+        <div class="drawer-body">
+          <p><strong>根因</strong>：① 调用推荐服务未设独立短超时与熔断降级；② 共享了主服务的协程/线程池或数据库连接池（未做舱壁隔离）。根据利特尔法则 <code>L = λ × W</code>，耗时放大 400 倍导致在途阻塞请求瞬间涨满工作池，连正常的加购请求也抢不到执行资源。<br>
+          <strong>修法</strong>：给推荐调用配 <code>300ms</code> 独立 <code>context.WithTimeout</code> + <code>gobreaker</code> 熔断器，超时或熔断立即降级返回缓存热门榜，且严禁在持有主库事务期间发起该调用（回顾 <a href="#qs-reproduce">01.1</a> / <a href="#circuit-breaker">03.1</a> / <a href="principles.html#littles-law">原理篇 00.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">02. 下游库存服务因为全量 GC 暂停抖动了 2 秒，恢复后监控却看到打向库存服务的流量飙升到平时的 18 倍并持续崩溃无法自愈，排查代码怎么修？</span></summary>
+        <div class="drawer-body">
+          <p><strong>根因</strong>：网关、聚合层与业务客户端多层叠加重试（如 <code>3 × 3 × 2 = 18</code> 倍放大），且采用固定间隔同步重发产生惊群波峰，引发亚稳态故障循环。<br>
+          <strong>修法</strong>：① <strong>单层收敛</strong>：关闭网关与上层重试，仅在最贴近库存服务的客户端保留重试；② 改用 <strong>Full Jitter 指数退避</strong>打散波峰；③ 接入 <strong>10% 进程级重试预算（<code>RetryBudget</code>）</strong>并检查父 <code>Context</code> 剩余截止时间（回顾 <a href="#retry-budget">02.2</a> / <a href="principles.html#jitter-math">原理篇 00.2</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">03. 智能客服流式 SSE 接口原本设了 <code>http.Client{Timeout: 20 * time.Second}</code>，用户投诉长篇回答总在第 20 秒被腰斩；改成 <code>Timeout: 0</code> 后又出现上游节点假死导致协程永久泄漏，怎么两全？</span></summary>
+        <div class="drawer-body">
+          <p>把顶层总超时保持为 <code>Timeout: 0</code>，拆成两段精确控制：① 在 <code>http.Transport</code> 上配置 <code>DialContext (2s)</code>、<code>TLSHandshakeTimeout (3s)</code> 与 <strong><code>ResponseHeaderTimeout (10s)</code></strong> 守住首包响应时间（TTFT）；② 用 <strong><code>IdleTimeoutReader</code></strong> 包装 <code>resp.Body</code>，每次读到流式分片就重置 <code>15s</code> 空闲定时器——正常持续输出 90 秒不中断，半途卡死 15 秒必触发 <code>cancel()</code> 回收连接（回顾 <a href="#timeout-stages">02.1</a> / <a href="#sc-stream-api">05.3</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">04. App 发新版本时前端误传了一个非法枚举值，导致订单查询服务大量返回 <code>400 Bad Request</code>；此时后端服务 CPU 仅 10% 完全健康，为什么所有老版本正常用户也突然全部收到熔断降级提示了？</span></summary>
+        <div class="drawer-body">
+          <p><strong>根因</strong>：熔断器的错误判定函数把客户端参数错误（<code>4xx</code>）也统计进了服务端故障率，触发 <code>ReadyToTrip</code> 误跳闸。<br>
+          <strong>修法</strong>：在 <code>gobreaker.Settings.IsSuccessful</code> 中显式将 <code>400 ~ 499</code>（除 <code>429</code> 限流外）以及调用方主动取消 <code>context.Canceled</code> 视为非下游故障（返回 <code>true</code>），仅统计网络错误、超时与 <code>5xx</code>（回顾 <a href="#circuit-breaker">03.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">05. 大促零点整，某活动接口按自然分钟用 Redis <code>INCR act:202611280000</code> 限流每分钟 10,000 次，为什么数据库在 <code>00:00:59 ~ 00:01:01</code> 这短短 2 秒内还是承受了 20,000 次冲击？</span></summary>
+        <div class="drawer-body">
+          <p>这是<strong>固定窗口计数器算法的临界双倍突发问题</strong>：前 10,000 次集中在第一分钟最后一秒 <code>00:59.5</code> 涌入，紧接着 <code>01:00.0</code> 新窗口清零又放进 10,000 次，导致跨越窗口边界的 1~2 秒内实际流量达到限额的 <code>2 倍</code>。应改用限制突发上限 <code>burst</code> 的 <strong>Redis Lua 令牌桶</strong>（或分桶滑动窗口）（回顾 <a href="#rate-limit">03.2</a> / <a href="principles.html#ring-window">原理篇 01.1</a>）。</p>
+        </div>
+      </details>
+    </div>
+
+    <div>
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">06. 优惠券核销接口已经写了 <code>if coupon.Remain &gt;= 1 { coupon.Remain--; db.Save(&amp;coupon) }</code>，为什么压测时 100 张券还是发出了 108 张，而且偶发同一用户网关重试多扣了一次？</span></summary>
+        <div class="drawer-body">
+          <p>同时违反了写接口前两项准则：① 内存中“先读后写”存在并发读窗口，多个请求同时读到 <code>Remain = 1</code> 并各自写回 <code>0</code>；② 无幂等键去重。<br>
+          <strong>修法</strong>：在单个数据库事务内先向流水表插入带唯一索引 <code>uk(shop_id, idem_key)</code> 的幂等记录，再执行单条原子条件 SQL <code>UPDATE shop_coupons SET remain = remain - 1 WHERE id = ? AND shop_id = ? AND remain &gt;= 1</code> 并校验 <code>RowsAffected == 1</code>（回顾 <a href="#three-questions">04.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">07. 安全工程师提交了一个域名 <code>http://hook.attacker.test/cb</code>，你的代码先用 <code>net.LookupIP</code> 检查确认为公网 IP <code>93.184.216.34</code> 后才调 <code>http.Post</code>，为什么他还是成功读取到了阿里云内网元数据 <code>169.254.169.254</code>？</span></summary>
+        <div class="drawer-body">
+          <p>攻击者利用了 <strong>DNS Rebinding（DNS 重绑定）的 TOCTOU 时间窗</strong>：将其权威 DNS 记录的 TTL（Time To Live，生存时间）设为 <code>0</code>，第 1 次供你 <code>LookupIP</code> 校验时返回合法公网 IP，紧接着几毫秒后 <code>http.Post</code> 真正建连再次解析时返回 <code>169.254.169.254</code>。<br>
+          <strong>根治修法</strong>：不要在应用层提前单独解析校验，而是挂载 <code>net.Dialer.Control</code>，在内核发起 <code>connect()</code> 前直接校验最终连接的目标 <code>netip.Addr</code>（先 <code>Unmap()</code> 再拦私网/回环/链路本地地址）（回顾 <a href="#tenant-ssrf">04.2</a> / <a href="principles.html#dns-toctou">原理篇 04.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">08. 要把线上 3000 万行的用户表 <code>phone</code> 明文列迁移为加密列 <code>phone_cipher</code> 并删掉原明文列，要求全程零停机且发版出问题能随时回滚，分哪四步走？</span></summary>
+        <div class="drawer-body">
+          <p>严格执行 <strong>Expand-Contract 四阶段</strong>：① <strong>扩列</strong>：<code>ALTER TABLE ... ADD COLUMN phone_cipher VARCHAR(128) NULL, ALGORITHM=INSTANT</code>；② <strong>双写与回填</strong>：发新版同时写 <code>phone</code> 与 <code>phone_cipher</code>（仍读 <code>phone</code>），后台脚本按主键每次 1000 行带 <code>WHERE phone_cipher IS NULL</code> 分批加密回填；③ <strong>对账切读</strong>：灰度比对解密结果零差异后切换主读 <code>phone_cipher</code> 并停写旧列（前 3 步随时可无损回滚旧镜像）；④ <strong>缩容删列</strong>：稳定运行数天后单独执行 <code>DROP COLUMN phone</code>（回顾 <a href="#sc-expand-contract">05.6</a> / <a href="principles.html#dualwrite-race">原理篇 03.2</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">09. K8s 滚动更新服务时，代码里已经监听了 <code>SIGTERM</code> 并立刻调用了 <code>srv.Shutdown(ctx)</code>，为什么每次发版监控上还是会闪现十几笔 <code>502 Bad Gateway</code>，同时活跃的 SSE 连接全在第 30 秒被强杀报错？</span></summary>
+        <div class="drawer-body">
+          <p>两个独立机制叠加所致：① <code>SIGTERM</code> 送达容器与 K8s <code>Endpoints -&gt; kube-proxy / Ingress</code> 摘除路由是<strong>并行的异步链路</strong>，收到信号立刻 <code>Shutdown</code> 关监听端口会导致还在路上的在途转发撞上 <code>Connection Refused</code> 报 <code>502</code>；② <code>srv.Shutdown</code> 不取消活跃长连接 <code>Context</code>，SSE 流一直跑到宽限期耗尽被 <code>SIGKILL</code> 强杀。<br>
+          <strong>修法</strong>：收到信号先将 <code>/readyz</code> 置为 <code>503</code> → 睡眠等待 <code>5s</code>（或配 <code>preStop: sleep 5</code>）等网关摘流完毕 → <code>close(drainCh)</code> 通知 SSE 刷出 <code>reconnect</code> 帧平滑迁移 → 最后调 <code>srv.Shutdown</code> 收尾短请求（回顾 <a href="#sc-sse-drain">05.7</a> / <a href="principles.html#k8s-502-race">原理篇 03.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">10. 某次 Redis 集群发生 8 秒主从切换，按理说业务代码写了缓存失败回源查库兜底，结果 K8s 里的 30 个业务 Pod 却在同一时间全部重启导致整站瘫痪 2 分钟，哪项配置写错了？</span></summary>
+        <div class="drawer-body">
+          <p>把 Redis <code>PING</code> 写进了 <strong><code>livenessProbe</code>（存活探针）</strong>里。Redis 抖动 8 秒导致 30 个 Pod 存活探测连续失败被 Kubelet 集体杀掉重启。记住边界：<strong><code>livenessProbe</code> 只检本进程调度死锁，严禁探测任何外部依赖</strong>；核心强依赖状态只允许放进不杀容器、仅摘流量的 <code>readinessProbe</code>，可降级的缓存连 <code>readinessProbe</code> 都不应阻塞（回顾 <a href="#prod-probes">06.1</a>）。</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<!-- 07.2 · 15 题一句话速记表 -->
+<div class="wb-card" id="cheat" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 07.2 · 复习速查卡：服务端稳定性与上线防线 15 题一句话速记表</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 07.2 服务端稳定性 15 题一句话速记表</h3>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:28%">核心问题</th>
+          <th>一句话标准答案（含实战篇与原理篇双跳转）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 限流、熔断与降级的本质区别？</strong></td>
+          <td><strong>限流守入口</strong>（防外部洪峰打垮自己，返 <code>429</code>）；<strong>熔断守出口</strong>（防故障下游拖死自己，自动跳闸快败）；<strong>降级保体验</strong>（非核心依赖失败时返回兜底旧值或精简结果）（<a href="#compare">00.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 为什么下游只是变慢未报错也会引发上游雪崩？</strong></td>
+          <td>由利特尔法则 <code>L = λ × W</code>，吞吐率 <code>λ</code> 不变时响应耗时 <code>W</code> 放大 100 倍，上游在途驻留并发数 <code>L</code> 同步放大 100 倍，数秒内耗尽连接池与内存（<a href="#qs-reproduce">01.1</a> / <a href="principles.html#littles-law">原理篇 00.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>3. Go 调外部 HTTP 的两条基本红线？</strong></td>
+          <td>① 严禁调默认 <code>Timeout=0</code> 的裸 <code>http.Get</code>，全局单例复用配好 <code>Transport</code> 的 <code>*http.Client</code>；② 每次读完并调 <code>resp.Body.Close()</code> 归还长连接（<a href="#qs-fix">01.2</a> / <a href="principles.html#transport-pool">原理篇 02.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 流式 SSE / 大文件接口怎么设超时？</strong></td>
+          <td>顶层 <code>Client.Timeout</code> 设为 <code>0</code>，靠 <code>Transport.ResponseHeaderTimeout</code> 限制首包（TTFT），再用 <code>IdleTimeoutReader</code> 按每次 <code>Read</code> 续期滚动空闲窗口（<a href="#timeout-stages">02.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>5. 生产级自动重试必须满足哪四项约束？</strong></td>
+          <td>① 单一最底层重试（防指数级放大）；② 仅重试 <code>5xx / 429</code> 与网络错 + 带 Full Jitter 抖动；③ 检查父 <code>Context</code> 剩余时间；④ 接入 10% 全局 <code>RetryBudget</code> 与写接口幂等键（<a href="#retry-budget">02.2</a> / <a href="principles.html#jitter-math">原理篇 00.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>6. 熔断器最容易踩的误跳闸原因？</strong></td>
+          <td>未排除 <code>400 / 404</code> 客户端业务参数错与用户主动取消 <code>context.Canceled</code>，或未设最小请求样本数门槛（如 <code>Requests &gt;= 20</code>）导致低峰期偶发 1 错即跳闸（<a href="#circuit-breaker">03.1</a> / <a href="principles.html#adaptive-breaker">原理篇 01.3</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>7. 四种限流算法怎么快速选？</strong></td>
+          <td>日常网关与商户动态配额首选 <code>O(1)</code> 且容忍合理突发的<strong>令牌桶</strong>；严格匀速调老旧下游选<strong>漏桶</strong>；低频高精度短信防刷选<strong>滑动窗口</strong>（<a href="#rate-limit">03.2</a> / <a href="principles.html#ring-window">原理篇 01.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>8. 事先不知道消耗量的计量限流（如 TPM）怎么做？</strong></td>
+          <td>用 Redis Lua 脚本做两阶段<strong>「请求前按预估上限原子预扣 + 流结束后传负数退还差额」</strong>，并在脚本内调 <code>redis.call('TIME')</code> 消除多机时钟漂移（<a href="#rate-limit">03.2</a> / <a href="principles.html#gcra-clock">原理篇 01.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>9. 写接口上线前的「三项状态自检」？</strong></td>
+          <td>① 重复发两次（客户端生成唯一 <code>Idempotency-Key</code> 去重）；② 同一毫秒并发来（单条 <code>WHERE remain &gt;= 1</code> 原子更新）；③ 换别的租户账号调（登录态 <code>shop_id</code> 强制绑定）（<a href="#three-questions">04.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>10. 事务里要发 MQ 或调第三方通知怎么办？</strong></td>
+          <td>严禁在数据库事务内发起外部网络调用；改为同事务写入本地 <code>outbox_events</code> 消息表，事务提交后由后台协程用 <code>FOR UPDATE SKIP LOCKED</code> 异步可靠投递（<a href="#sc-coupon">05.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>11. 怎么从根上防住 IDOR 越权与 SSRF（含 DNS 重绑定）？</strong></td>
+          <td>防 IDOR 靠 ORM 全局 Callback 自动注入 <code>WHERE shop_id = ?</code>；防 SSRF 靠 <code>net.Dialer.Control</code> 在内核 <code>connect()</code> 前拦截私网/回环/链路本地 IP 并用 <code>io.LimitReader</code> 限体积（<a href="#tenant-ssrf">04.2</a> / <a href="principles.html#dns-toctou">原理篇 04.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>12. 线上大表改名或拆字段怎么做到零停机可回滚？</strong></td>
+          <td>采用 <strong>Expand-Contract 四步法</strong>：① <code>INSTANT</code> 加可空新列 → ② 双写新旧列并按主键小批次带 <code>IS NULL</code> 回填 → ③ 对账零差异后切读新列 → ④ 观察数天后删旧列（<a href="#sc-expand-contract">05.6</a> / <a href="principles.html#dualwrite-race">原理篇 03.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>13. K8s 滚动发版怎么做到普通接口零 502、SSE 不断流？</strong></td>
+          <td>收到 <code>SIGTERM</code> 先让 <code>/readyz</code> 返 <code>503</code> → 等 <code>5s</code> 让网关同步摘流 → <code>close(drainCh)</code> 唤醒 SSE 刷出 <code>reconnect</code> 帧配合 <code>Last-Event-ID</code> 续连 → 再调 <code>srv.Shutdown</code>（<a href="#sc-sse-drain">05.7</a> / <a href="principles.html#k8s-502-race">原理篇 03.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>14. 全链路“请求超时”与“Keep-Alive 空闲超时”方向有何不同？</strong></td>
+          <td>单次业务请求超时应<strong>上游略大于下游</strong>（方便下游包装错误返回）；Keep-Alive 空闲保活超时必须<strong>上游小于下游</strong>（由客户端先回收，防撞上服务端 <code>FIN</code> 报 <code>EOF</code>）（<a href="#prod-timeouts">06.2</a> / <a href="principles.html#keepalive-eof">原理篇 02.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>15. 线上告警为什么看 P99 与多窗口燃烧率？</strong></td>
+          <td>平均值会掩盖 1% 慢死锁并在扇出调用中成倍放大；采用 <code>1h + 5m</code> 双窗口 SLO 错误预算燃烧率（如 <code>&gt; 14.4x</code> 才电话强告警）可兼顾故障秒级感知与快速消警防疲劳（<a href="#prod-slo">06.3</a> / <a href="principles.html#tail-burnrate">原理篇 04.2</a>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 07.3 · 核对依据与适用版本说明 -->
+<div class="wb-card" id="sources" style="background:var(--plop-paper);">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 07.3 · 版本基线与延伸核对资料</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 07.3 适用版本与权威参考依据</h3>
+  <ul style="font-size:13.2px; line-height:1.76; margin:0; padding-left:18px;">
+    <li><strong>代码运行环境基线</strong>：本篇 Go 代码基于 <code>Go 1.22 / 1.23</code> 标准库（<code>net/http</code>、<code>net/netip</code>、<code>math/rand/v2</code>、<code>sync/atomic.Bool</code>），熔断器采用 <code>github.com/sony/gobreaker/v2</code>，ORM 示例采用 <code>gorm.io/gorm v1.25+</code>；Redis Lua 脚本兼容 <code>Redis 6.2 / 7.2</code>；数据库在线变更语法基于 <code>MySQL 8.0 / 8.4 LTS</code>（<code>ALGORITHM=INSTANT</code> 与 <code>FOR UPDATE SKIP LOCKED</code>）；容器编排时序基于 <code>Kubernetes 1.28+</code>。</li>
+    <li><strong>工程经典文献核对</strong>：重试预算（Retry Budget）、客户端自适应节流与多窗口多燃烧率告警模型核对自 <em>Google SRE Book（Handling Overload）</em> 与 <em>The Site Reliability Workbook（Chapter 5: Alerting on SLOs）</em>；指数退避抖动策略核对自 <em>AWS Architecture Blog: Exponential Backoff And Jitter</em> 与 <em>Amazon Builders' Library（Timeouts, retries, and backoff with jitter）</em>。</li>
+  </ul>
+</div>

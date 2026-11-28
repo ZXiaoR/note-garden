@@ -1,0 +1,107 @@
+<!-- ====================================================================
+     PART 02: 连接池复用与 TCP/HTTP 超时竞态 · Keep-Alive EOF 与归还状态机
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="net-pool">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">连接池复用与 TCP/HTTP 超时竞态：Keep-Alive EOF 与归还状态机</span>
+  <span class="plop-tag periwinkle">STALE CONNECTION EOF · IDLE TIMEOUT ORDERING · TRANSPORT READLOOP · TIME_WAIT</span>
+</div>
+
+<!-- 02.1 · HTTP Keep-Alive 空闲连接关闭竞态与反向超时规则 -->
+<div class="wb-card" id="keepalive-eof" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 02.1 · 协议栈飞行时间窗：为什么下游先关空闲连接会导致上游偶发 unexpected EOF / 502</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 02.1 HTTP Keep-Alive 空闲关闭竞态（Stale Connection Race） <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#qs-fix">实战篇 01.2</a>、<a href="index.html#timeout-stages">02.1</a> 与 <a href="index.html#prod-timeouts">06.2</a> —— 为什么线上服务明明很空闲，日志里却每天零星报出 <code>Post "...": EOF</code> 或网关 <code>502 upstream prematurely closed connection</code>，调换上下游 <code>IdleTimeout</code> 大小后报错立刻清零？
+  </p>
+
+  <p>
+    HTTP/1.1 默认启用长连接复用（Keep-Alive）：一笔请求结束后 TCP 连接不断开，躺进客户端的空闲连接池留给后续请求复用。问题出在<strong>光信号在网卡之间传输需要时间（哪怕同机房也有 <code>0.2 ~ 1ms</code> 的网络飞行窗口）</strong>。如果客户端空闲超时配成了 <code>90s</code>，而下游服务端 <code>IdleTimeout</code> 配成了更短的 <code>60s</code>，在第 <code>60.000s</code> 整就会发生经典的<strong>双向交叉发送竞态</strong>：
+  </p>
+
+  <!-- Editorial SVG P3: Keep-Alive Stale Connection Sequence Diagram -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 300" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="ka-race-title ka-race-desc">
+        <title id="ka-race-title">HTTP Keep-Alive 空闲连接双向交叉关闭竞态时序图</title>
+        <desc id="ka-race-desc">左侧客户端连接池 IdleConnTimeout=90s，右侧下游服务端 IdleTimeout=60s；在 t=60.000s 服务端定时器到期发出 TCP FIN 包的同时，客户端从空闲池取出该连接写出 POST 请求，服务端收到已关闭套接字上的数据直接回送 TCP RST，导致客户端报 unexpected EOF。</desc>
+        <defs>
+          <marker id="kar-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="kar-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="kar-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Lifelines -->
+        <line x1="216" y1="68" x2="216" y2="252" stroke="rgba(45,49,66,0.25)" stroke-width="1.2" stroke-dasharray="4,3"/>
+        <line x1="644" y1="68" x2="644" y2="252" stroke="rgba(45,49,66,0.25)" stroke-width="1.2" stroke-dasharray="4,3"/>
+
+        <!-- Step 1: Idle period -->
+        <line x1="216" y1="96" x2="644" y2="96" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3"/>
+        <rect x="330" y="74" width="200" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="430" y="85" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#5a6580">t=0..60s CONNECTION IDLE</text>
+
+        <!-- Step 2: Simultaneous race in flight (drawn as orthogonal timeline bands) -->
+        <!-- Server sends FIN at y=136 -->
+        <line x1="644" y1="136" x2="224" y2="136" stroke="#bf4520" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#kar-arr-accent)"/>
+        <rect x="326" y="112" width="208" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="430" y="123" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#bf4520">t=60.000s Server sends TCP FIN</text>
+
+        <!-- Client writes POST before FIN arrives at y=176 -->
+        <line x1="216" y1="176" x2="636" y2="176" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#kar-arr-link)"/>
+        <rect x="298" y="152" width="264" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="430" y="163" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" fill="#2e5aa8">t=60.0002s Client reuses conn: POST /pay</text>
+
+        <!-- Server kernel replies RST at y=220 -->
+        <line x1="644" y1="220" x2="224" y2="220" stroke="#bf4520" stroke-width="1.8" marker-end="url(#kar-arr-accent)"/>
+        <rect x="294" y="196" width="272" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="430" y="207" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="700" fill="#bf4520">Server closed fd -&gt; replies TCP RST (EOF)</text>
+
+        <!-- Actor Boxes -->
+        <rect x="96" y="20" width="240" height="48" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="216" y="41" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">上游客户端 / Nginx 网关</text>
+        <text x="216" y="58" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">IdleConnTimeout = 90s (Too Long)</text>
+
+        <rect x="524" y="20" width="240" height="48" rx="6" fill="#FFFDF7"/>
+        <rect x="524" y="20" width="240" height="48" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="644" y="41" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">下游 Go / Node.js 服务端</text>
+        <text x="644" y="58" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#bf4520">IdleTimeout = 60s (Closes First)</text>
+
+        <!-- Bottom Legend -->
+        <line x1="36" y1="262" x2="824" y2="262" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <text x="36" y="284" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">根治规则：令上游客户端 IdleConnTimeout (如 60s) 小于下游服务端 IdleTimeout (如 90s)，始终由请求发起方提前摘除空闲连接。</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="margin-bottom:0;">
+    <strong>为什么非幂等 <code>POST</code> 请求撞上这个竞态时连标准库都不敢自动重发？</strong>在 <code>t = 60.0002s</code>，客户端操作系统看到本机套接字仍是 <code>ESTABLISHED</code>（因为服务端的 <code>FIN（Finish，TCP 连接终止标志）</code> 包还在网线上飞，尚未到达客户端网卡），于是放心地把 <code>POST /pay</code> 报文发了出去；服务端内核收到已调 <code>close()</code> 的套接字发来的新载荷，按 RFC（Request for Comments，互联网技术标准文档）规范直接回送 <code>RST（Reset，TCP 连接复位标志）</code>。此时 Go 标准库 <code>net/http</code> 虽然能对无副作用的幂等 <code>GET / HEAD</code> 换新连接透明重试，但面对未标记幂等的 <code>POST</code> 请求，客户端根本无法区分“对端是没收到就发了 <code>FIN</code>，还是已经执行完扣款后才崩溃发了 <code>RST</code>”，因此只能向业务层抛出 <code>EOF</code> 或 <code>connection reset by peer</code>。遵守<strong>「上游空闲超时 &lt; 下游空闲超时」</strong>即可从物理时序上消除服务端先发 <code>FIN</code> 的竞争窗口。
+  </p>
+</div>
+
+<!-- 02.2 · Go http.Transport 连接归还状态机与 TIME_WAIT 堆积 -->
+<div class="wb-card" id="transport-pool" style="background:var(--plop-paper);">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 02.2 · 标准库连接池源码逻辑：persistConn 读写双协程、归还条件与MaxIdleConnsPerHost 默认陷阱</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 02.2 Go <code>http.Transport</code> 连接复用与 <code>TIME_WAIT</code> 端口耗尽根因 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#qs-fix">实战篇 01.2</a> 与 <a href="index.html#timeout-stages">02.1</a> —— 为什么明明调了 <code>resp.Body.Close()</code>、没调 <code>io.Copy(io.Discard, resp.Body)</code> 也会导致长连接失效？以及为什么默认 <code>http.DefaultTransport</code> 在高并发调同一个下游微服务时会打出几万个 <code>TIME_WAIT</code>？
+  </p>
+
+  <p>
+    在 Go 标准库 <code>net/http/transport.go</code> 中，每一条建立好的复用的底层连接都封装为一个 <code>persistConn</code> 结构体，后台伴随启动两个常驻协程：<code>readLoop()</code> 与 <code>writeLoop()</code>。HTTP/1.1 协议是在同一个字节流上串行排列多笔响应的（没有 HTTP/2 的帧流编号）：
+  </p>
+
+  <ul>
+    <li><strong>未排空 Body 直接 <code>Close()</code> 的后果</strong>：假设上一笔请求返回了 <code>4KB</code> 错误正文，业务代码只看了 <code>resp.StatusCode == 500</code> 就直接调用了 <code>resp.Body.Close()</code>。此时内核接收缓冲区里还残留着这 <code>4KB</code> 未读完的字节；如果 <code>Transport</code> 贸然把这条脏连接放回空闲池给下一笔请求复用，下一笔请求读到的响应头就会变成上一笔残留的半截 JSON，造成致命的<strong>跨请求响应串包污染</strong>。因此 <code>bodyEOFSignal.Close()</code> 源码内部做了一个严格分支：只有当响应体已被完整读到 <code>io.EOF</code> 时，才触发 <code>tryPutIdleConn</code> 归还连接池；<strong>只要还剩 1 个字节没读完就 <code>Close()</code>，<code>persistConn</code> 就会直接执行物理 <code>close(fd)</code> 销毁连接并退出 <code>readLoop/writeLoop</code> 协程</strong>。</li>
+    <li><strong><code>MaxIdleConnsPerHost = 2</code> 的默认值陷阱</strong>：Go 标准库为了兼顾通用爬虫访问成千上万不同域名时的内存占用，将全局总空闲连接 <code>MaxIdleConns</code> 设为 <code>100</code>，却把<strong>单个目标主机允许保留的最大空闲连接 <code>MaxIdleConnsPerHost</code> 默认设成了仅仅 <code>2</code> 条</strong>。当订单服务以 <code>200</code> 并发调用同一个库存微服务 <code>inventory-svc:8080</code> 时：200 个并发同时建起 200 条连接，请求一结束，前 2 条连接成功回池，<strong>剩下 198 条连接因池满被客户端当场主动调用 <code>close()</code> 断开</strong>，在客户端机器上留下海量持续 <code>60s</code>（2MSL）的 <code>TIME_WAIT</code> 套接字，下一毫秒并发再来又要重新三次握手。生产客户端务必将 <code>MaxIdleConnsPerHost</code> 调齐至预期单目标并发水位（如 <code>50 ~ 200</code>）。</li>
+  </ul>
+</div>

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="服务端稳定性基础与实战篇：从请求链路全景与本地慢接口压测靶场出发，系统掌握 HTTP 四阶段超时与流式空闲读、单层退避重试与重试预算、熔断器错误过滤与多级降级、单机与 Redis Lua 令牌桶限流、写接口幂等防超卖与防 IDOR/SSRF 安全基线，落地七大电商与订单实战场景、零停机发版防线与 10 道场景自测。" />
+  <title>服务端稳定性与上线防线 · 基础与实战篇 · note-garden 技术知识花园</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <script src="../assets/plop-garden.js"></script>
+  <script defer src="../assets/analytics.js"></script>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部固定导航与手账桌面材质切换栏
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="切换基础与实战篇与核心原理篇" style="margin-left:6px;">
+        <a href="index.html" class="active" aria-current="page" title="循序渐进：从全景定位、本地压测复现、超时重试熔断限流幂等安全基本功，到七大业务场景、零停机上线防线与场景自测"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 基础与实战篇</a>
+        <a href="principles.html" data-edition-target="principles.html" title="按需深挖：利特尔法则与亚稳态雪崩、三种退避抖动分布、环形滑动窗口与 GCRA、自适应熔断、Keep-Alive EOF 竞态、K8s 滚动更新 502 时序与多窗口燃烧率"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 ↗</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸栏：阅读进度贴 + 章节书签耳标 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与日常开发速查">
+      <div class="rail-sticky-cluster">
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <nav class="plop-index-tabs" id="toc-tabs" aria-label="服务端稳定性基础与实战章节书签">
+          <a href="#overview" class="plop-ear-tab active" data-toc="overview">
+            <span class="ear-dot"></span>
+            <span>00 全景科普与选型</span>
+          </a>
+          <a href="#quickstart" class="plop-ear-tab" data-toc="quickstart">
+            <span class="ear-dot tomato"></span>
+            <span>01 快速跑起来</span>
+          </a>
+          <a href="#timeout-retry" class="plop-ear-tab" data-toc="timeout-retry">
+            <span class="ear-dot periwinkle"></span>
+            <span>02 超时与重试治理</span>
+          </a>
+          <a href="#breaker-limit" class="plop-ear-tab" data-toc="breaker-limit">
+            <span class="ear-dot mint"></span>
+            <span>03 熔断降级与限流</span>
+          </a>
+          <a href="#idempotency-sec" class="plop-ear-tab" data-toc="idempotency-sec">
+            <span class="ear-dot pink"></span>
+            <span>04 幂等扣减与安全</span>
+          </a>
+          <a href="#scenarios" class="plop-ear-tab" data-toc="scenarios">
+            <span class="ear-dot mustard"></span>
+            <span>05 常见业务场景</span>
+          </a>
+          <a href="#production" class="plop-ear-tab" data-toc="production">
+            <span class="ear-dot mint"></span>
+            <span>06 上线前必须知道</span>
+          </a>
+          <a href="#quiz" class="plop-ear-tab" data-toc="quiz">
+            <span class="ear-dot tomato"></span>
+            <span>07 场景自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="content">
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#overview" class="active">00 全景科普</a>
+        <a href="#quickstart">01 跑起来</a>
+        <a href="#timeout-retry">02 超时重试</a>
+        <a href="#breaker-limit">03 熔断限流</a>
+        <a href="#idempotency-sec">04 幂等安全</a>
+        <a href="#scenarios">05 实战场景</a>
+        <a href="#production">06 上线必知</a>
+        <a href="#quiz">07 场景自测</a>
+      </nav>
+
+      <div class="wb-sheet plop-journal-book">
+        <div class="washi-tape tomato"></div>
+        <div class="journal-spine-rings" aria-hidden="true"></div>
+
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card mint">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-tomato);">EDITION 01 / PRACTICE</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:32px; font-weight:900; color:var(--plop-ink); line-height:1.08; margin:6px 0;">Reliability</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 基础与实战篇</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag mint"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> EDITION 1 · 基础与实战篇</span>
+              <span class="plop-tag tomato">TIMEOUT · RETRY · BREAKER · RATE LIMIT</span>
+              <span class="plop-tag periwinkle">IDEMPOTENCY · SECURITY · ZERO-DOWNTIME</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 34px); font-weight:900; color:var(--plop-ink-text); line-height:1.2; margin:0 0 8px;">
+              服务端稳定性与上线防线 · 基础与实战篇：从防雪崩七件套到零停机发布
+            </h1>
+            <p style="font-size:14.6px; color:var(--plop-ink-soft); margin:0; font-weight:600; line-height:1.6;">
+              面向已经能写出功能正常的增删改查接口、却担心高峰期下游慢查询拖垮整站、网络重试引发重复扣款或滚动发版打断在途请求的开发者：先在一张请求链路图里厘清超时、重试、熔断、限流、降级、幂等与舱壁隔离的各自职责，用几十行代码在本地亲眼复现慢依赖引发的连接耗尽，逐步补齐分阶段超时、重试预算、业务错过滤熔断、令牌桶限流与框架级防越权安全代码，落地电商优惠券核销、回调重放、流式调用、大表双写迁移与长连接优雅停机七大实战场景，最后配齐上线探针监控与十道排障自测题。
+            </p>
+
+            <div class="wb-kpi-grid">
+              <a href="#overview" class="plop-ticket-kpi" style="background:var(--plop-mustard);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">① 全景分工与故障复现</div>
+                <div style="font-size:12px; font-weight:700;">章节 00—01：七件套链路坐标、选型边界与本地慢接口靶场</div>
+              </a>
+              <a href="#timeout-retry" class="plop-ticket-kpi" style="background:var(--plop-mint);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">② 核心防线与七大场景</div>
+                <div style="font-size:12px; font-weight:700;">章节 02—05：超时重试、熔断限流、幂等防越权与电商全链路实战</div>
+              </a>
+              <a href="#production" class="plop-ticket-kpi" style="background:var(--plop-periwinkle);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">③ 零停机上线与场景自测</div>
+                <div style="font-size:12px; font-weight:700;">章节 06—07：探针边界、全链路超时对齐、燃烧率告警与 10 题自测</div>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <noscript>
+          <div class="plop-callout warn" style="margin:14px 0;">
+            <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 静态阅读与无 JS 导航模式：</strong>当前环境未启用 JavaScript，下方已展示全篇 8 大章节的核心脉络摘要与独立 HTML 直达链接，点击任意章节即可直接阅读完整正文。
+          </div>
+        </noscript>
+
+        <div data-plop-section="sections/00-overview.html">
+          <section class="wb-card" id="overview" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/00-overview.html">00 · 全景科普：服务端稳定性解决什么问题、七件套链路位置与选型边界</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">一句话定义与连锁故障复盘，在一张请求链路图上标清超时、重试、熔断、限流、降级、幂等与舱壁的守卫位置，给出横向对比表与知识路线图。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/01-quickstart.html">
+          <section class="wb-card" id="quickstart" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/01-quickstart.html">01 · 快速跑起来：3 分钟复现慢依赖拖垮上游与第一道超时防线闭环</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">用单文件 Go 靶场（附 Docker 一行压测命令）亲眼对比“默认无超时客户端”与“分阶段超时 + Context 截止时间”在高延迟下的吞吐与协程水位差异。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/02-timeout-retry.html">
+          <section class="wb-card" id="timeout-retry" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/02-timeout-retry.html">02 · 超时与重试基本功：HTTP 四阶段拆分、流式空闲读与重试预算控制</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">拆解建连、TLS、首包与流式滚动空闲读超时，落实调用链剩余预算递减传递，并用单层收敛、全抖动退避与 10% 重试预算消除级联流量放大。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/03-breaker-limit.html">
+          <section class="wb-card" id="breaker-limit" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/03-breaker-limit.html">03 · 熔断、降级与限流基本功：错误分类过滤、有损兜底与 Redis Lua 令牌桶</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">用 gobreaker/v2 实现排除 4xx 客户端错的三态熔断与三级有损降级，对比四大限流算法并落地单机令牌桶与分布式预扣结算式 Lua 脚本。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/04-idempotency-sec.html">
+          <section class="wb-card" id="idempotency-sec" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/04-idempotency-sec.html">04 · 幂等、防超卖与安全基线：写接口三项自检、ORM 租户隔离与防 SSRF</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">通过唯一幂等键、原子条件扣减与事务外置外部调用通过写接口三项准则，并用 GORM 全局插件与 Dialer.Control 从框架底层拦截越权与内网探测。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/05-scenarios.html">
+          <section class="wb-card" id="scenarios" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/05-scenarios.html">05 · 常见业务场景实战：7 大高并发交易、流式网关与平滑迁移闭环</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">涵盖优惠券核销 Outbox、支付回调幂等状态机、流式调用双超时降级、多商户动态配额限流、Webhook 防 SSRF、Expand-Contract 双写迁移与 SSE 优雅排水。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/06-production.html">
+          <section class="wb-card" id="production" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/06-production.html">06 · 上线前必须知道：K8s 探针边界、全链路超时对齐、燃烧率告警与容灾阶梯</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">分清存活与就绪探针职责、网关到应用连接池超时大小方向、P99 分位数与 SLO 错误预算告警配置，以及从单机防护到多活单元化的演进代价。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/07-quiz.html">
+          <section class="wb-card" id="quiz" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/07-quiz.html">07 · 场景自测：10 道线上雪崩与发版排障题 + 15 题一句话速记表</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">通过默认折叠的 10 道综合故障定位与方案设计题检验实战掌握度，附带双篇互链的 15 题一句话速记表与官方文档核对说明。</p>
+          </section>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+</body>
+</html>

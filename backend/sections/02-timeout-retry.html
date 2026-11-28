@@ -1,0 +1,354 @@
+<!-- ====================================================================
+     PART 02: 超时与重试基本功 · HTTP 四阶段拆分、流式空闲读与重试预算控制
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="timeout-retry">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">超时与重试基本功：HTTP 四阶段拆分、流式空闲读与重试预算控制</span>
+  <span class="plop-tag periwinkle">TIMEOUT STAGES · DEADLINE PROPAGATION · IDLE READER · RETRY BUDGET</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清建连、握手、首响应头与总耗时四个超时开关，为长耗时 SSE 流式接口写出既不误杀长输出又能秒断死连接的滚动空闲读取器，并实现带剩余时间预判与 10% 全局预算上限的生产级重试器。
+</div>
+
+<!-- 02.1 · HTTP 四阶段超时拆分、预算递减与流式 IdleTimeoutReader -->
+<div class="wb-card" id="timeout-stages" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 02.1 · 分阶段超时治理：Transport 四阶段边界、调用链预算递减与流式滚动空闲读</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 02.1 HTTP 四阶段超时拆分、截止时间递减与流式 <code>IdleTimeoutReader</code></h3>
+
+  <p>
+    在第 01 章里，我们给普通 JSON 短接口设置了 <code>http.Client{Timeout: 600 * time.Millisecond}</code>。需要注意，这个顶层 <code>Timeout</code> 管的是<strong>从发起 DNS（Domain Name System，域名系统）解析、TCP 建连、TLS（Transport Layer Security，传输层安全协议）握手、发送请求、等待响应头，直到整个响应体（Body）最后一个字节读完的总时间</strong>。
+  </p>
+  <p>
+    一旦遇到大文件流式下载或大模型 SSE 流式回答，总超时就会陷入两难：设 <code>15s</code> 会把正常持续输出 <code>45s</code> 的长回答中途截断；设 <code>120s</code> 又会导致对端机器死机时连接白白挂起两分钟。标准工程解法是将 <code>Client.Timeout</code> 设为 <code>0</code>，拆解为<strong>底层阶段硬超时 + 响应体滚动空闲超时</strong>，并在多跳微服务之间严格传递剩余时间预算：
+  </p>
+
+  <!-- Editorial SVG 3: Deadline Propagation & Streaming Dual Timeout -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 880 344" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="tr-chain-title tr-chain-desc">
+        <title id="tr-chain-title">调用链截止时间递减传递与流式双超时窗口图</title>
+        <desc id="tr-chain-desc">上半部分展示入口网关分配 5000ms 总预算，经订单服务、MySQL 查询局部上限取小后将剩余 4400ms 传给下游；下半部分展示流式接口通过 10s 首响应头超时与每次读取续期的 15s 滚动空闲窗口兼顾长输出与快速断连。</desc>
+        <defs>
+          <marker id="trc-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="trc-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="trc-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Zone 1: Sync Deadline Propagation -->
+        <rect x="32" y="16" width="816" height="128" rx="8" fill="rgba(45,49,66,0.025)" stroke="rgba(45,49,66,0.18)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="48" y="20" width="388" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="242" y="32" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#5a6580">同步调用链截止时间传递：取 min(父级剩余预算, 当前组件局部上限)</text>
+
+        <!-- Zone 2: Streaming Dual Timeout -->
+        <rect x="32" y="160" width="816" height="128" rx="8" fill="rgba(45,49,66,0.025)" stroke="rgba(45,49,66,0.18)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="48" y="164" width="364" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="230" y="176" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#5a6580">流式长耗时接口：首包响应头超时 + 按分片续期的滚动空闲读</text>
+
+        <!-- Connectors (drawn BEFORE boxes) -->
+        <line x1="216" y1="88" x2="268" y2="88" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#trc-arr)"/>
+        <line x1="444" y1="88" x2="496" y2="88" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#trc-arr)"/>
+        <line x1="664" y1="88" x2="700" y2="88" stroke="#bf4520" stroke-width="1.6" marker-end="url(#trc-arr-accent)"/>
+
+        <line x1="276" y1="232" x2="324" y2="232" stroke="#bf4520" stroke-width="1.6" marker-end="url(#trc-arr-accent)"/>
+        <line x1="596" y1="232" x2="640" y2="232" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#trc-arr-link)"/>
+
+        <!-- Zone 1 Nodes -->
+        <rect x="52" y="56" width="164" height="64" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="134" y="80" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">1. 入口 API 网关</text>
+        <text x="134" y="102" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#5a6580">Budget = 5000ms</text>
+
+        <rect x="268" y="56" width="176" height="64" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="356" y="80" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">2. 订单应用服务</text>
+        <text x="356" y="102" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#5a6580">Remain = 4920ms</text>
+
+        <rect x="496" y="56" width="168" height="64" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.4"/>
+        <text x="580" y="80" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2e5aa8">3. MySQL 查询</text>
+        <text x="580" y="102" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#5a6580">min(4920, 500ms)</text>
+
+        <rect x="700" y="56" width="132" height="64" rx="6" fill="#FFFDF7"/>
+        <rect x="700" y="56" width="132" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="766" y="80" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">4. 下游网关</text>
+        <text x="766" y="102" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#bf4520">Remain ≈ 4400ms</text>
+
+        <!-- Zone 2 Nodes -->
+        <rect x="52" y="200" width="224" height="64" rx="6" fill="#FFFDF7"/>
+        <rect x="52" y="200" width="224" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="164" y="224" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">首包响应头超时（TTFT）</text>
+        <text x="164" y="246" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#bf4520">ResponseHeaderTimeout: 10s</text>
+
+        <rect x="324" y="200" width="272" height="64" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.5"/>
+        <text x="460" y="224" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2e5aa8">滚动空闲读取器</text>
+        <text x="460" y="246" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#5a6580">Read(chunk) resets 15s timer</text>
+
+        <rect x="640" y="200" width="192" height="64" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="736" y="224" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">长流完整送达与断连保护</text>
+        <text x="736" y="246" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#5a6580">90s stream OK · 15s stall abort</text>
+
+        <!-- Bottom Legend Strip -->
+        <line x1="32" y1="302" x2="848" y2="302" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <line x1="32" y1="322" x2="64" y2="322" stroke="#bf4520" stroke-width="1.6" marker-end="url(#trc-arr-accent)"/>
+        <text x="74" y="326" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">关键超时卡点（剩余预算传递与首包响应限制）</text>
+        <line x1="376" y1="322" x2="408" y2="322" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#trc-arr-link)"/>
+        <text x="418" y="326" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">按分片续期的流式空闲超时窗口</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="wb-grid-2">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 四个阶段参数与预算递减规则</div>
+      <ul style="font-size:13px; padding-left:18px; line-height:1.72; margin:0; color:var(--plop-ink-text);">
+        <li style="margin-bottom:6px;"><strong><code>net.Dialer.Timeout</code>（建议 <code>1~2s</code>）</strong>：限制 TCP 三次握手耗时。目标主机宕机或安全组丢包时 2 秒立即返回错误，避免等待 Linux 内核默认的 <code>75~127s</code> 重传超时。</li>
+        <li style="margin-bottom:6px;"><strong><code>TLSHandshakeTimeout</code>（建议 <code>2~3s</code>）</strong>：防止对端端口能连上，但工作进程假死卡在 TLS 证书交换阶段。</li>
+        <li style="margin-bottom:6px;"><strong><code>ResponseHeaderTimeout</code>（短接口 <code>1~3s</code>，流式 <code>10~15s</code>）</strong>：请求体发完到收到 <code>HTTP 200 OK</code> 响应头的上限。在流式生成场景中，若上游收到首个词元才刷出响应头，它天然充当 <strong>TTFT（Time To First Token，首 Token 响应时间）</strong> 超时。</li>
+        <li><strong>父预算与局部上限自动取小</strong>：查库时写 <code>dbCtx, cancel := context.WithTimeout(reqCtx, 500*time.Millisecond)</code>。标准库内部自动取 <code>min(reqCtx 剩余时间, 500ms)</code>；跨进程 HTTP/gRPC（Google Remote Procedure Call，高性能远程过程调用）则通过请求头 <code>X-Deadline-Ms</code> 或 <code>grpc-timeout</code> 把剩余毫秒数传给下游。</li>
+      </ul>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go 1.22+ · 流式专用 Client 与线程安全 IdleTimeoutReader</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-stream-timeout', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-stream-timeout"><code><span class="c-cm">// 1. Client.Timeout 设为 0（不设整条流的总时长上限），由 Transport 管建连与首包</span>
+<span class="c-kw">var</span> streamHTTPClient = &amp;http.Client{
+    Timeout: 0,
+    Transport: &amp;http.Transport{
+        DialContext:           (&amp;net.Dialer{Timeout: 2 * time.Second}).DialContext,
+        TLSHandshakeTimeout:   3 * time.Second,
+        ResponseHeaderTimeout: 10 * time.Second, <span class="c-cm">// 首包响应头硬上限</span>
+        MaxIdleConnsPerHost:   100,
+        IdleConnTimeout:       60 * time.Second,
+    },
+}
+
+<span class="c-cm">// 2. 包装 resp.Body：每读到新分片就顺延 15s 空闲窗口，中途卡死自动触发 cancel</span>
+<span class="c-kw">type</span> idleTimeoutReader <span class="c-kw">struct</span> {
+    rc          io.ReadCloser
+    idleTimeout time.Duration
+    timer       *time.Timer
+}
+
+<span class="c-kw">func</span> <span class="c-fn">WrapIdleTimeout</span>(cancel context.CancelFunc, rc io.ReadCloser, idle time.Duration) io.ReadCloser {
+    r := &amp;idleTimeoutReader{
+        rc:          rc,
+        idleTimeout: idle,
+        timer:       time.<span class="c-fn">AfterFunc</span>(idle, cancel),
+    }
+    <span class="c-kw">return</span> r
+}
+
+<span class="c-kw">func</span> (r *idleTimeoutReader) <span class="c-fn">Read</span>(p []byte) (int, error) {
+    r.timer.<span class="c-fn">Reset</span>(r.idleTimeout)
+    n, err := r.rc.<span class="c-fn">Read</span>(p)
+    <span class="c-kw">if</span> n &gt; 0 {
+        r.timer.<span class="c-fn">Reset</span>(r.idleTimeout)
+    }
+    <span class="c-kw">return</span> n, err
+}
+
+<span class="c-kw">func</span> (r *idleTimeoutReader) <span class="c-fn">Close</span>() error {
+    r.timer.<span class="c-fn">Stop</span>()
+    <span class="c-kw">return</span> r.rc.<span class="c-fn">Close</span>()
+}</code></pre>
+    </div>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:12px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么客户端 <code>IdleConnTimeout</code> 配成了 <code>90s</code>、而下游服务的 <code>IdleTimeout</code> 配成了 <code>60s</code> 时，线上每天都会偶发一批 <code>read: connection reset by peer</code> 或 <code>unexpected EOF（End Of File，流意外结束）</code> 报错？详见 <a href="principles.html#keepalive-eof">《核心原理篇 · 02.1 HTTP Keep-Alive 空闲连接关闭竞态与反向超时约束》</a>。
+  </p>
+</div>
+
+<!-- 02.2 · 重试治理：单层收敛、剩余预算检查与进程级重试预算 -->
+<div class="wb-card" id="retry-budget" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape tomato"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 02.2 · 重试治理：消除多层指数放大、全抖动退避与 10% 进程级重试预算</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 02.2 生产级重试的四项工程约束与完整实现</h3>
+
+  <p>
+    许多线上雪崩并非由初始故障本身引起，而是下游数据库或内部网关仅短暂抖动了 <code>3 秒</code>，上游无保护的重试逻辑瞬间打出数十倍重放流量，使下游彻底失去恢复窗口。合格的生产级重试代码必须同时满足以下四项约束：
+  </p>
+
+  <ol>
+    <li><strong>单层收敛约束</strong>：如果一条 5 层调用链（前端 → 网关 → 订单服务 → 营销服务 → 库存服务）每层都配置“失败重试 2 次（最多执行 3 次）”，最底层承受的峰值流量会被放大到 <code>3<sup>5</sup> = 243</code> 倍。规范做法是<strong>只在最贴近目标依赖的那一层客户端执行重试</strong>，上游各层收到错误直接透传，不叠加二次重试。</li>
+    <li><strong>错误可重试性分类</strong>：仅对网络超时、连接重置、<code>HTTP 502 / 503 / 504</code> 或带 <code>Retry-After</code> 头的 <code>429 Too Many Requests</code> 重试；遇到 <code>400 / 401 / 403 / 404 / 422</code> 客户端参数或权限错，重发多少次结果都一样，必须立即原样返回。</li>
+    <li><strong>剩余截止时间预判（Deadline Check）</strong>：若上游传下来的父 <code>Context</code> 只剩 <code>300ms</code> 就要超时，而本次指数退避计算出的等待时间为 <code>750ms</code>，继续睡眠毫无意义，应直接放弃重试并返回超时。</li>
+    <li><strong>进程级重试预算（Retry Budget）</strong>：参考 SRE（Site Reliability Engineering，站点可靠性工程）实践，在客户端进程内维护一个令牌比率池：每发出 1 次正常请求存入 <code>0.1</code> 个令牌，每执行 1 次重试扣减 <code>1.0</code> 个令牌。这样全局重试流量从数学上被严格限制在正常流量的 <strong><code>10%</code></strong> 以内——偶发抖动时重试正常生效，下游全面宕机时预算迅速归零，自动退化为不重试。</li>
+  </ol>
+
+  <div class="plop-code-box" style="margin-top:12px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> retry_budget.go · 含 10% 重试预算 + Retry-After 解析 + Full Jitter + 剩余时间预判（Go 1.22+）</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-smart-retry', this)">复制完整实现</button>
+    </div>
+    <pre class="plop-code-pre" id="code-smart-retry"><code><span class="c-kw">package</span> resilience
+
+<span class="c-kw">import</span> (
+    <span class="c-str">"context"</span>
+    <span class="c-str">"io"</span>
+    <span class="c-str">"math/rand/v2"</span>
+    <span class="c-str">"net/http"</span>
+    <span class="c-str">"strconv"</span>
+    <span class="c-str">"sync"</span>
+    <span class="c-str">"time"</span>
+)
+
+<span class="c-cm">// RetryBudget 限制全局重试请求占比不超过 ratio（例如 0.10 代表最多放大 10% 流量），minReserve 保证低峰期仍可重试</span>
+<span class="c-kw">type</span> RetryBudget <span class="c-kw">struct</span> {
+    mu       sync.Mutex
+    tokens   float64
+    capacity float64
+    ratio    float64
+}
+
+<span class="c-kw">func</span> <span class="c-fn">NewRetryBudget</span>(ratio, capacity float64) *RetryBudget {
+    <span class="c-kw">return</span> &amp;RetryBudget{tokens: capacity, capacity: capacity, ratio: ratio}
+}
+
+<span class="c-kw">func</span> (b *RetryBudget) <span class="c-fn">RecordRequest</span>() {
+    b.mu.<span class="c-fn">Lock</span>()
+    b.tokens = <span class="c-fn">min</span>(b.capacity, b.tokens+b.ratio)
+    b.mu.<span class="c-fn">Unlock</span>()
+}
+
+<span class="c-kw">func</span> (b *RetryBudget) <span class="c-fn">TryWithdrawRetry</span>() bool {
+    b.mu.<span class="c-fn">Lock</span>()
+    <span class="c-kw">defer</span> b.mu.<span class="c-fn">Unlock</span>()
+    <span class="c-kw">if</span> b.tokens &lt; 1.0 {
+        <span class="c-kw">return false</span>
+    }
+    b.tokens -= 1.0
+    <span class="c-kw">return true</span>
+}
+
+<span class="c-cm">// DoWithBudgetRetry 执行最多 maxAttempts 次调用（例如 3 次 = 1 次首调 + 最多 2 次重试）</span>
+<span class="c-kw">func</span> <span class="c-fn">DoWithBudgetRetry</span>(ctx context.Context, budget *RetryBudget, maxAttempts int, send <span class="c-kw">func</span>() (*http.Response, error)) (*http.Response, error) {
+    budget.<span class="c-fn">RecordRequest</span>()
+    <span class="c-kw">for</span> attempt := 0; attempt &lt; maxAttempts; attempt++ {
+        resp, err := <span class="c-fn">send</span>()
+        <span class="c-kw">if</span> err == <span class="c-kw">nil</span> &amp;&amp; resp.StatusCode &lt; 500 &amp;&amp; resp.StatusCode != http.StatusTooManyRequests {
+            <span class="c-kw">return</span> resp, <span class="c-kw">nil</span> <span class="c-cm">// 2xx 成功或 400/401/403/404 客户端错误，直接返回不重试</span>
+        }
+        <span class="c-kw">if</span> attempt == maxAttempts-1 || !budget.<span class="c-fn">TryWithdrawRetry</span>() {
+            <span class="c-kw">return</span> resp, err <span class="c-cm">// 已达最大次数或 10% 全局重试预算已耗尽，直接返回最后一次结果</span>
+        }
+        wait := <span class="c-fn">calcBackoff</span>(resp, attempt)
+        <span class="c-kw">if</span> resp != <span class="c-kw">nil</span> {
+            <span class="c-cm">// 准备重试前必须排空并关闭上一次失败响应的 Body，否则底层连接泄漏</span>
+            _, _ = io.<span class="c-fn">Copy</span>(io.Discard, resp.Body)
+            _ = resp.Body.<span class="c-fn">Close</span>()
+        }
+        <span class="c-kw">if</span> dl, ok := ctx.<span class="c-fn">Deadline</span>(); ok &amp;&amp; time.<span class="c-fn">Until</span>(dl) &lt;= wait {
+            <span class="c-kw">return nil</span>, context.DeadlineExceeded <span class="c-cm">// 父 Context 剩余时间不足以等待退避，立即放弃</span>
+        }
+        <span class="c-kw">select</span> {
+        <span class="c-kw">case</span> &lt;-time.<span class="c-fn">After</span>(wait):
+        <span class="c-kw">case</span> &lt;-ctx.<span class="c-fn">Done</span>():
+            <span class="c-kw">return nil</span>, ctx.<span class="c-fn">Err</span>()
+        }
+    }
+    <span class="c-kw">return nil</span>, context.DeadlineExceeded
+}
+
+<span class="c-cm">// calcBackoff 优先遵守服务端返回的 Retry-After 秒数；否则使用 Full Jitter: rand[0, min(maxCap, base*2^attempt))</span>
+<span class="c-kw">func</span> <span class="c-fn">calcBackoff</span>(resp *http.Response, attempt int) time.Duration {
+    <span class="c-kw">if</span> resp != <span class="c-kw">nil</span> {
+        <span class="c-kw">if</span> secs, err := strconv.<span class="c-fn">Atoi</span>(resp.Header.<span class="c-fn">Get</span>(<span class="c-str">"Retry-After"</span>)); err == <span class="c-kw">nil</span> &amp;&amp; secs &gt; 0 {
+            <span class="c-kw">return</span> time.<span class="c-fn">Duration</span>(secs) * time.Second
+        }
+    }
+    ceiling := <span class="c-fn">min</span>(4*time.Second, 200*time.Millisecond*(1&lt;&lt;attempt))
+    <span class="c-kw">return</span> rand.<span class="c-fn">N</span>(ceiling)
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:12px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么不加随机数的纯指数退避（<code>200ms → 400ms → 800ms</code>）依然会在每个时间刻度把并发重试聚成尖峰？<code>Full Jitter</code>、<code>Equal Jitter</code> 与 <code>Decorrelated Jitter</code> 怎么选？详见 <a href="principles.html#jitter-math">《核心原理篇 · 00.2 三种退避抖动分布与重试预算上界》</a>。
+  </p>
+</div>
+
+<!-- 02.3 · 超时与重试配置速查表 + 本章即时场景题 -->
+<div class="wb-card" id="timeout-cheat" style="background:var(--plop-paper);">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 02.3 · 工程参数速查表：不同类型下游依赖的超时与重试推荐基线</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 02.3 下游依赖超时与重试配置速查表</h3>
+
+  <div class="table-wrap" style="margin-bottom:16px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">下游调用类型</th>
+          <th style="width:20%">建连 / 首包超时</th>
+          <th style="width:22%">单次调用上限</th>
+          <th style="width:18%">是否自动重试</th>
+          <th>关键注意事项</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>同可用区 Redis 读写</strong></td>
+          <td>建连 <code>200ms</code></td>
+          <td><code>50ms ~ 150ms</code></td>
+          <td>读可重试 1 次</td>
+          <td>超过 <code>150ms</code> 通常意味着大 Key 阻塞或网络分区，应快速失败走本地缓存或 DB</td>
+        </tr>
+        <tr>
+          <td><strong>内网 MySQL OLTP 事务</strong></td>
+          <td>建连 <code>500ms</code></td>
+          <td>点查 <code>300ms</code> / 写事务 <code>1s</code></td>
+          <td>死锁可重试 1~2 次</td>
+          <td>OLTP（Online Transaction Processing，联机事务处理）禁止跑数秒慢报表</td>
+        </tr>
+        <tr>
+          <td><strong>内网微服务查询（RPC）</strong></td>
+          <td>建连 <code>500ms</code></td>
+          <td><code>500ms ~ 1.5s</code></td>
+          <td>幂等读最多 2 次</td>
+          <td>必须接入 <code>RetryBudget</code>（10% 上限），且上层网关关闭重复重试</td>
+        </tr>
+        <tr>
+          <td><strong>第三方支付 / 物流写接口</strong></td>
+          <td>建连 <code>1.5s</code> / 首包 <code>5s</code></td>
+          <td><code>3s ~ 8s</code></td>
+          <td>必须绑定唯一单号</td>
+          <td>出现读超时属于“状态未知”，需用<strong>原商户单号</strong>调查询接口核实或同键重发</td>
+        </tr>
+        <tr>
+          <td><strong>SSE 流式生成 / 大文件流</strong></td>
+          <td>建连 <code>2s</code> / 首包 <code>10s</code></td>
+          <td><code>Client.Timeout = 0</code> + <strong><code>15s</code> 空闲读</strong></td>
+          <td>仅首包未出前可重试</td>
+          <td>一旦已向前端刷出部分流式分片，中途报错不可静默从头重发，需发重连事件续传</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4 id="quiz-02" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 在上面的重试循环里，如果第 1 次请求返回了 <code>HTTP 503</code>，代码没有读 <code>resp.Body</code> 也没有调 <code>resp.Body.Close()</code> 就直接进入第 2 次循环重试，会发生什么问题？</span></summary>
+    <div class="drawer-body">
+      <p><strong>会发生文件描述符与内存双重泄漏。</strong>即便状态码是 <code>503</code>，服务端响应通常也带有错误 JSON 正文；不关闭上一轮失败的 <code>resp.Body</code>，底层套接字与读写协程就无法回收，高峰期重试几百次就会报 <code>socket: too many open files</code>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 订单服务总超时是 <code>2000ms</code>，它先查了商品服务花了 <code>1400ms</code>，接下来还要调优惠券服务（优惠券客户端默认超时配的是 <code>1000ms</code>）。如果调优惠券时误传了 <code>context.Background()</code> 而不是请求的 <code>reqCtx</code>，会有什么后果？</span></summary>
+    <div class="drawer-body">
+      <p><strong>优惠券服务会脱离上游截止时间束缚，产生孤儿无效请求。</strong>在第 <code>2000ms</code> 时，入口网关已经给用户返回了超时报错，但订单服务因为用了 <code>context.Background()</code>，仍会白白等待优惠券服务跑到 <code>2400ms</code> 才结束，白白浪费下游算力与连接。传入派生的 <code>reqCtx</code> 后，剩余预算会自动收窄为 <code>min(600ms, 1000ms) = 600ms</code>，到点整条链路同步取消。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 为什么流式 SSE 接口只有在“首包尚未发出之前”才能在后端静默重试备用节点，一旦已经吐出了前 20 个字就不能直接在原连接上重头重试了？</span></summary>
+    <div class="drawer-body">
+      <p>因为 HTTP 响应头 <code>200 OK</code> 连同前 20 个字已经通过网络流刷到了用户浏览器界面上，服务端无法撤回已发出的字节流。如果此时后端静默重调一次备用节点把完整回答再推一遍，用户屏幕上就会出现半截旧话拼上一段从头开始的新话。中途断流的正确做法是向前端推送一条带已生成偏移量的错误/重连事件，由前端携带 <code>Last-Event-ID</code> 续接。</p>
+    </div>
+  </details>
+</div>

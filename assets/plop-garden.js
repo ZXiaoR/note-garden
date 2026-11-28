@@ -30,7 +30,7 @@
     { path: 'os/index.html', aliases: ['os/principles.html', 'os/principles'], icon: 'plop-ico-cpu', title: 'Linux 操作系统', dot: 'mint', group: 'sys' },
     { path: 'docker/index.html', aliases: ['docker/principles.html', 'docker/principles'], icon: 'plop-ico-box', title: 'Docker 容器与原理', dot: 'periwinkle', group: 'sys', recent: true },
     { path: 'mq/index.html', aliases: ['mq/principles.html', 'mq/principles'], icon: 'plop-ico-mq', title: '消息队列基础与原理', dot: '', group: 'sys' },
-    { path: 'backend/reliability.html', icon: 'plop-ico-shield', title: '稳定性七件套与防线', dot: 'tomato', group: 'sys', recent: true },
+    { path: 'backend/index.html', aliases: ['backend/principles.html', 'backend/principles', 'backend/reliability.html'], icon: 'plop-ico-shield', title: '服务端稳定性与防线', dot: 'tomato', group: 'sys', recent: true },
     { path: 'browser/index.html', aliases: ['browser/principles.html', 'browser/principles'], icon: 'plop-ico-globe', title: '浏览器工作原理', dot: 'periwinkle', group: 'sys' },
     { path: 'webrtc/index.html', aliases: ['webrtc/principles.html', 'webrtc/principles'], icon: 'plop-ico-video', title: '音视频与 WebRTC', dot: 'mint', group: 'sys', recent: true }
   ];

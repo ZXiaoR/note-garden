@@ -1,0 +1,234 @@
+<!-- ====================================================================
+     PART 04: 幂等、防超卖与安全基线 · 写接口三项自检、ORM 租户隔离与防 SSRF
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="idempotency-sec">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">幂等、防超卖与安全基线：写接口三项自检、ORM 租户隔离与防 SSRF</span>
+  <span class="plop-tag tomato">IDEMPOTENCY · ATOMIC UPDATE · ORM TENANT GUARD · DIALER SSRF</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用「防重放、防并发、防越权」三项准则逐行审查任何写接口，将易出资损的“先查再改”代码重构为唯一索引幂等 + 原子条件扣减 + 短事务结构，并从框架底层封堵跨租户越权与内网探测绕过。
+</div>
+
+<!-- 04.1 · 写接口上线自检三项准则与优惠券核销改造对比 -->
+<div class="wb-card" id="three-questions" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 04.1 · 写接口状态基线：防重复、防并发超卖、防跨租户越权与短事务准则</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 04.1 写接口上线三项审查准则与改造前后对比</h3>
+
+  <p>
+    凡是会修改数据库资金、库存、优惠券或订单状态的写接口，提交代码前都应当逐条核对以下<strong>三项状态安全准则</strong>：
+  </p>
+
+  <ol>
+    <li><strong>重放幂等性（同一请求重复到达两次）</strong>：用户弱网连点或网关超时重试时，接口必须凭客户端在打开页面时生成的唯一幂等键 <code>Idempotency-Key</code>（如 UUID，Universally Unique Identifier，通用唯一识别码）落库去重，只发生一次实质扣减并返回一致结果。</li>
+    <li><strong>并发原子性（两个请求同一毫秒到达）</strong>：禁止在普通隔离级别下使用“先 <code>SELECT</code> 读出剩余次数到内存判断 <code>&gt;= 1</code>，再 <code>UPDATE</code> 写回 <code>remain - 1</code>”的两段式写法，必须下推为单条带条件判断的原子 SQL（<code>UPDATE ... SET remain = remain - 1 WHERE id = ? AND remain &gt;= 1</code>）并检查受影响行数 <code>RowsAffected == 1</code>。</li>
+    <li><strong>归属权与短事务边界（换另一家店铺账号调用 + 外部通知隔离）</strong>：查询和更新条件必须强制携带从服务端登录凭证（而非前端请求体）提取的 <code>shop_id / user_id</code>；同时数据库事务内严禁夹杂同步发送短信、公众号推送等慢速外部 RPC（Remote Procedure Call，远程过程调用）请求，防止慢网络拖长行锁持有时间并占满连接池。</li>
+  </ol>
+
+  <div class="wb-grid-2" style="margin-top:14px;">
+    <div class="plop-code-box">
+      <div class="plop-code-head" style="background:#7f1d1d;">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 改造前：存在越权、超卖与长事务隐患的优惠券核销写法</span>
+      </div>
+      <pre class="plop-code-pre"><code><span class="c-kw">func</span> <span class="c-fn">RedeemCouponFragile</span>(ctx context.Context, req RedeemReq) error {
+    <span class="c-cm">// 问题 1 (水平越权): 仅凭前端传来的 CouponID 查询，B 店铺店员可核销 A 店铺发行的券</span>
+    <span class="c-kw">var</span> c ShopCoupon
+    db.<span class="c-fn">WithContext</span>(ctx).<span class="c-fn">First</span>(&amp;c, req.CouponID)
+    <span class="c-kw">if</span> c.RemainCount &lt; 1 {
+        <span class="c-kw">return</span> ErrCouponExhausted
+    }
+    <span class="c-cm">// 问题 2 (并发超卖): 两个并发请求同时读到 RemainCount=1，各自减 1 写回 0，1 张券被核销两次</span>
+    <span class="c-cm">// 问题 3 (缺少幂等): 客户端超时重发同一请求时，会再次扣减剩余次数</span>
+    c.RemainCount -= 1
+    db.<span class="c-fn">WithContext</span>(ctx).<span class="c-fn">Save</span>(&amp;c)
+
+    <span class="c-cm">// 问题 4 (外部慢调用混入主链路): 若在事务内同步调外部消息接口，对端变慢会长期锁住行记录</span>
+    notifyClient.<span class="c-fn">SendWechatMsg</span>(c.BuyerOpenID)
+    <span class="c-kw">return nil</span>
+}</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head" style="background:#14532d;">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 改造后：满足幂等、防超卖、租户绑定与本地消息表的标准写法</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-redeem-prod', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-redeem-prod"><code><span class="c-kw">func</span> <span class="c-fn">RedeemCouponSafe</span>(ctx context.Context, authShopID int64, idemKey string, couponID int64) error {
+    <span class="c-cm">// 事务内仅包含纯数据库原子读写，耗时稳定在数毫秒内（GORM v1.25+ / MySQL 8.0+）</span>
+    <span class="c-kw">return</span> db.<span class="c-fn">WithContext</span>(ctx).<span class="c-fn">Transaction</span>(<span class="c-kw">func</span>(tx *gorm.DB) error {
+        <span class="c-cm">// 1. 幂等校验：核销流水表建有唯一索引 uk_shop_idem(shop_id, idem_key)</span>
+        logRow := CouponRedeemLog{ShopID: authShopID, IdemKey: idemKey, CouponID: couponID}
+        <span class="c-kw">if</span> err := tx.<span class="c-fn">Create</span>(&amp;logRow).Error; <span class="c-fn">isDuplicateKeyError</span>(err) {
+            <span class="c-kw">return nil</span> <span class="c-cm">// 重试请求命中唯一索引，幂等返回成功</span>
+        } <span class="c-kw">else if</span> err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> err
+        }
+        <span class="c-cm">// 2. 防超卖 + 防越权：单条 SQL 原子校验 shop_id 与 remain_count &gt;= 1</span>
+        res := tx.<span class="c-fn">Model</span>(&amp;ShopCoupon{}).
+            <span class="c-fn">Where</span>(<span class="c-str">"id = ? AND shop_id = ? AND remain_count &gt;= 1"</span>, couponID, authShopID).
+            <span class="c-fn">UpdateColumn</span>(<span class="c-str">"remain_count"</span>, gorm.<span class="c-fn">Expr</span>(<span class="c-str">"remain_count - 1"</span>))
+        <span class="c-kw">if</span> res.Error != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> res.Error
+        }
+        <span class="c-kw">if</span> res.RowsAffected == 0 {
+            <span class="c-kw">return</span> ErrInsufficientOrForbidden <span class="c-cm">// 触发事务回滚，步骤 1 插入的流水自动撤销</span>
+        }
+        <span class="c-cm">// 3. 异步通知写入同事务本地消息表 (Transactional Outbox)，由后台协程异步投递</span>
+        <span class="c-kw">return</span> tx.<span class="c-fn">Create</span>(&amp;OutboxEvent{Topic: <span class="c-str">"coupon.redeemed"</span>, BizID: logRow.ID}).Error
+    })
+}</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 04.2 · 框架级安全基线：ORM 强制租户注入与连接级防 SSRF -->
+<div class="wb-card" id="tenant-ssrf" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape tomato"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 · 框架级安全收口：ORM 全局插件防 IDOR 越权与 Dialer.Control 防 SSRF 绕过</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 将安全防线下沉到框架层：防水平越权与防内网探测</h3>
+
+  <p>
+    如果安全规则只停留在“提醒团队每个人写 SQL 时别忘加 <code>WHERE shop_id = ?</code>、抓外部图片时别忘用正则拦 <code>127.0.0.1</code>”，随着接口数量增长迟早会出现遗漏或绕过：
+  </p>
+  <ul>
+    <li><strong>IDOR（Insecure Direct Object References，不安全的直接对象引用，俗称水平越权）</strong>：新成员写一个根据主键 <code>order_id</code> 查发票详情的接口，漏写了 <code>AND shop_id = ?</code>，导致商户把网址里的订单号加 1 就能遍历查看竞争对手的交易额。解法是在 <strong>ORM（Object-Relational Mapping，对象关系映射）生命周期钩子</strong>中自动为所有多租户表拼接 <code>shop_id</code> 过滤条件，上下文缺失租户身份时直接阻断执行。</li>
+    <li><strong>SSRF（Server-Side Request Forgery，服务端请求伪造）与 DNS 重绑定绕过</strong>：当业务允许商户填写自定义 Webhook 回调地址或抓取外部商品头像 URL（Uniform Resource Locator，统一资源定位符）时，单纯用字符串黑名单拦截 <code>127.0.0.1</code> 或 <code>localhost</code> 很容易被绕过——攻击者可用十进制整数写法 <code>http://2130706433/</code>，或先让自有域名解析到合法公网 IP（Internet Protocol，网际互连协议）骗过应用层校验、1 秒后将记录改指云厂商元数据内网地址 <code>169.254.169.254</code>（即 <strong>DNS Rebinding 重绑定攻击</strong>）。根治方法是在 <code>net.Dialer.Control</code> 中，紧贴操作系统 <code>connect()</code> 真正发起连接前的瞬间校验最终解析出的目标 IP。</li>
+  </ul>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 防 IDOR · GORM 全局 Callback 强制注入 shop_id</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-gorm-tenant', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-gorm-tenant"><code><span class="c-cm">// 注册到 GORM Query / Update / Delete 阶段：</span>
+<span class="c-cm">// 业务调 db.WithContext(ctx).First(&amp;order, 10087) 时，自动追加 AND shop_id = 1042</span>
+<span class="c-kw">func</span> <span class="c-fn">registerTenantGuard</span>(db *gorm.DB) {
+    _ = db.Callback().<span class="c-fn">Query</span>().<span class="c-fn">Before</span>(<span class="c-str">"gorm:query"</span>).<span class="c-fn">Register</span>(<span class="c-str">"tenant:guard"</span>, enforceShopScope)
+    _ = db.Callback().<span class="c-fn">Update</span>().<span class="c-fn">Before</span>(<span class="c-str">"gorm:update"</span>).<span class="c-fn">Register</span>(<span class="c-str">"tenant:guard"</span>, enforceShopScope)
+    _ = db.Callback().<span class="c-fn">Delete</span>().<span class="c-fn">Before</span>(<span class="c-str">"gorm:delete"</span>).<span class="c-fn">Register</span>(<span class="c-str">"tenant:guard"</span>, enforceShopScope)
+}
+
+<span class="c-kw">func</span> <span class="c-fn">enforceShopScope</span>(db *gorm.DB) {
+    <span class="c-kw">if</span> db.Statement.Schema == <span class="c-kw">nil</span> {
+        <span class="c-kw">return</span>
+    }
+    <span class="c-cm">// 不含 shop_id 字段的全局配置字典表自动放行</span>
+    <span class="c-kw">if</span> _, ok := db.Statement.Schema.FieldsByDBName[<span class="c-str">"shop_id"</span>]; !ok {
+        <span class="c-kw">return</span>
+    }
+    shopID, ok := <span class="c-fn">ShopIDFromContext</span>(db.Statement.Context)
+    <span class="c-kw">if</span> !ok || shopID &lt;= 0 {
+        _ = db.<span class="c-fn">AddError</span>(errors.<span class="c-fn">New</span>(<span class="c-str">"tenant guard: missing shop_id in context"</span>))
+        <span class="c-kw">return</span>
+    }
+    db.Statement.<span class="c-fn">AddClause</span>(clause.Where{
+        Exprs: []clause.Expression{clause.Eq{
+            Column: clause.Column{Table: clause.CurrentTable, Name: <span class="c-str">"shop_id"</span>},
+            Value:  shopID,
+        }},
+    })
+}</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 防 SSRF（免疫 DNS 重绑定）· Dialer.Control 内核建连前校验</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ssrf-dialer', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-ssrf-dialer"><code><span class="c-cm">// 适用 Go 1.19+（使用标准库 net/netip 零分配解析地址）</span>
+<span class="c-kw">var</span> ssrfSafeDialer = &amp;net.Dialer{
+    Timeout: 3 * time.Second,
+    Control: <span class="c-kw">func</span>(network, address string, c syscall.RawConn) error {
+        host, _, err := net.<span class="c-fn">SplitHostPort</span>(address)
+        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> err
+        }
+        ip, err := netip.<span class="c-fn">ParseAddr</span>(host)
+        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> err
+        }
+        <span class="c-cm">// Unmap 将 ::ffff:127.0.0.1 还原为 IPv4 再统一检查回环、私网、链路本地与未指定地址</span>
+        ip = ip.<span class="c-fn">Unmap</span>()
+        <span class="c-kw">if</span> ip.<span class="c-fn">IsLoopback</span>() || ip.<span class="c-fn">IsPrivate</span>() || ip.<span class="c-fn">IsLinkLocalUnicast</span>() ||
+            ip.<span class="c-fn">IsLinkLocalMulticast</span>() || ip.<span class="c-fn">IsUnspecified</span>() {
+            <span class="c-kw">return</span> fmt.<span class="c-fn">Errorf</span>(<span class="c-str">"ssrf guard: blocked non-public IP %s"</span>, ip)
+        }
+        <span class="c-kw">return nil</span>
+    },
+}</code></pre>
+    </div>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:12px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么在业务代码里先调 <code>net.LookupIP(host)</code> 确认全是公网 IP、紧接着下一行调 <code>http.Get(url)</code>，中间不到 2 毫秒的空隙仍然会被攻击者稳定钻空子读走内网凭证？详见 <a href="principles.html#dns-toctou">《核心原理篇 · 04.1 DNS Rebinding 的检查与使用时间窗（TOCTOU）与内核钩子时序》</a>。
+  </p>
+</div>
+
+<!-- 04.3 · 风险与防线选型速查表 + 本章即时场景题 -->
+<div class="wb-card" id="defense-select" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 04.3 · 一屏选型速查表：常见业务风险对应哪一套代码防线</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 04.3 「业务风险 → 代码防线」速查表</h3>
+
+  <div class="table-wrap" style="margin-bottom:16px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">业务风险现象</th>
+          <th style="width:28%">推荐首选方案</th>
+          <th>为什么不用替代土办法</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>用户连点提交按钮导致生成两笔订单</td>
+          <td>前端打开结算页获取 <code>Idempotency-Key</code> + 后端数据库唯一索引 <code>uk(user_id, idem_key)</code></td>
+          <td>仅靠前端按钮置灰（<code>disabled</code>）拦不住抓包重放与网关层超时重试</td>
+        </tr>
+        <tr>
+          <td>限时抢购/领券高并发下库存扣成负数</td>
+          <td>数据库原子条件更新 <code>SET stock = stock - 1 WHERE id = ? AND stock &gt;= 1</code></td>
+          <td>应用层先 <code>SELECT</code> 再 <code>UPDATE</code> 存在读写并发窗口；全表悲观锁吞吐过低</td>
+        </tr>
+        <tr>
+          <td>事务成功提交，但发 MQ / 微信通知失败不一致</td>
+          <td>同库同事务写入 <code>outbox_events</code> 本地消息表 + 后台轮询/CDC 异步投递</td>
+          <td>事务内直调外部网络接口会拉长锁持有时间，且外部成功但事务回滚无法撤回通知</td>
+        </tr>
+        <tr>
+          <td>商户篡改请求参数查看其他店铺订单</td>
+          <td>从服务端鉴权 Token 提取 <code>shop_id</code> 注入 <code>Context</code> + ORM 全局插件自动追加 <code>WHERE</code></td>
+          <td>靠人工 Code Review 检查上百个查询接口极易漏掉某条关联查询</td>
+        </tr>
+        <tr>
+          <td>用户提交自定义 URL 探测宿主机 <code>169.254.169.254</code></td>
+          <td>专用出网 <code>http.Client</code> 挂载 <code>Dialer.Control</code> 校验 <code>netip.Addr</code> + 限制重定向与响应体大小</td>
+          <td>URL 字符串正则黑名单防不住十进制 IP、IPv6 映射地址（<code>::ffff:127.0.0.1</code>）与 DNS 重绑定</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4 id="quiz-04" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小林做接口幂等时，在服务端收到请求的第一行代码写了 <code>idemKey := uuid.NewString()</code> 然后存入唯一索引表，这样能防重复扣款吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>完全无效。</strong>幂等键标识的是“用户同一次业务意图”，必须由<strong>发起方（前端打开结算页时，或上游调用方发起首次调用前）生成</strong>并在重试时保持不变。如果由接收方每次收到请求时重新随机生成新 UUID，两次重试拿到的就是两个不同的 Key，唯一索引形同虚设。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在防 SSRF 代码中，为什么调用 <code>ip.IsPrivate()</code> 之前要先加一行 <code>ip = ip.Unmap()</code>？</span></summary>
+    <div class="drawer-body">
+      <p>在双栈网络环境中，攻击者可能构造 IPv4 映射的 IPv6 地址（例如 <code>[::ffff:127.0.0.1]</code> 或 <code>[::ffff:169.254.169.254]</code>）。在 Go 的 <code>net/netip</code> 库中，未执行 <code>Unmap()</code> 的映射地址会被视为 16 字节 IPv6 地址，部分纯 IPv4 分类判断可能出现偏差；先调 <code>ip.Unmap()</code> 将其还原为标准 4 字节 IPv4 地址后再统一调用 <code>IsLoopback / IsPrivate / IsLinkLocalUnicast</code>，才能做到无死角拦截。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 后台定时任务（Cron Job）需要跨所有店铺汇总昨日销售额，没有单个店铺的登录态 <code>shop_id</code>，启用了 GORM 全局租户插件后报错被拦住了怎么办？</span></summary>
+    <div class="drawer-body">
+      <p>切忌因此关掉全局插件。规范做法是在租户包内提供一个显式命名的特权上下文构造函数（例如 <code>ctx = WithCrossTenantAdminReason(ctx, "cron:daily-settlement")</code>），并在 <code>enforceShopScope</code> 中识别该受控标记并记录审计日志；同时通过静态代码扫描规则限制只有定时任务与平台管理包允许调用该特权函数，普通业务 Controller 调用直接编译/CI 报错。</p>
+    </div>
+  </details>
+</div>

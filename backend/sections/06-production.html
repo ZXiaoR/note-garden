@@ -1,0 +1,199 @@
+<!-- ====================================================================
+     PART 06: 上线前必须知道 · K8s 探针边界、全链路超时对齐、燃烧率告警与容灾阶梯
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="production">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">上线前必须知道：K8s 探针边界、全链路超时对齐、燃烧率告警与容灾阶梯</span>
+  <span class="plop-tag mint">PROBES · KEEP-ALIVE ALIGNMENT · SLO BURN RATE · CAPACITY LADDER</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>避免因健康检查探针误查下游而触发全集群连环重启，配齐网关到应用服务器的反向空闲超时与防慢速攻击参数，设置不半夜误报的 SLO 燃烧率告警，并看清从单机防线到异地多活的演进阶梯与真实代价。
+</div>
+
+<!-- 06.1 · K8s 三类健康检查探针职责边界 -->
+<div class="wb-card" id="prod-probes" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.1 · 容器探针红线：livenessProbe 与 readinessProbe 职责分离与优雅停机联动</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.1 健康检查探针设计规范：存活探针严禁探测外部下游</h3>
+
+  <p>
+    许多团队把 K8s 的 <code>livenessProbe</code>（存活探针）和 <code>readinessProbe</code>（就绪探针）填成了同一个 <code>/healthz</code> 接口，并在接口里顺手执行 <code>SELECT 1</code> 查 MySQL、<code>PING</code> 查 Redis。这隐藏着极高的雪崩风险：一旦 Redis 网络抖动 10 秒，全集群 20 个业务 Pod 的 <code>livenessProbe</code> 会同时失败，K8s 误判进程死锁将 20 个容器<strong>同时杀掉重启</strong>——原本完全可以走缓存降级继续服务的集群瞬间全军覆没，且重启瞬间集中建连进一步压垮刚恢复的数据库。
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:12px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">探针类型</th>
+          <th style="width:20%">探测失败时 K8s 动作</th>
+          <th style="width:32%">接口内部应该检查什么</th>
+          <th>明确禁止写入的内容</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>startupProbe</code></strong><br><span style="font-size:11px;">（启动探针）</span></td>
+          <td>在给定时限内暂缓执行存活检查，超时仍未就绪则重启</td>
+          <td>检查本地配置加载、预热词典或框架初始化是否完成</td>
+          <td>避免不配 <code>startupProbe</code> 而把 <code>livenessProbe</code> 间隔调得过大，掩盖运行时真死锁</td>
+        </tr>
+        <tr>
+          <td><strong><code>livenessProbe</code></strong><br><span style="font-size:11px;">（存活探针 · <code>/livez</code>）</span></td>
+          <td><strong>直接杀死并重启容器</strong>（只有重启能修好的故障才归它管）</td>
+          <td><strong>仅检查本进程 HTTP 协程调度是否存活</strong>（直接返回 <code>200 OK</code>）</td>
+          <td><strong>严禁调用 MySQL / Redis / 下游微服务</strong>（下游故障靠重启本进程根本修不好）</td>
+        </tr>
+        <tr>
+          <td><strong><code>readinessProbe</code></strong><br><span style="font-size:11px;">（就绪探针 · <code>/readyz</code>）</span></td>
+          <td><strong>不重启容器</strong>，仅从 Service <code>Endpoints</code> 摘除，暂停分派新流量</td>
+          <td>检查本实例停机排水标记 <code>isReady.Load()</code>，以及<strong>不可降级的核心强依赖</strong>连接池是否可用</td>
+          <td>严禁把可降级的非核心弱依赖（如推荐、积分、统计服务）放进就绪检查</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong><code>readinessProbe</code> 变红后需要经过哪几跳异步控制器才能真正让网关停止转发请求？详见 <a href="principles.html#k8s-502-race">《核心原理篇 · 03.1 K8s 摘流双异步链路时序》</a>。
+  </p>
+</div>
+
+<!-- 06.2 · 全链路超时方向对齐与服务端自身防护参数 -->
+<div class="wb-card" id="prod-timeouts" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 06.2 · 全链路参数对齐：业务超时顺向递减、空闲长连接超时反向递增与套接字排障</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 06.2 网关、负载均衡与应用服务器的两条相反超时规则</h3>
+
+  <p>
+    一条线上请求通常经过 <code>浏览器 → CDN / 入口网关（Nginx）→ 内网 LB（Load Balancer，负载均衡器）→ Go / Node.js 应用容器</code>。配置全链路超时必须分清<strong>两条方向截然相反的规则</strong>：
+  </p>
+  <ul>
+    <li><strong>规则一（单次请求读写超时：上游略大于下游，顺向递减）</strong>：例如网关 <code>proxy_read_timeout = 6s</code> &gt; 订单服务处理上限 <code>5s</code> &gt; 下游库存 RPC <code>1.5s</code>。这样下游超时后，订单服务来得及组装友好的业务 JSON 错误码返回给网关，而不是网关先一步切断报粗糙的 <code>504</code> HTML 页面。</li>
+    <li><strong>规则二（HTTP Keep-Alive 空闲连接保活超时：上游必须小于下游，反向递增）</strong>：客户端连接池 <code>IdleConnTimeout (60s)</code> &lt; Nginx <code>upstream keepalive_timeout (75s)</code> &lt; Go <code>http.Server.IdleTimeout (90s)</code>。始终由<strong>发起调用的上游主动回收空闲连接</strong>，防止下游服务端刚发出 TCP <code>FIN</code> 包关闭连接的同时，上游恰好复用该连接发请求撞上 <code>unexpected EOF</code>。</li>
+  </ul>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Go 1.22+ · 生产级 http.Server 必配防慢速攻击与保活参数</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-srv', this)">复制配置</button>
+      </div>
+      <pre class="plop-code-pre" id="code-prod-srv"><code><span class="c-cm">// 严禁直接写 http.ListenAndServe(":8080", mux) —— 其底层所有超时均为 0</span>
+srv := &amp;http.Server{
+    Addr:              <span class="c-str">":8080"</span>,
+    Handler:           mux,
+    ReadHeaderTimeout: 5 * time.Second,  <span class="c-cm">// 必配：防御 Slowloris 慢速发头耗尽连接攻击</span>
+    ReadTimeout:       15 * time.Second, <span class="c-cm">// 读完整请求体上限</span>
+    WriteTimeout:      0,                <span class="c-cm">// 若含 SSE 流式路由设为 0，由路由中间件按接口分级控制</span>
+    IdleTimeout:       90 * time.Second, <span class="c-cm">// 必须大于上游 Nginx / LB 的 keepalive_timeout (如 75s)</span>
+    MaxHeaderBytes:    1 &lt;&lt; 20,          <span class="c-cm">// 限制请求头最大 1MB</span>
+}</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> Linux 线上实时连接积压与句柄泄漏排障命令</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-ss', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-prod-ss"><code><span class="c-cm"># 1. 按 TCP 状态汇总连接数（查 ESTAB 暴涨、CLOSE-WAIT 忘关 Body、TIME-WAIT 没复用池）</span>
+ss -tan | awk <span class="c-str">'NR&gt;1 {++s[$1]} END {for(k in s) print k, s[k]}'</span>
+
+<span class="c-cm"># 2. 查看 8080 监听端口全连接队列（Recv-Q 若持续接近 Send-Q 说明应用卡死来不及 accept）</span>
+ss -lnt <span class="c-str">'sport = :8080'</span>
+
+<span class="c-cm"># 3. 抓取 Go 进程当前阻塞在哪些下游调用栈（定位死锁或忘配超时的协程堆栈）</span>
+curl -s <span class="c-str">"http://127.0.0.1:6060/debug/pprof/goroutine?debug=1"</span> | head -n 45</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 06.3 · 可观测性与 SLO 错误预算燃烧率告警 -->
+<div class="wb-card" id="prod-slo" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape tomato"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.3 · 可观测性与告警治理：分位数延迟（P95/P99）与 SLO 错误预算燃烧率</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.3 分位数延迟指标与错误预算燃烧率（Burn Rate）告警</h3>
+
+  <p>
+    线上监控如果只看“接口平均耗时”和“CPU 使用率 &gt; 80% 发短信”，往往会出现“用户已经在投诉卡死、监控却一片绿色”或者“半夜被无害的定时压缩 CPU 毛刺吵醒”两种极端：
+  </p>
+
+  <ul>
+    <li><strong>用分位数（<code>P95 / P99</code>）替代算术平均值</strong>：假设 100 个请求里 99 个耗时 <code>10ms</code>，1 个因锁等待卡满 <code>10,000ms</code>，算出来的平均耗时只有 <code>109.9ms</code> 看似很正常；但 <code>P99</code>（99th Percentile，第 99 百分位耗时）会如实报出 <code>10,000ms</code>。更关键的是，如果首页渲染需要并行调用 5 个微服务，只要其中任一服务落入 1% 慢长尾，整页变慢的概率就会放大到 <code>1 − 0.99<sup>5</sup> ≈ 4.9%</code>。</li>
+    <li><strong>围绕 SLI / SLO 与错误预算燃烧率设告警</strong>：先定义衡量用户体验的指标 <strong>SLI（Service Level Indicator，服务等级指标，如核心下单接口 500ms 内非 5xx 成功率）</strong> 与目标值 <strong>SLO（Service Level Objective，服务等级目标，如月度 <code>99.9%</code>，比对外商务承诺的 SLA Service Level Agreement 服务等级协议更严一档）</strong>。月度 <code>99.9%</code> 意味着 30 天内允许 <code>0.1%</code>（折合 <code>43.2 分钟</code>）的错误预算。当过去 1 小时与 5 分钟的故障消耗速度<strong>燃烧率（Burn Rate）同时超过 <code>14.4 倍</code></strong>（即照此速度 2 天内就会烧光整月预算）时，才触发电话强告警；若只是缓慢消耗（如 <code>3 倍</code>燃烧率）则仅推送工单，兼顾响应速度与防告警疲劳。</li>
+  </ul>
+
+  <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么单看 <code>5 分钟窗口</code> 会频繁误报，单看 <code>1 小时窗口</code> 故障恢复后告警又迟迟不消？双窗口与门（<code>1h AND 5m</code>）及 <code>14.4x</code> 系数的精确数学推导，详见 <a href="principles.html#tail-burnrate">《核心原理篇 · 04.2 扇出尾延迟放大与多窗口燃烧率推导》</a>。
+  </p>
+</div>
+
+<!-- 06.4 · 容量与容灾演进阶梯与真实工程代价 -->
+<div class="wb-card" id="prod-evolution" style="background:var(--plop-paper);">
+  <span class="washi-tape mint"></span>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.4 · 架构演进阶梯：从单实例韧性基线到同城多可用区、异地多活的真实代价</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.4 服务端稳定性演进四阶梯与过度设计警示</h3>
+
+  <p>
+    不同业务体量对应的投入产出比截然不同，切忌在连基础接口超时与幂等都没补齐时盲目追求复杂的异地多活架构：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:16px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">演进阶段与规模</th>
+          <th style="width:24%">目标可用性与核心手段</th>
+          <th style="width:30%">能抵御的故障级别</th>
+          <th>引入的真实工程复杂度与代价</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>阶段 1：代码韧性基线</strong><br><span style="font-size:11px;">（日活千~十万级）</span></td>
+          <td><code>99.9%</code> · 补齐客户端超时、写接口幂等、原子扣减、非 root 容器与定时自动备份</td>
+          <td>慢外部接口、用户弱网重放、并发超卖、单进程偶发崩溃</td>
+          <td><strong>极低（纯编码规范收益最高）</strong>，零额外服务器开销，解决 80% 常见线上事故</td>
+        </tr>
+        <tr>
+          <td><strong>阶段 2：无状态多副本 + 主从高可用</strong><br><span style="font-size:11px;">（日活十万~百万级）</span></td>
+          <td><code>99.95%</code> · 应用至少 2~3 副本跨宿主机部署 + 优雅排水 + MySQL/Redis 同城主从切换 + 熔断限流</td>
+          <td>单台物理机宕机、滚动发版中断、突发流量洪峰</td>
+          <td>应用必须彻底无状态（会话外置 Redis）；需处理主从复制延迟（刚写完立刻读可能读到旧值）</td>
+        </tr>
+        <tr>
+          <td><strong>阶段 3：核心链路舱壁拆分与同城双活</strong><br><span style="font-size:11px;">（日活百万~千万级）</span></td>
+          <td><code>99.99%</code> · 交易与非核心服务拆独立池/独立库 + MQ 异步削峰 + 同城跨可用区（Multi-AZ）部署</td>
+          <td>整个机房断电/空调故障、边缘业务慢查询或流量冲击</td>
+          <td>跨可用区光纤存在 <code>1~2ms</code> RTT（Round-Trip Time，网络往返时间）；分布式事务需全面改造成最终一致</td>
+        </tr>
+        <tr>
+          <td><strong>阶段 4：异地多活 / 单元化（Cell）</strong><br><span style="font-size:11px;">（国民级核心支付交易）</span></td>
+          <td><code>99.999%</code> · 按用户或商户分片路由到上海/深圳独立单元（Set），本单元内闭环读写</td>
+          <td>单城市级骨干光缆挖断或区域级云基础设施瘫痪</td>
+          <td><strong>代价极高</strong>：① 跨城光速物理延迟达 <code>25~40ms</code>，任何未按单元收敛的跨库查询都会严重退化；② 全局唯一号段、跨单元卖家买家交互数据同步冲突解决、全链路流量染色压测需专职架构团队长期维护</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4 id="quiz-06" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 上线压测时发现 Nginx 网关错误日志偶尔刷出 <code>upstream prematurely closed connection while reading response header from upstream</code>（返回 502），排查发现应用容器根本没崩溃也没超负荷，最可能配反了哪对参数？</span></summary>
+    <div class="drawer-body">
+      <p>最常见根因是<strong>长连接空闲保活超时配反了</strong>：Nginx 的 <code>upstream keepalive_timeout</code>（如默认 <code>60s</code>）大于或等于后端 Go/Node 应用服务器的 <code>IdleTimeout</code>（如配了 <code>30s</code> 或 Node 默认 <code>5s</code>）。后端在第 30 秒主动发 <code>FIN</code> 关闭空闲连接的同时，Nginx 恰好从池里挑中这条连接转发新请求，撞上对端关闭从而报 <code>502</code>。将后端应用的 <code>IdleTimeout</code> 调大到大于网关 <code>keepalive_timeout</code>（如网关 <code>60s</code>、应用 <code>90s</code>）即可消除。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在线上服务器敲 <code>ss -tan</code> 看到应用进程有 4000 多条处于 <code>CLOSE-WAIT</code> 状态的 TCP 连接，这说明是服务端端口不够，还是本进程代码有 Bug？</span></summary>
+    <div class="drawer-body">
+      <p><strong>100% 说明本进程代码漏调了 <code>Close()</code>。</strong>在 TCP 四次挥手中，<code>CLOSE-WAIT</code> 是被动关闭方收到对端 <code>FIN</code> 包后的状态，一直在等待本方应用程序调用 <code>close(fd)</code> 发出自己的 <code>FIN</code>。大量堆积 <code>CLOSE-WAIT</code> 最典型的原因就是用 <code>http.Client</code> 请求下游后，在某个错误分支漏掉了 <code>resp.Body.Close()</code>（对比之下，主动关闭方堆积的才是 <code>TIME-WAIT</code>）。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 为什么微服务网关和业务代码里都不建议使用无超时限制的 <code>http.DefaultServeMux + http.ListenAndServe</code> 直接裸对公网暴露？</span></summary>
+    <div class="drawer-body">
+      <p>标准库快捷函数 <code>http.ListenAndServe</code> 内部构造的 <code>http.Server</code> 所有超时字段均为 <code>0</code>。攻击者只需用单台低配机器发起 Slowloris 慢速连接攻击——建立几千条 TCP 连接，每 10 秒只发 1 个字节的 HTTP 请求头且永不发结尾换行——就能以极低带宽把服务端套接字与协程耗尽。显式构造 <code>&amp;http.Server{ReadHeaderTimeout: 5 * time.Second, ...}</code> 即可拦截。</p>
+    </div>
+  </details>
+</div>

@@ -1,0 +1,160 @@
+<!-- ====================================================================
+     PART 00: 排队论与雪崩数学模型 · 利特尔法则、亚稳态故障与三种退避抖动
+     ==================================================================== -->
+<div class="wb-sec-header" id="avalanche" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">00</span>
+  <span class="wb-sec-title">排队论与雪崩数学模型：利特尔法则、亚稳态故障与三种退避抖动</span>
+  <span class="plop-tag tomato">LITTLE'S LAW · METASTABLE FAILURE · FULL / EQUAL / DECORRELATED JITTER</span>
+</div>
+
+<!-- 00.1 · 利特尔法则与亚稳态雪崩推导 -->
+<div class="wb-card" id="littles-law" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 00.1 · 并发枯竭定量推导：利特尔法则（L = λ × W）与亚稳态循环崩溃（Metastable Failure）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 00.1 利特尔法则与亚稳态雪崩状态机 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#why">实战篇 00.1</a>、<a href="index.html#qs-reproduce">01.1</a> 与 <a href="index.html#sc-coupon">05.1</a> —— 为什么入口 QPS（Queries Per Second，每秒查询率）完全没有上涨，仅仅一个非核心下游平均耗时从 <code>50ms</code> 涨到 <code>5s</code>，就会在几秒内耗尽上游连接池；以及为什么下游数据库慢查询已经修复了，整个服务集群却依然卡在 <code>100%</code> 报错状态无法自动恢复？
+  </p>
+
+  <p>
+    在排队论（Queueing Theory）中，任何处于稳态的并发系统都严格服从<strong>利特尔法则（Little's Law）</strong>：
+  </p>
+  <p style="text-align:center; font-family:var(--font-mono); font-size:15px; font-weight:800; background:#FFFDF7; border:1.8px solid var(--plop-ink); border-radius:10px; padding:10px 14px; margin:12px 0;">
+    L = λ × W &nbsp;&nbsp;（系统平均在途并发请求数 L = 单位时间到达率 λ × 单个请求平均驻留时长 W）
+  </p>
+
+  <p>
+    我们可以把真实生产数字代进去算一笔账：假设订单服务的稳定到达率 <code>λ = 500 QPS</code>，数据库连接池上限为 <code>200</code>。
+  </p>
+  <ul>
+    <li><strong>正常稳态（短事务外置 RPC）</strong>：单次事务仅做纯数据库原子更新（如实战篇 04.1），平均耗时 <code>W = 0.01s (10ms)</code>，则系统任意时刻同时驻留的活跃事务数仅为 <code>L = 500 × 0.01 = 5 个</code>，连接池使用率仅 <code>2.5%</code>，最多可轻松抗住 <code>200 / 0.01 = 20,000 QPS</code>。</li>
+    <li><strong>慢依赖入侵（未设短超时或事务内调外部接口）</strong>：当下游运费或通知接口网络抖动，使驻留耗时上升到 <code>W = 5.0s</code> 时，维持同样的 <code>500 QPS</code> 所需的在途槽位瞬间暴增到 <code>L = 500 × 5.0 = 2500 个</code>。<code>200</code> 个连接池槽位在 <strong><code>200 / 500 = 0.4 秒</code></strong> 内就会被全部占满，后续每秒涌入的请求全部阻塞在获取连接锁上。</li>
+  </ul>
+
+  <p>
+    更棘手的是学术界与大厂故障复盘报告重点研究的<strong>亚稳态故障（Metastable Failure）</strong>：即使 10 秒后外部触发源（如慢 SQL 或网络抖动）已经消失，系统仍然无法自行回到正常态，而是锁死在低有效吞吐（Goodput 趋近于 0）的崩溃态：
+  </p>
+
+  <!-- Editorial SVG P1: Metastable Failure Sustaining Loop -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 256" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="meta-loop-title meta-loop-desc">
+        <title id="meta-loop-title">亚稳态故障触发与自我维持死循环机制图</title>
+        <desc id="meta-loop-desc">展示短暂毛刺作为触发器（Trigger）将系统推过容量拐点后，即使触发器消失，重试风暴、连接重握开销与超时无效工作（Wasted Work）组成的维持环仍使有效吞吐趋近于零，必须靠熔断或负载丢弃打破循环。</desc>
+        <defs>
+          <marker id="ml-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="ml-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="ml-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Zone: Self-Sustaining Metastable Loop -->
+        <rect x="228" y="16" width="424" height="176" rx="8" fill="rgba(191,69,32,0.03)" stroke="rgba(191,69,32,0.28)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="244" y="20" width="332" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="410" y="32" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#bf4520">亚稳态自我维持环（触发源消失后仍无法自愈）</text>
+
+        <!-- Connectors BEFORE boxes -->
+        <line x1="184" y1="92" x2="248" y2="92" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#ml-arr)"/>
+        <line x1="420" y1="92" x2="464" y2="92" stroke="#bf4520" stroke-width="1.7" marker-end="url(#ml-arr-accent)"/>
+        <path d="M 550,128 V 164 Q 550,172 542,172 H 342 Q 334,172 334,164 V 128" fill="none" stroke="#bf4520" stroke-width="1.7" marker-end="url(#ml-arr-accent)"/>
+        <line x1="636" y1="92" x2="684" y2="92" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#ml-arr-link)"/>
+
+        <!-- Node 1: Transient Trigger -->
+        <rect x="24" y="56" width="160" height="72" rx="6" fill="#FFFFFF" stroke="#4f5d75" stroke-width="1.4"/>
+        <text x="104" y="82" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">短暂外部触发源</text>
+        <text x="104" y="102" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">3 秒网络抖动 / 慢 SQL</text>
+        <text x="104" y="118" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#5a6580">Trigger (gone later)</text>
+
+        <!-- Node 2: Queue & Wasted Work -->
+        <rect x="248" y="56" width="172" height="72" rx="6" fill="#FFFDF7"/>
+        <rect x="248" y="56" width="172" height="72" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="334" y="82" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">队列积压与无效做功</text>
+        <text x="334" y="102" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">排到时调用方早已超时</text>
+        <text x="334" y="118" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#bf4520">CPU spent on dead reqs</text>
+
+        <!-- Node 3: Retry & Reconnect -->
+        <rect x="464" y="56" width="172" height="72" rx="6" fill="#FFFDF7"/>
+        <rect x="464" y="56" width="172" height="72" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="550" y="82" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">工作放大效应</text>
+        <text x="550" y="102" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">重试重放 + 缓存击穿回源</text>
+        <text x="550" y="118" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#bf4520">Sustaining Amplifier</text>
+
+        <!-- Node 4: Circuit Breaker / Load Shedding -->
+        <rect x="684" y="56" width="152" height="72" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.6"/>
+        <text x="760" y="82" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2e5aa8">打破闭环手段</text>
+        <text x="760" y="102" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">截止时间丢弃 · 重试预算</text>
+        <text x="760" y="118" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#2e5aa8">LIFO / Load Shedding</text>
+
+        <!-- Bottom Legend -->
+        <line x1="24" y1="208" x2="836" y2="208" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <text x="24" y="232" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">核心洞察：防止雪崩靠限制并发上限与超时，而从已发生的亚稳态崩溃中恢复必须靠“主动丢弃超时排队请求 + 重试预算熔断”斩断维持环。</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="margin-bottom:0;">
+    为什么实战篇 02.1 强调沿调用链传递 <code>Context Deadline</code>？当队列中积压了 1000 个请求，排在队首的请求已经在队列里等了 <code>4.9s</code>（上游网关 5s 就要断开），如果下游服务不检查剩余截止时间继续花 CPU 和磁盘 I/O 执行它，算出来的结果写回套接字时客户端早已断开——系统 95% 的算力都在为“已经死掉的请求”空转，这就是维持亚稳态死循环的根源。
+  </p>
+</div>
+
+<!-- 00.2 · 指数退避三种抖动概率分布与重试预算上界 -->
+<div class="wb-card" id="jitter-math" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-dice"></use></svg> 00.2 · 消除同步共振：Full / Equal / Decorrelated Jitter 公式对比与重试预算数学上界</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-dice"></use></svg> 00.2 为什么纯指数退避仍会惊群，以及三种抖动公式怎么选 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#retry-budget">实战篇 02.2</a> 与 <a href="index.html#sc-pay-webhook">05.2</a> —— 为什么把重试等待写成标准的 <code>200ms → 400ms → 800ms</code> 指数翻倍后，监控上依然能看到周期性的流量尖刺，以及实战代码为什么选了 <code>rand.N(ceiling)</code>（Full Jitter）？
+  </p>
+
+  <p>
+    假设在 <code>t = 0</code> 时刻，某数据库主从切换导致 <code>1000</code> 个并发请求在同一毫秒内失败。如果所有客户端都执行确定性的指数退避 <code>sleep(base × 2<sup>attempt</sup>)</code>：在 <code>t = 200ms</code> 时，这 1000 个客户端依然会在同一毫秒同时苏醒发起第 1 次重试；若再次超载失败，又会在 <code>t = 600ms</code> 整齐划一地发起第 2 次齐射。也就是说，<strong>纯指数退避只拉长了两次洪峰之间的间隔，完全没有拆散单个洪峰的并发高度</strong>。
+  </p>
+
+  <p>
+    AWS 架构团队在经典仿真论文中对比了在指数上界 <code>cap_n = min(maxCap, base × 2<sup>n</sup>)</code> 之上叠加随机抖动（Jitter）的三种数学构造：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:14px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">抖动策略名称</th>
+          <th style="width:32%">第 n 次重试等待时长计算公式</th>
+          <th style="width:24%">概率分布与削峰效果</th>
+          <th>工程选型结论</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Full Jitter（全抖动）</strong></td>
+          <td><code>sleep = random_between(0, cap_n)</code></td>
+          <td>在 <code>[0, cap_n]</code> 上完全均匀分布，峰值高度摊薄最彻底，总下游请求次数最少</td>
+          <td><strong>通用首选</strong>（实战篇 02.2 采用）：对下游保护最好，极端情况下个别请求可能随机到接近 <code>0ms</code> 立即重试</td>
+        </tr>
+        <tr>
+          <td><strong>2. Equal Jitter（等半抖动）</strong></td>
+          <td><code>sleep = cap_n / 2 + random_between(0, cap_n / 2)</code></td>
+          <td>保底至少等待一半窗口，在 <code>[cap_n/2, cap_n]</code> 内均匀打散</td>
+          <td>适合下游故障具有明确最短恢复耗时（如主从切换至少需 <code>500ms</code>，不允许立即重试）的场景</td>
+        </tr>
+        <tr>
+          <td><strong>3. Decorrelated Jitter（去相关抖动）</strong></td>
+          <td><code>sleep = min(maxCap, random_between(base, prev_sleep × 3))</code></td>
+          <td>不依赖全局次数 <code>n</code>，根据上一次实际睡眠时长动态扩散</td>
+          <td>状态仅依赖前值，在部分长连接轮询 SDK 中较常见，总耗时略高于 Full Jitter</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="margin-bottom:0;">
+    <strong>进程级重试预算的放大率数学上界：</strong>设调用链共有 <code>K</code> 跳微服务。若每跳都不加限制允许最多重试 <code>M</code> 次，最坏全局流量放大倍数为指数级 <code>(1 + M)<sup>K</sup></code>；而当同时启用「单层重试（仅 1 跳重试）」与「比率为 <code>r = 0.1</code> 的令牌桶重试预算」后，无论单次配置了 <code>maxAttempts = 3</code> 还是 <code>5</code>，在任意较长时间窗口内发往下游的总请求量恒满足 <code>Q<sub>total</sub> &lt;= (1 + r) × Q<sub>normal</sub> = 1.1 × Q<sub>normal</sub></code>，从数学上封死了重试引发雪崩的可能。
+  </p>
+</div>

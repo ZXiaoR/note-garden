@@ -1,0 +1,299 @@
+<!-- ====================================================================
+     PART 00: 全景科普 · 服务端稳定性解决什么问题、七件套链路位置与选型边界
+     ==================================================================== -->
+<div class="wb-sec-header" id="overview" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">00</span>
+  <span class="wb-sec-title">全景科普：服务端稳定性解决什么问题、七件套链路位置与选型边界</span>
+  <span class="plop-tag tomato">OVERVIEW · FAILURE CASCADE · 7 PILLARS BOUNDARY · ROADMAP</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用一句话讲清服务端稳定性工程的核心目标，在一笔真实电商订单请求链路上准确指出限流、幂等、超时、重试、熔断、降级与舱壁隔离各自的守卫位置，并根据故障类型选对治理手段。
+</div>
+
+<!-- 00.1 · 一句话定义、连锁故障复盘与请求链路位置图 -->
+<div class="wb-card" id="why" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 00.1 · 核心定位：稳定性工程的一句话定义、连锁故障复盘与请求链路分层坐标</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 00.1 服务端稳定性解决什么问题，以及七件套在链路中的位置</h3>
+
+  <p>
+    <strong>一句话定义：服务端稳定性工程是一套面向局部故障做隔离与兜底的代码防线与发布规范，确保当外部流量突增、下游依赖变慢或服务滚动发版时，核心业务不会发生级联雪崩、重复扣款或连接中断。</strong>
+  </p>
+
+  <p>
+    在本地开发环境中，数据库毫秒级返回、第三方接口从不抖动、同一时刻只有小周一个人点击按钮，代码只要逻辑正确就能跑通。但到了生产环境，局部异常随时都在发生。我们可以看一次典型的电商多店铺大促连锁故障：
+  </p>
+
+  <ul>
+    <li><strong>第 1 步（无超时导致资源耗尽）</strong>：晚高峰期间，订单结算页调用外部物流运费估算 HTTP（HyperText Transfer Protocol，超文本传输协议）接口，对方响应从 <code>200ms</code> 退化到 <code>25s</code>。订单服务直接使用了未配超时的默认客户端，800 个并发请求在 10 秒内占满本服务的数据库连接池与工作协程。</li>
+    <li><strong>第 2 步（多层重试引发流量放大）</strong>：入口网关等待 <code>5s</code> 未收到响应返回 <code>504 Gateway Timeout</code> 并自动重试 2 次；前端 SDK（Software Development Kit，软件开发工具包）收到报错又自动重试 2 次，瞬间将压向下游的请求量放大到原来的 <code>3 × 3 = 9</code> 倍。</li>
+    <li><strong>第 3 步（紧急发版切断在途连接与重复扣券）</strong>：小陈紧急修改代码滚动发布新容器，旧容器收到操作系统发来的 <code>SIGTERM（Signal Terminate，终止信号）</code> 后立即关闭进程，切断了正在推送订单状态的 SSE（Server-Sent Events，服务端推送事件）连接；顾客小林以为下单失败再次点击提交，因接口缺少幂等校验，同一张满减优惠券被重复核销了两次。</li>
+  </ul>
+
+  <p>
+    要把这条脆弱的调用链改造成生产可用状态，需要在入口、业务执行、出口调用三个位置依次部署<strong>「稳定性七件套」</strong>（配合零停机发版与框架级安全基线）：
+  </p>
+
+  <!-- Editorial SVG 1: Request Chain Position of the 7 Pillars -->
+  <figure style="margin:14px 0;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 880 284" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="rel-ov-chain-title rel-ov-chain-desc">
+        <title id="rel-ov-chain-title">服务端稳定性七件套在后端请求链路中的分层守卫位置图</title>
+        <desc id="rel-ov-chain-desc">从左至右展示客户端请求进入入口网关（守入口：分布式限流与身份租户绑定），到达订单核心服务（守业务：幂等校验与舱壁隔离），再通过出口治理层（守出口：分阶段超时、预算内单层重试、熔断器与有损降级）访问下游 MySQL、Redis 与外部接口。</desc>
+        <defs>
+          <marker id="rov-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="rov-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="rov-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Zone: Order Core Service Boundary (drawn BEFORE connectors and nodes) -->
+        <rect x="248" y="16" width="424" height="204" rx="8" fill="rgba(45,49,66,0.025)" stroke="rgba(45,49,66,0.18)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="264" y="20" width="248" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="388" y="32" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#5a6580">订单应用服务内部（Go / Node.js）</text>
+
+        <!-- Connectors (drawn BEFORE boxes, orthogonal r=8, >=8px label gap) -->
+        <!-- Client (96,120) -> Gateway (120,120) -->
+        <line x1="96" y1="120" x2="120" y2="120" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#rov-arr-muted)"/>
+
+        <!-- Gateway (228,120) -> Inbound Idempotency/Bulkhead (268,120) -->
+        <line x1="228" y1="120" x2="268" y2="120" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#rov-arr-muted)"/>
+
+        <!-- Inbound (428,120) -> Outbound Resilience (468,120) -->
+        <line x1="428" y1="120" x2="468" y2="120" stroke="#bf4520" stroke-width="1.7" marker-end="url(#rov-arr-accent)"/>
+
+        <!-- Outbound top-right (652,96) -> MySQL/Redis (716,68) -->
+        <path d="M 652,96 H 676 Q 684,96 684,88 V 76 Q 684,68 692,68 H 716" fill="none" stroke="#2e5aa8" stroke-width="1.5" marker-end="url(#rov-arr-link)"/>
+
+        <!-- Outbound bottom-right (652,144) -> External API (716,168) -->
+        <path d="M 652,144 H 676 Q 684,144 684,152 V 160 Q 684,168 692,168 H 716" fill="none" stroke="#bf4520" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#rov-arr-accent)"/>
+
+        <!-- Node 1: Client -->
+        <rect x="20" y="92" width="76" height="56" rx="6" fill="#FFFFFF" stroke="#4f5d75" stroke-width="1.3"/>
+        <text x="58" y="116" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2d3142">客户端</text>
+        <text x="58" y="134" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">App / Web</text>
+
+        <!-- Node 2: Ingress Gateway (Guard 1: Rate Limit) -->
+        <rect x="120" y="76" width="108" height="88" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="174" y="100" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">① 守入口</text>
+        <text x="174" y="120" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">分布式限流</text>
+        <text x="174" y="140" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">租户鉴权</text>
+        <text x="174" y="156" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#5a6580">HTTP 429</text>
+
+        <!-- Node 3: Biz Guard (Guard 2: Idempotency & Bulkhead) -->
+        <rect x="268" y="64" width="160" height="112" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="348" y="90" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">② 守业务状态</text>
+        <text x="348" y="112" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">幂等键去重 · 原子扣减</text>
+        <text x="348" y="134" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">核心/非核心舱壁隔离</text>
+        <text x="348" y="158" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">Idempotency-Key</text>
+
+        <!-- Node 4: Outbound Guard (Focal: Timeout + Retry + Breaker + Fallback) -->
+        <rect x="468" y="56" width="184" height="128" rx="6" fill="#FFFDF7"/>
+        <rect x="468" y="56" width="184" height="128" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="560" y="82" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">③ 守出口调用（重点）</text>
+        <text x="560" y="104" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">分阶段超时 · 预算递减</text>
+        <text x="560" y="126" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">单层退避重试 + 重试预算</text>
+        <text x="560" y="148" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#bf4520">三态熔断器 + 有损降级</text>
+        <text x="560" y="170" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#4f5d75">Dialer.Control 防 SSRF</text>
+
+        <!-- Node 5: Internal Storage -->
+        <rect x="716" y="40" width="144" height="56" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.4"/>
+        <text x="788" y="64" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2e5aa8">内部存储与队列</text>
+        <text x="788" y="84" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">MySQL · Redis · MQ</text>
+
+        <!-- Node 6: External Slow/Unstable Dependencies -->
+        <rect x="716" y="140" width="144" height="56" rx="6" fill="#FFFDF7"/>
+        <rect x="716" y="140" width="144" height="56" rx="6" fill="rgba(191,69,32,0.06)" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="788" y="164" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#bf4520">外部慢依赖接口</text>
+        <text x="788" y="184" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#4f5d75">Pay · Logistics · LLM</text>
+
+        <!-- Bottom Legend Strip -->
+        <line x1="20" y1="236" x2="860" y2="236" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <rect x="20" y="250" width="16" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="44" y="259" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">级联雪崩高发区（出口依赖超时与重试治理）</text>
+        <line x1="340" y1="255" x2="372" y2="255" stroke="#bf4520" stroke-width="1.5" stroke-dasharray="5,4"/>
+        <text x="380" y="259" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">不可控外部调用（需熔断与有损降级兜底）</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么外部接口并没有报错、只是平均响应从 <code>50ms</code> 变慢到 <code>5s</code>，上游服务无需流量暴涨就会在几秒内耗尽连接池并进入无法自愈的假死状态？详见 <a href="principles.html#littles-law">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 00.1 利特尔法则（Little's Law）与亚稳态雪崩推导》</a>。
+  </p>
+</div>
+
+<!-- 00.2 · 七件套横向选型与分工边界对比表 -->
+<div class="wb-card" id="compare" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 00.2 · 横向职责边界：稳定性七件套与相邻中间件能力如何配合</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 00.2 稳定性七件套分工边界对比表</h3>
+
+  <p>
+    初学者最容易混淆“限流”与“熔断”、“熔断”与“降级”、“重试”与“幂等”。下表按触发条件、保护对象与关联专题把七项核心机制一次性对齐：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:15%">防线名称</th>
+          <th style="width:14%">守卫方向</th>
+          <th style="width:24%">解决什么具体故障</th>
+          <th style="width:25%">核心工程约束</th>
+          <th>跨专题配合入口</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 超时控制</strong><br><span style="font-size:11px;">(Timeout)</span></td>
+          <td>守出口 / 守连接</td>
+          <td>下游节点假死、慢 SQL（Structured Query Language，结构化查询语言）或长流挂起长期霸占协程与连接池</td>
+          <td>禁止使用无超时的默认客户端；沿调用链做<strong>剩余预算递减</strong>；流式接口改用首包超时 + 滚动空闲读</td>
+          <td><a href="../go/index.html#scenarios">Go HTTP 客户端</a> · <a href="../mysql/index.html">MySQL 慢查询</a></td>
+        </tr>
+        <tr>
+          <td><strong>2. 退避重试</strong><br><span style="font-size:11px;">(Backoff Retry)</span></td>
+          <td>守出口瞬态抖动</td>
+          <td>网络瞬断、连接池偶发回收或上游短暂限流（<code>HTTP 429</code> / <code>503</code>）</td>
+          <td><strong>只在单一最底层重试</strong>；带随机抖动（Jitter）；检查父级剩余时间；全局重试率限制在 <code>10%</code> 以内</td>
+          <td><a href="../mq/index.html">MQ（Message Queue，消息队列）消费重试与死信队列</a></td>
+        </tr>
+        <tr>
+          <td><strong>3. 幂等保障</strong><br><span style="font-size:11px;">(Idempotency)</span></td>
+          <td>守业务写状态</td>
+          <td>客户端超时重发、网关重试或用户连续点击造成重复扣款、重复发券</td>
+          <td>写接口重试的前提是幂等；凭客户端生成的唯一 <code>Idempotency-Key</code> 落库校验并重放原结果</td>
+          <td><a href="../ai/sse-idempotency.html">SSE 与接口幂等专篇</a> · <a href="../redis/index.html">Redis 锁</a></td>
+        </tr>
+        <tr>
+          <td><strong>4. 熔断器</strong><br><span style="font-size:11px;">(Circuit Breaker)</span></td>
+          <td>守出口持续故障</td>
+          <td>下游已经大面积报错（如错误率 &gt; <code>50%</code>），继续发请求只会拖慢自身并阻碍下游恢复</td>
+          <td>必须<strong>排除 <code>400/404</code> 等客户端业务错误</strong>，仅统计 <code>5xx</code> 与网络超时；打开后毫秒级快速失败并定期半开试探</td>
+          <td><a href="principles.html#adaptive-breaker">原理篇：自适应节流熔断</a></td>
+        </tr>
+        <tr>
+          <td><strong>5. 有损降级</strong><br><span style="font-size:11px;">(Fallback)</span></td>
+          <td>守核心用户体验</td>
+          <td>非核心依赖（推荐、积分、智能摘要）触发超时或熔断时，避免整个主页面报 <code>500</code> 白屏</td>
+          <td>返回缓存旧值、静态默认配置或精简备选链路，并在响应体显式告知前端当前处于降级状态</td>
+          <td><a href="../redis/index.html">Redis 多级缓存兜底</a></td>
+        </tr>
+        <tr>
+          <td><strong>6. 限流配额</strong><br><span style="font-size:11px;">(Rate Limiting)</span></td>
+          <td>守入口流量上限</td>
+          <td>整点抢购洪峰、爬虫刷接口或单一商户耗尽共享资源池</td>
+          <td>单机突发保护用内存令牌桶；跨实例按租户配额用 <a href="../redis/index.html">Redis</a> Lua 原子脚本并返回 <code>Retry-After</code> 头</td>
+          <td><a href="principles.html#ring-window">原理篇：环形窗口与 GCRA（Generic Cell Rate Algorithm，通用信元速率算法）</a></td>
+        </tr>
+        <tr>
+          <td><strong>7. 舱壁隔离</strong><br><span style="font-size:11px;">(Bulkhead)</span></td>
+          <td>守内部资源边界</td>
+          <td>慢报表导出占满公共线程池/数据库连接池，导致正常的登录下单请求排队饿死</td>
+          <td>效仿船舱水密隔舱：核心交易与非核心后台任务拆分独立的连接池、Worker 协程池或独立工作实例</td>
+          <td><a href="../go/index.html">Go Worker Pool</a> · <a href="../docker/index.html">容器配额限额</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 00.3 · 全篇学习知识地图与即时场景题 -->
+<div class="wb-card" id="knowledge-map" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-map"></use></svg> 00.3 · 学习路线图：从复现单点故障、搭齐代码防线到零停机上线与数学原理</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-map"></use></svg> 00.3 本笔记知识地图</h3>
+
+  <p>
+    整份笔记按后端研发落地的自然顺序分为四步：先<strong>「在本地复现慢接口如何拖垮服务（00~01）」</strong>，再<strong>「逐个写通超时重试、熔断限流、幂等防越权三大基本功（02~04）」</strong>，接着<strong>「串联 7 个真实电商与迁移场景（05）」</strong>，最后<strong>「守住 K8s（Kubernetes，开源容器编排系统）零停机上线与 SLO（Service Level Objective，服务等级目标）告警防线（06~07 + 原理篇）」</strong>：
+  </p>
+
+  <!-- Editorial SVG 2: Knowledge Roadmap -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 244" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="rel-kmap-title rel-kmap-desc">
+        <title id="rel-kmap-title">服务端稳定性与上线防线全篇学习路线图</title>
+        <desc id="rel-kmap-desc">分为四个递进阶段：第一阶段全景与压测靶场（00至01章），第二阶段出口治理与幂等安全基本功（02至04章），第三阶段七大业务场景与平滑迁移实战（05章重点），第四阶段探针监控上线与自测（06至07章），底部联动核心原理篇。</desc>
+        <defs>
+          <marker id="rkm-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="rkm-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="rkm-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Connectors (drawn BEFORE boxes) -->
+        <line x1="188" y1="86" x2="220" y2="86" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#rkm-arr-muted)"/>
+        <line x1="428" y1="86" x2="460" y2="86" stroke="#bf4520" stroke-width="1.6" marker-end="url(#rkm-arr-accent)"/>
+        <line x1="664" y1="86" x2="696" y2="86" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#rkm-arr-muted)"/>
+
+        <line x1="324" y1="148" x2="324" y2="180" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#rkm-arr-link)"/>
+        <line x1="562" y1="148" x2="562" y2="180" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#rkm-arr-link)"/>
+        <line x1="766" y1="148" x2="766" y2="180" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#rkm-arr-link)"/>
+
+        <!-- Stage 1 -->
+        <rect x="24" y="24" width="164" height="124" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="106" y="48" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">① 认知与靶场</text>
+        <text x="106" y="74" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">00 七件套链路坐标</text>
+        <text x="106" y="98" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#2d3142">01 慢接口压测复现</text>
+        <text x="106" y="122" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">go run · Timeout</text>
+
+        <!-- Stage 2 -->
+        <rect x="220" y="24" width="208" height="124" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="324" y="48" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">② 代码防线基本功</text>
+        <text x="324" y="74" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">02 分阶段超时与重试预算</text>
+        <text x="324" y="98" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">03 熔断过滤、降级与限流</text>
+        <text x="324" y="122" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#4f5d75">04 幂等扣减与防越权/SSRF</text>
+
+        <!-- Stage 3 (Focal) -->
+        <rect x="460" y="24" width="204" height="124" rx="6" fill="#FFFDF7"/>
+        <rect x="460" y="24" width="204" height="124" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="562" y="48" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">③ 业务场景实战（重点）</text>
+        <text x="562" y="74" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">05.1~05.5 核销/回调/限流</text>
+        <text x="562" y="98" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2d3142">05.6 大表双写平滑迁移</text>
+        <text x="562" y="122" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#bf4520">05.7 SSE 滚动发版不断流</text>
+
+        <!-- Stage 4 -->
+        <rect x="696" y="24" width="140" height="124" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1.2"/>
+        <text x="766" y="48" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">④ 上线与自测</text>
+        <text x="766" y="74" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#2d3142">06 探针与燃烧率</text>
+        <text x="766" y="98" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">容灾演进阶梯</text>
+        <text x="766" y="122" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#2d3142">07 10题自测+速记</text>
+
+        <!-- Bottom Principles Bar -->
+        <rect x="24" y="180" width="812" height="44" rx="6" fill="rgba(46,90,168,0.06)" stroke="#2e5aa8" stroke-width="1.3"/>
+        <text x="430" y="207" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2e5aa8">核心原理篇（按需跳入：利特尔法则 · 退避抖动分布 · 环形窗口与 GCRA · Keep-Alive 竞态 · K8s 502 时序）</text>
+      </svg>
+    </div>
+  </figure>
+
+  <h4 id="quiz-00" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小周说：“我们已经在线上网关配了每秒 2000 次的全局限流，是不是下游第三方推荐接口挂掉时，我们的商品详情页也不会受影响？”</span></summary>
+    <div class="drawer-body">
+      <p><strong>仍然会被拖垮。</strong>限流守的是<strong>入口流量上限</strong>（防外部流量超过 2000 QPS 即 Queries Per Second 每秒查询率打垮自己）；当入口流量只有正常的 500 QPS、但下游推荐接口挂起不回包时，入口限流根本不会触发，500 个每秒涌入的请求依然会在几秒内把本服务的连接池与工作线程占满。防御下游故障必须靠<strong>出口侧的超时控制 + 熔断器 + 有损降级</strong>（例如推荐服务超时 300ms 直接返回热门静态榜单）。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 商户后台有一个“导出近半年百万行订单 Excel”的慢接口，平时只有几个店长点，今天突然有 30 个店铺同时导出，结果连顾客正常下单接口都全部超时了，缺了哪道防线？</span></summary>
+    <div class="drawer-body">
+      <p>缺了<strong>舱壁隔离（Bulkhead）</strong>（以及慢任务异步化）。导出大报表与顾客实时下单共用了同一个 HTTP 工作池和同一个 MySQL 连接池，30 个慢查询把连接池全部占满，导致只需 <code>5ms</code> 的下单 SQL 拿不到连接而排队超时。应将后台报表查询隔离到独立的只读从库连接池与异步导出队列，严禁与核心交易共享资源池。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 给“扣减账户余额”接口直接加上客户端失败自动重试 2 次，能提升稳定性吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>如果接口本身没有做幂等，直接加重试反而会酿成资损事故。</strong>第一次请求可能服务端已经扣款成功，只是回包路上网络抖动超时；客户端盲目重试第二次就会把用户余额扣两遍。<strong>先有唯一幂等键（<code>Idempotency-Key</code>），才允许对写操作开启自动重试。</strong></p>
+    </div>
+  </details>
+</div>

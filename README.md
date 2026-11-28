@@ -21,8 +21,8 @@
 | [🖥️ Linux 与操作系统 · 基础与实战篇](os/index.html) / [📘 原理篇](os/principles.html) | ✅ 已完成 | 硬件速度金字塔与选型 · Docker 终端沙箱与 scp/tar · rwx 权限/软硬链接/日志三剑客 · 进程信号与 systemd 托管 · 虚拟内存 available/Page Cache/epoll 直觉 · 八大线上排障场景(端口冲突/lsof删文件不腾盘/句柄耗尽/高Load诊断/OOM查凶/systemd/日志统计/flock防重入) · SSH 加固与 sysctl 基线 · 常问/深挖分级内核原理 |
 | [🐳 Docker · 基础与实战篇](docker/index.html) / [📘 原理篇](docker/principles.html) | ✅ 已完成 | 全景定位与选型边界 · 国内加速与 docker run 参数拆解 · 命名卷/绑定挂载与自定义网桥 DNS · 分层缓存与多阶段 Dockerfile 瘦身 · Compose 健康检查等待 · 八大业务场景(中间件全家桶/Go/Node/SPA/全栈隔离/跨架构/爆盘排障/回滚) · 上线防线与 10 题自测 · 常问/深挖分级内核（Namespace/PID 1 · Cgroups CFS 节流与 OOM · Overlay2 CoW · veth+iptables NAT · containerd-shim 与 Seccomp） |
 | [📨 消息队列 · 基础与实战篇](mq/index.html) / [📘 原理篇](mq/principles.html) | ✅ 已完成 | 全景定位与选型边界 · 六大概念与消费组模型 · Docker KRaft 与 Go/Node 跑通 · 七大业务场景(发券/削峰/日志/同步/本地消息表/延迟/死信) · 三段防丢与三类幂等 · 局部保序与积压排障 · 上线必知与 10 题自测 · 零拷贝/时间轮/ISR/Leader Epoch 内核原理 |
-| [🌐 浏览器 · 基础与实战篇](browser/index.html) / [📘 原理篇](browser/principles.html) | ✅ 已完成 | 多进程与站点隔离 · DNS/TLS 1.3/HTTP3 · 强/协商缓存状态机 · HTML状态机与CSSOM · Blink六阶段渲染 · 事件循环一帧 · CORS/XSS/CSRF/CWV |
-| [🛡️ 服务端稳定性七件套与上线防线](backend/reliability.html) | ✅ 已完成 | 分阶段超时与 IdleReader · 单层重试与预算控制 · 熔断过滤与降级 · Redis Lua 令牌桶 · Expand-Contract 双写迁移与 SSE 排水 · 租户隔离与防 SSRF |
+| [🌐 浏览器 · 基础与实战篇](browser/index.html) / [📘 原理篇](browser/principles.html) | ✅ 已完成 | 全栈定位与容器选型 · 本地前后端联调与 DevTools · URL/Fetch 超时取消 · DOM 事件委托与 defer · 宏微任务与 Web Worker · 四大存储/双轨缓存与 CORS · 八大业务场景(搜索竞态/防重Cookie/评论草稿/首屏图片/分片上传/发版白屏/跨子域SSO/火焰图SOP) · CSP/Nginx 上线防线与 10 题自测 · 常问/深挖分级内核原理 |
+| [🛡️ 服务端稳定性 · 基础与实战篇](backend/index.html) / [📘 原理篇](backend/principles.html) | ✅ 已完成 | 七件套链路分工与压测靶场 · 分阶段超时/IdleReader/重试预算 · 4xx过滤熔断与Lua令牌桶 · 写接口幂等与防IDOR/SSRF · 七大业务场景(Outbox/支付回调/动态配额/Expand-Contract迁移/SSE排水) · K8s探针与燃烧率告警 · 常问/深挖分级原理（利特尔法则/亚稳态雪崩 · Jitter分布 · LeapArray与GCRA · 自适应节流 · Keep-Alive与K8s 502竞态） |
 | [📹 音视频与 WebRTC · 基础与实战篇](webrtc/index.html) / [📘 原理篇](webrtc/principles.html) | ✅ 已完成 | 五步通话全景地图与初体验 · 媒体标签与流媒体选型 · 设备轨道热切换 · WebSocket 信令与 DataChannel · Vue 3 封装与 AI 实时语音 · Opus/YUV/GOP 推导 · SDP 与对称型 NAT 穿透 · 弱网 QoS 闭环与 SFU 大小流 |
 
 ---

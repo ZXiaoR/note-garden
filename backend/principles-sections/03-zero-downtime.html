@@ -1,0 +1,125 @@
+<!-- ====================================================================
+     PART 03: 零停机发版与平滑迁移竞态 · K8s 双异步链路 502 与双写覆盖推导
+     ==================================================================== -->
+<div class="wb-sec-header mustard" id="zero-downtime">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">零停机发版与平滑迁移竞态：K8s 双异步链路 502 与双写覆盖推导</span>
+  <span class="plop-tag tomato">K8S SIGTERM VS ENDPOINTS RACE · PRESTOP SLEEP · DUAL-WRITE CAS</span>
+</div>
+
+<!-- 03.1 · Kubernetes 删 Pod 的双异步链路并行竞态证明 -->
+<div class="wb-card" id="k8s-502-race" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 03.1 · 滚动更新 502 根因：kubelet 发 SIGTERM 与网关路由摘除是两条互不等待的并行通道</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 03.1 为什么写了 <code>srv.Shutdown</code> 滚动发版瞬间仍然会报 <code>502 Bad Gateway</code> <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#sc-sse-drain">实战篇 05.7</a> 与 <a href="index.html#prod-probes">06.1</a> —— 为什么很多开发者直觉里以为 K8s 滚动停旧 Pod 的顺序是“先把流量切走，切干净了再发 <code>SIGTERM</code> 停容器”，但线上实测却是发版必闪现几十个 <code>502</code>？
+  </p>
+
+  <p>
+    真实 Kubernetes 集群销毁旧 Pod 时，当 API Server 将 Pod 状态标记为 <code>Terminating</code> 的同一瞬间，会<strong>同时触发两条完全独立、互不阻塞同步的分布式通知链路</strong>：
+  </p>
+
+  <!-- Editorial SVG P4: K8s Pod Termination Parallel Async Race -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 880 304" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="k8s-race-title k8s-race-desc">
+        <title id="k8s-race-title">Kubernetes 删除 Pod 时双异步通道时间差引发 502 的并行路径图</title>
+        <desc id="k8s-race-desc">上半通道展示 API Server 通知本机 kubelet 仅耗时约 30ms 即向容器发送 SIGTERM 关闭监听端口；下半通道展示 API Server 经 EndpointSlice 控制器再同步到各节点 kube-proxy 与 Ingress Nginx 重载上游列表耗时 500ms 至 3s，期间转发来的请求撞上已关闭端口产生 502。</desc>
+        <defs>
+          <marker id="kr-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="kr-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="kr-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Zone A: Fast Local Process Kill Path -->
+        <rect x="208" y="16" width="644" height="104" rx="8" fill="rgba(191,69,32,0.03)" stroke="rgba(191,69,32,0.25)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="224" y="20" width="388" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="418" y="32" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#bf4520">通道 A（极快 · ~30ms）：节点 kubelet 发送信号停止监听</text>
+
+        <!-- Zone B: Slow Network Routing Removal Path -->
+        <rect x="208" y="140" width="644" height="104" rx="8" fill="rgba(46,90,168,0.03)" stroke="rgba(46,90,168,0.25)" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="224" y="144" width="424" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="436" y="156" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2e5aa8">通道 B（较慢 · 500ms ~ 3000ms）：控制面摘除 Endpoint 并刷新网关</text>
+
+        <!-- Connectors BEFORE boxes -->
+        <!-- API Server top-right (168,112) -> Kubelet (228,76) -->
+        <path d="M 168,112 H 188 Q 196,112 196,104 V 84 Q 196,76 204,76 H 228" fill="none" stroke="#bf4520" stroke-width="1.6" marker-end="url(#kr-arr-accent)"/>
+        <!-- Kubelet (392,76) -> Pod Shutdown (448,76) -->
+        <line x1="392" y1="76" x2="448" y2="76" stroke="#bf4520" stroke-width="1.6" marker-end="url(#kr-arr-accent)"/>
+        <!-- API Server bottom-right (168,152) -> EndpointSlice Ctrl (228,196) -->
+        <path d="M 168,152 H 188 Q 196,152 196,160 V 188 Q 196,196 204,196 H 228" fill="none" stroke="#2e5aa8" stroke-width="1.5" marker-end="url(#kr-arr-link)"/>
+        <!-- EndpointSlice (420,196) -> Ingress/kube-proxy (468,196) -->
+        <line x1="420" y1="196" x2="468" y2="196" stroke="#2e5aa8" stroke-width="1.5" marker-end="url(#kr-arr-link)"/>
+        <!-- Ingress (668,196) tries forwarding to closed Pod (756,104) -> 502 -->
+        <path d="M 668,196 H 748 Q 756,196 756,188 V 104" fill="none" stroke="#bf4520" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#kr-arr-accent)"/>
+        <rect x="684" y="160" width="60" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="714" y="171" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="700" fill="#bf4520">502 RST</text>
+
+        <!-- Root Trigger: K8s API Server -->
+        <rect x="28" y="92" width="140" height="80" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="98" y="124" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#2d3142">API Server</text>
+        <text x="98" y="146" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#5a6580">Pod: Terminating</text>
+
+        <!-- Path A Nodes -->
+        <rect x="228" y="48" width="164" height="56" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="310" y="72" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#2d3142">宿主机 kubelet</text>
+        <text x="310" y="92" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#5a6580">run preStop -&gt; SIGTERM</text>
+
+        <rect x="448" y="48" width="384" height="56" rx="6" fill="#FFFDF7"/>
+        <rect x="448" y="48" width="384" height="56" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="640" y="72" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">旧 Pod 若在 T+30ms 立即调 srv.Shutdown() 关端口</text>
+        <text x="640" y="92" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.8" fill="#bf4520">close(listen_fd) -&gt; new SYN gets Connection Refused</text>
+
+        <!-- Path B Nodes -->
+        <rect x="228" y="168" width="192" height="56" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.4"/>
+        <text x="324" y="192" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#2e5aa8">EndpointSlice 控制器</text>
+        <text x="324" y="212" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#5a6580">Watch &amp; remove Pod IP</text>
+
+        <rect x="468" y="168" width="200" height="56" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.4"/>
+        <text x="568" y="192" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#2e5aa8">Ingress / kube-proxy</text>
+        <text x="568" y="212" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#5a6580">Still routing until T+1.5s</text>
+
+        <!-- Bottom Legend -->
+        <line x1="28" y1="260" x2="852" y2="260" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <text x="28" y="284" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">时序对齐解法：在通道 A 插入 5 秒延迟（容器 preStop: sleep 5 或代码收到 SIGTERM 先置 /readyz=503 等 5s 再关监听端口），使关端口晚于通道 B 完成。</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="margin-bottom:0;">
+    从上图可以直观看出时间差所在：通道 A 只经过本机 <code>kubelet</code>，<code>30ms</code> 内 <code>SIGTERM</code> 就送进了业务进程，若代码立刻执行 <code>srv.Shutdown()</code>，内核会当场销毁监听套接字 <code>listen_fd</code>；而通道 B 要走 <code>API Server -&gt; EndpointSlice Controller -&gt; API Server -&gt; 全集群各节点 kube-proxy 刷写 iptables/IPVS（IP Virtual Server，内核四层负载均衡模块）或 Ingress Controller 更新 upstream 内存表</code>，在大规模集群中通常耗时 <code>500ms ~ 3s</code>。在这 <code>1~3 秒</code> 的空档期里，Ingress 还以为旧 Pod 活着，继续把新用户请求发往旧 Pod IP，内核直接回 <code>RST (Connection Refused)</code>，网关遂向用户抛出 <code>502 Bad Gateway</code>。在关监听端口前留出 <code>5 秒</code>“只服务存量转发、同时拒掉健康检查”的缓冲窗口，两条异步通道的时序就严丝合缝对齐了。
+  </p>
+</div>
+
+<!-- 03.2 · Expand-Contract 双写与存量回填并发乱序覆盖推导 -->
+<div class="wb-card" id="dualwrite-race" style="background:var(--plop-paper);">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 03.2 · 平滑迁移一致性：双写阶段在线业务更新与后台回填脚本并发撞车推导</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 03.2 Expand-Contract 双写回填的并发写覆盖与防护条件 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
+
+  <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#three-questions">实战篇 04.1</a> 与 <a href="index.html#sc-expand-contract">05.6</a> —— 在数据库迁移的 Stage 2（双写 + 后台脚本回填历史数据）期间，如果后台脚本是“先 <code>SELECT id, old_col</code> 在代码里算好加密/转换值，再 <code>UPDATE SET new_col = ? WHERE id = ?</code>”，会造成什么隐蔽的数据静默损坏？
+  </p>
+
+  <p>
+    当待迁移列无法用纯 SQL 表达式原地赋值（例如需要调用 KMS（Key Management Service，密钥管理服务）将明文手机号 <code>phone</code> 加密写入新列 <code>phone_cipher</code>）时，后台回填任务必须走“应用层读出 → 转换 → 写回”三步。观察以下毫秒级并发交错序列：
+  </p>
+
+  <ol style="line-height:1.78;">
+    <li><strong><code>T1</code></strong>：后台回填协程读出 <code>id = 8801</code> 的历史旧手机号 <code>13800001111</code>，开始调用加密函数；</li>
+    <li><strong><code>T2</code></strong>：与此同时，用户小林恰好在线修改了绑定手机号为 <code>13900009999</code>，在线双写接口执行事务将 <code>phone = '13900009999'</code> 与新密文 <code>phone_cipher = Enc('13900009999')</code> 写入并提交；</li>
+    <li><strong><code>T3</code></strong>：后台回填协程算完旧密文，执行无条件 <code>UPDATE users SET phone_cipher = Enc('13800001111') WHERE id = 8801</code>——<strong>直接用过期的旧密文覆盖掉了用户在 T2 刚刚提交的新密文</strong>。等到 Stage 3 切读新列后，小林的新手机号就彻底丢失了。</li>
+  </ol>
+
+  <p style="margin-bottom:0;">
+    <strong>两条严格的无损回填守恒条件：</strong>① 若新列初始全为 <code>NULL</code> 且所有在线更新均已升级为双写 <code>v2</code> 实例，回填 <code>UPDATE</code> 必须携带谓词 <strong><code>WHERE id = ? AND phone_cipher IS NULL</code></strong>（一旦 T2 在线双写填入了非空新密文，T3 的回填因不满足 <code>IS NULL</code> 自动跳过，<code>RowsAffected = 0</code>）；② 若新列本身带非空默认值或经历多次更新，则在更新条件中附带读取时的旧值或行版本号乐观锁：<strong><code>WHERE id = ? AND version = ?</code></strong>（或 <code>AND phone = '13800001111'</code>），冲突时重读最新行再转换，确保新老两列在任意并发时序下最终严格一致。
+  </p>
+</div>
