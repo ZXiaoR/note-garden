@@ -119,8 +119,8 @@ curl -s <span class="c-str">"http://127.0.0.1:6060/debug/pprof/goroutine?debug=1
   </p>
 
   <ul>
-    <li><strong>用分位数（<code>P95 / P99</code>）替代算术平均值</strong>：假设 100 个请求里 99 个耗时 <code>10ms</code>，1 个因锁等待卡满 <code>10,000ms</code>，算出来的平均耗时只有 <code>109.9ms</code> 看似很正常；但 <code>P99</code>（99th Percentile，第 99 百分位耗时）会如实报出 <code>10,000ms</code>。更关键的是，如果首页渲染需要并行调用 5 个微服务，只要其中任一服务落入 1% 慢长尾，整页变慢的概率就会放大到 <code>1 − 0.99<sup>5</sup> ≈ 4.9%</code>。</li>
-    <li><strong>围绕 SLI / SLO 与错误预算燃烧率设告警</strong>：先定义衡量用户体验的指标 <strong>SLI（Service Level Indicator，服务等级指标，如核心下单接口 500ms 内非 5xx 成功率）</strong> 与目标值 <strong>SLO（Service Level Objective，服务等级目标，如月度 <code>99.9%</code>，比对外商务承诺的 SLA Service Level Agreement 服务等级协议更严一档）</strong>。月度 <code>99.9%</code> 意味着 30 天内允许 <code>0.1%</code>（折合 <code>43.2 分钟</code>）的错误预算。当过去 1 小时与 5 分钟的故障消耗速度<strong>燃烧率（Burn Rate）同时超过 <code>14.4 倍</code></strong>（即照此速度 2 天内就会烧光整月预算）时，才触发电话强告警；若只是缓慢消耗（如 <code>3 倍</code>燃烧率）则仅推送工单，兼顾响应速度与防告警疲劳。</li>
+    <li><strong>同时观测分位数（<code>P95 / P99</code>）、阈值比例与平均值</strong>：假设 100 个请求里 99 个耗时 <code>10ms</code>，1 个因锁等待卡满 <code>10,000ms</code>，算出来的平均耗时只有 <code>109.9ms</code> 看似很正常；按最近秩定义，<code>P99</code> 是第 99 个值，仍为 <code>10ms</code>；不同插值算法结果不同。应同时关注 P99.9、最大值、超阈值请求比例及样本量，不能承诺 P99 一定捕捉到恰好 1% 的慢请求。更关键的是，如果首页渲染需要并行调用 5 个微服务，只要其中任一服务落入 1% 慢长尾，整页变慢的概率就会放大到 <code>1 − 0.99<sup>5</sup> ≈ 4.9%</code>。</li>
+    <li><strong>围绕 SLI / SLO 与错误预算燃烧率设告警</strong>：先定义衡量用户体验的指标 <strong>SLI（Service Level Indicator，服务等级指标，如核心下单接口 500ms 内非 5xx 成功率）</strong> 与目标值 <strong>SLO（Service Level Objective，服务等级目标，如月度 <code>99.9%</code>，比对外商务承诺的 SLA Service Level Agreement 服务等级协议更严一档）</strong>。对请求型 SLI，月度 <code>99.9%</code> 意味着允许总有效请求中 <code>0.1%</code> 为坏请求；只有时间型 SLI 或均匀流量假设下，才可折算为 <code>43.2 分钟</code>。当过去 1 小时与 5 分钟的故障消耗速度<strong>燃烧率（Burn Rate）同时超过 <code>14.4 倍</code></strong>（即照此速度 约 50 小时内就会烧光整月预算）时，才触发电话强告警；若只是缓慢消耗（如 <code>3 倍</code>燃烧率）则仅推送工单，兼顾响应速度与防告警疲劳。</li>
   </ul>
 
   <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:0;">
@@ -181,13 +181,13 @@ curl -s <span class="c-str">"http://127.0.0.1:6060/debug/pprof/goroutine?debug=1
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">1. 上线压测时发现 Nginx 网关错误日志偶尔刷出 <code>upstream prematurely closed connection while reading response header from upstream</code>（返回 502），排查发现应用容器根本没崩溃也没超负荷，最可能配反了哪对参数？</span></summary>
     <div class="drawer-body">
-      <p>最常见根因是<strong>长连接空闲保活超时配反了</strong>：Nginx 的 <code>upstream keepalive_timeout</code>（如默认 <code>60s</code>）大于或等于后端 Go/Node 应用服务器的 <code>IdleTimeout</code>（如配了 <code>30s</code> 或 Node 默认 <code>5s</code>）。后端在第 30 秒主动发 <code>FIN</code> 关闭空闲连接的同时，Nginx 恰好从池里挑中这条连接转发新请求，撞上对端关闭从而报 <code>502</code>。将后端应用的 <code>IdleTimeout</code> 调大到大于网关 <code>keepalive_timeout</code>（如网关 <code>60s</code>、应用 <code>90s</code>）即可消除。</p>
+      <p>最常见根因是<strong>长连接空闲保活超时配反了</strong>：Nginx 的 <code>upstream keepalive_timeout</code>（如默认 <code>60s</code>）大于或等于后端 Go/Node 应用服务器的 <code>IdleTimeout</code>（如配了 <code>30s</code> 或 Node 默认 <code>5s</code>）。后端在第 30 秒主动发 <code>FIN</code> 关闭空闲连接的同时，Nginx 恰好从池里挑中这条连接转发新请求，撞上对端关闭从而报 <code>502</code>。将后端应用的 <code>IdleTimeout</code> 调大到大于网关 <code>keepalive_timeout</code>（如网关 <code>60s</code>、应用 <code>90s</code>）可降低这类竞态的概率，仍需处理重启、网络和代理回收导致的失败。</p>
     </div>
   </details>
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">2. 在线上服务器敲 <code>ss -tan</code> 看到应用进程有 4000 多条处于 <code>CLOSE-WAIT</code> 状态的 TCP 连接，这说明是服务端端口不够，还是本进程代码有 Bug？</span></summary>
     <div class="drawer-body">
-      <p><strong>100% 说明本进程代码漏调了 <code>Close()</code>。</strong>在 TCP 四次挥手中，<code>CLOSE-WAIT</code> 是被动关闭方收到对端 <code>FIN</code> 包后的状态，一直在等待本方应用程序调用 <code>close(fd)</code> 发出自己的 <code>FIN</code>。大量堆积 <code>CLOSE-WAIT</code> 最典型的原因就是用 <code>http.Client</code> 请求下游后，在某个错误分支漏掉了 <code>resp.Body.Close()</code>（对比之下，主动关闭方堆积的才是 <code>TIME-WAIT</code>）。</p>
+      <p><strong>通常说明本进程未及时完成被动关闭，需要结合持续时间、堆栈和句柄定位。</strong>在 TCP 四次挥手中，<code>CLOSE-WAIT</code> 是被动关闭方收到对端 <code>FIN</code> 包后的状态，一直在等待本方应用程序调用 <code>close(fd)</code> 发出自己的 <code>FIN</code>。大量堆积 <code>CLOSE-WAIT</code> 最典型的原因就是用 <code>http.Client</code> 请求下游后，在某个错误分支漏掉了 <code>resp.Body.Close()</code>（对比之下，主动关闭方堆积的才是 <code>TIME-WAIT</code>）。</p>
     </div>
   </details>
   <details class="plop-drawer">
@@ -196,4 +196,5 @@ curl -s <span class="c-str">"http://127.0.0.1:6060/debug/pprof/goroutine?debug=1
       <p>标准库快捷函数 <code>http.ListenAndServe</code> 内部构造的 <code>http.Server</code> 所有超时字段均为 <code>0</code>。攻击者只需用单台低配机器发起 Slowloris 慢速连接攻击——建立几千条 TCP 连接，每 10 秒只发 1 个字节的 HTTP 请求头且永不发结尾换行——就能以极低带宽把服务端套接字与协程耗尽。显式构造 <code>&amp;http.Server{ReadHeaderTimeout: 5 * time.Second, ...}</code> 即可拦截。</p>
     </div>
   </details>
+<div class="plop-callout tip"><strong>上线门禁：</strong>先小流量灰度，观察核心成功率、延迟、资源饱和及支付/Outbox 积压；预设停止扩量和回滚阈值。回滚前验证数据库与旧代码兼容，备份必须做过恢复演练并明确 RPO/RTO。发版演练覆盖慢客户端、长 SSE、路由收敛超过 5s 和 Shutdown 超时，记录每项实际结果。</div>
 </div>

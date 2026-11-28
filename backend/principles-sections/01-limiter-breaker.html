@@ -24,7 +24,7 @@
   <!-- Editorial SVG P2: Ring Buffer LeapArray Memory Layout -->
   <figure style="margin:14px 0 16px;">
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
-      <svg viewBox="0 0 860 248" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="leap-arr-title leap-arr-desc">
+      <svg viewBox="0 0 860 248" style="width:100%; min-width:860px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="leap-arr-title leap-arr-desc">
         <title id="leap-arr-title">环形分桶滑动窗口 LeapArray 下标取模与惰性重置内存布局图</title>
         <desc id="leap-arr-desc">展示长度为 10、每格代表 100ms 的连续环形桶数组：当前时间 now=2340ms 经 (now/100)%10 定位到下标 idx=3，将该槽旧的 windowStart=1300ms 原子 CAS 重置为 2300ms，求和时仅累加 windowStart 大于等于 1400ms 的有效桶。</desc>
         <defs>
@@ -103,7 +103,7 @@
   </figure>
 
   <p style="margin-bottom:0;">
-    <strong>零后台清零线程的三个设计精髓：</strong>① 每个桶内部都记录自己的起始毫秒刻度 <code>windowStart = nowMs - (nowMs % 100)</code>；② 请求到来时通过 <code>idx = (nowMs / 100) % 10</code> 直接定位数组槽位：若槽内 <code>windowStart == 当前桶起点</code>，直接执行原子加法 <code>atomic.AddInt64</code>；若槽内仍是上一轮（1 秒前甚至 10 秒前）遗留的旧起点，则用 <strong>CAS（Compare-And-Swap，比较并交换原子指令）</strong>将其重置为新起点并清零计数；③ 汇总最近 1 秒总数时遍历这 10 个固定元素，仅累加满足 <code>nowMs - b.windowStart &lt; 1000ms</code> 的槽位。无论 QPS 是 10 还是 100 万，内存与遍历耗时都严格恒为 <code>O(10) = O(1)</code>，且将固定窗口的临界误差压缩到了 <code>1/10</code> 以内。
+    <strong>零后台清零线程的三个设计精髓：</strong>① 每个桶内部都记录自己的起始毫秒刻度 <code>windowStart = nowMs - (nowMs % 100)</code>；② 请求到来时通过 <code>idx = (nowMs / 100) % 10</code> 直接定位数组槽位：若槽内 <code>windowStart == 当前桶起点</code>，直接执行原子加法 <code>atomic.AddInt64</code>；若槽内仍是上一轮（1 秒前甚至 10 秒前）遗留的旧起点，则用 <strong>CAS（Compare-And-Swap，比较并交换原子指令）</strong>将其重置为新起点并清零计数；③ 汇总最近 1 秒总数时遍历这 10 个固定元素，仅累加满足 <code>nowMs - b.windowStart &lt; 1000ms</code> 的槽位。无论 QPS 是 10 还是 100 万，内存与遍历耗时都严格恒为 <code>O(10) = O(1)</code>，时间边界误差约一桶宽（100ms），请求数相对误差并不保证小于 10%，尤其在突发流量下。
   </p>
 </div>
 
@@ -119,7 +119,7 @@
 
   <ol style="line-height:1.78;">
     <li>
-      <strong>GCRA（Generic Cell Rate Algorithm，通用信元速率算法）只存一个时间戳</strong>：经典令牌桶要在 Hash 里同时读写 <code>tokens</code> 和 <code>last_ms</code> 两个字段；GCRA 把“剩余令牌数”巧妙折算成了时间轴上的<strong>理论到达时间 TAT（Theoretical Arrival Time）</strong>。设稳定间隔 <code>T = 1 / rate</code>（例如每秒 10 次则 <code>T = 100ms</code>），允许突发容忍偏移量 <code>τ = T × (burst - 1)</code>。每次请求在 <code>now</code> 到达时：先取 <code>tat' = max(tat, now)</code>；若 <code>tat' - now &lt;= τ</code> 则放行，并将新状态更新为 <code>new_tat = tat' + T</code>（若拒绝则状态不变，且精确等待时间就是 <code>tat' - now - τ</code>）。只需单个 Redis <code>STRING</code> 键配合 <code>PEXPIRE</code> 即可完成，内存省一半。
+      <strong>GCRA（Generic Cell Rate Algorithm，通用信元速率算法）只存一个时间戳</strong>：经典令牌桶要在 Hash 里同时读写 <code>tokens</code> 和 <code>last_ms</code> 两个字段；GCRA 把“剩余令牌数”巧妙折算成了时间轴上的<strong>理论到达时间 TAT（Theoretical Arrival Time）</strong>。设稳定间隔 <code>T = 1 / rate</code>（例如每秒 10 次则 <code>T = 100ms</code>），允许突发容忍偏移量 <code>τ = T × (burst - 1)</code>。每次请求在 <code>now</code> 到达时：先取 <code>tat' = max(tat, now)</code>；若 <code>tat' - now &lt;= τ</code> 则放行，并将新状态更新为 <code>new_tat = tat' + T</code>（若拒绝则状态不变，且精确等待时间就是 <code>tat' - now - τ</code>）。只需单个 Redis <code>STRING</code> 键配合 <code>PEXPIRE</code> 即可完成，应用层状态由两个数值减少为一个时间戳；实际内存占用取决于 Redis 编码与 Key 开销。
     </li>
     <li>
       <strong>多机 NTP（Network Time Protocol，网络时间协议）时钟偏移的破坏性</strong>：如果由 10 台 Go 应用服务器各自传入本机的 <code>time.Now().UnixMilli()</code> 进 Lua 脚本，假设机器 A 时钟比机器 B 快了 <code>300ms</code>：A 刚把 Redis 里的 <code>last_ms</code> 写成 <code>1000300</code>，下一毫秒机器 B 带着自己的时间 <code>1000001</code> 访问时，时间差 <code>now - last_ms = -299ms</code> 变成负数；一旦代码未做防护直接乘速率就会扣穿令牌，即便做了 <code>math.max(0, ...)</code> 也会在接下来的 <code>300ms</code> 内停止补充令牌。统一在 Lua 内部调用 <code>redis.call('TIME')</code> 以单点 Redis 实例时钟为准，即可彻底消除跨机时钟偏移（Redis 5.0+ 已默认将含 <code>TIME</code> 的非确定性脚本切换为复制底层产生的具体 <code>HSET</code> 命令流，主从与 AOF 完全一致）。
@@ -145,7 +145,7 @@
   </p>
 
   <p>
-    Google SRE 与 Kratos 框架采用的<strong>自适应节流（Adaptive Throttling）</strong>取消了 <code>Open / Half-Open</code> 状态切换，改为滑动统计最近 2 分钟内客户端发出的总请求数 <code>requests</code> 与下游成功接受数 <code>accepts</code>，动态计算当前每笔请求在客户端本地直接丢弃的概率 <code>P<sub>drop</sub></code>：
+    Google SRE 与 Kratos 框架采用的<strong>自适应节流（Adaptive Throttling）</strong>取消了 <code>Open / Half-Open</code> 状态切换，改为滑动统计最近 2 分钟内客户端观察的总请求数（包括本地节流拒绝） <code>requests</code> 与下游成功接受数 <code>accepts</code>，动态计算当前每笔请求在客户端本地直接丢弃的概率 <code>P<sub>drop</sub></code>：
   </p>
 
   <p style="text-align:center; font-family:var(--font-mono); font-size:14.5px; font-weight:800; background:#FFFDF7; border:1.8px solid var(--plop-ink); border-radius:10px; padding:10px 14px; margin:12px 0;">
@@ -154,6 +154,6 @@
 
   <ul style="margin-bottom:0; line-height:1.76;">
     <li><strong>正常或轻度毛刺时（零误伤）</strong>：取 <code>K = 2.0</code>。只要下游成功率高于 <code>50%</code>（例如 <code>requests = 100, accepts = 60</code>），分子 <code>100 − 2 × 60 = −20</code>，<code>P<sub>drop</sub> = 0</code>，100% 流量正常放行。</li>
-    <li><strong>下游折损过半时（精准按存活容量放行）</strong>：假设入口有 <code>1000 QPS</code>，而下游只剩 <code>300 QPS</code> 处理能力（即 <code>accepts = 300</code>）。代入公式得 <code>P<sub>drop</sub> = (1000 − 2 × 300) / 1001 ≈ 40%</code>——客户端在本地主动按概率拦走 40% 流量走降级，放过去 600 QPS（足够喂饱下游存活的 300 容量并探测其恢复），既保住了存活算力的产出，又无需人工配冷却时间；一旦下游扩容恢复，<code>accepts</code> 上升，<code>P&lt;sub&gt;drop&lt;/sub&gt;</code> 自动平滑归零；分母中的 <code>+ 1</code> 则保证了哪怕下游 <code>accepts = 0</code> 全挂（如 <code>100 / 101 ≈ 99%</code> 丢弃），也始终留出约 <code>1%</code> 的天然探针流量用于自动感知恢复。</li>
+    <li><strong>下游折损过半时（精准按存活容量放行）</strong>：假设入口有 <code>1000 QPS</code>，而下游只剩 <code>300 QPS</code> 处理能力（即 <code>accepts = 300</code>）。代入公式得 <code>P<sub>drop</sub> = (1000 − 2 × 300) / 1001 ≈ 40%</code>——客户端在本地主动按概率拦走 40% 流量走降级，放过去 600 QPS（足够喂饱下游存活的 300 容量并探测其恢复），既保住了存活算力的产出，又无需人工配冷却时间；一旦下游扩容恢复，<code>accepts</code> 上升，<code>P&lt;sub&gt;drop&lt;/sub&gt;</code> 自动平滑归零；分母中的 <code>+ 1</code> 则保证了哪怕下游 <code>accepts = 0</code> 全挂（如 <code>100 / 101 ≈ 99%</code> 丢弃），仍留出 <code>1/(requests+1)</code> 的探测概率（不是固定 1%）用于自动感知恢复。</li>
   </ul>
 </div>

@@ -28,7 +28,7 @@
     我们可以把真实生产数字代进去算一笔账：假设订单服务的稳定到达率 <code>λ = 500 QPS</code>，数据库连接池上限为 <code>200</code>。
   </p>
   <ul>
-    <li><strong>正常稳态（短事务外置 RPC）</strong>：单次事务仅做纯数据库原子更新（如实战篇 04.1），平均耗时 <code>W = 0.01s (10ms)</code>，则系统任意时刻同时驻留的活跃事务数仅为 <code>L = 500 × 0.01 = 5 个</code>，连接池使用率仅 <code>2.5%</code>，最多可轻松抗住 <code>200 / 0.01 = 20,000 QPS</code>。</li>
+    <li><strong>正常稳态（短事务外置 RPC）</strong>：单次事务仅做纯数据库原子更新（如实战篇 04.1），平均耗时 <code>W = 0.01s (10ms)</code>，则系统任意时刻同时驻留的活跃事务数仅为 <code>L = 500 × 0.01 = 5 个</code>，连接池使用率仅 <code>2.5%</code>，仅按槽位与耗时估算的理论上限为 <code>200 / 0.01 = 20,000 QPS</code>。</li>
     <li><strong>慢依赖入侵（未设短超时或事务内调外部接口）</strong>：当下游运费或通知接口网络抖动，使驻留耗时上升到 <code>W = 5.0s</code> 时，维持同样的 <code>500 QPS</code> 所需的在途槽位瞬间暴增到 <code>L = 500 × 5.0 = 2500 个</code>。<code>200</code> 个连接池槽位在 <strong><code>200 / 500 = 0.4 秒</code></strong> 内就会被全部占满，后续每秒涌入的请求全部阻塞在获取连接锁上。</li>
   </ul>
 
@@ -39,7 +39,7 @@
   <!-- Editorial SVG P1: Metastable Failure Sustaining Loop -->
   <figure style="margin:14px 0 16px;">
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
-      <svg viewBox="0 0 860 256" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="meta-loop-title meta-loop-desc">
+      <svg viewBox="0 0 860 256" style="width:100%; min-width:860px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="meta-loop-title meta-loop-desc">
         <title id="meta-loop-title">亚稳态故障触发与自我维持死循环机制图</title>
         <desc id="meta-loop-desc">展示短暂毛刺作为触发器（Trigger）将系统推过容量拐点后，即使触发器消失，重试风暴、连接重握开销与超时无效工作（Wasted Work）组成的维持环仍使有效吞吐趋近于零，必须靠熔断或负载丢弃打破循环。</desc>
         <defs>
@@ -155,6 +155,6 @@
   </div>
 
   <p style="margin-bottom:0;">
-    <strong>进程级重试预算的放大率数学上界：</strong>设调用链共有 <code>K</code> 跳微服务。若每跳都不加限制允许最多重试 <code>M</code> 次，最坏全局流量放大倍数为指数级 <code>(1 + M)<sup>K</sup></code>；而当同时启用「单层重试（仅 1 跳重试）」与「比率为 <code>r = 0.1</code> 的令牌桶重试预算」后，无论单次配置了 <code>maxAttempts = 3</code> 还是 <code>5</code>，在任意较长时间窗口内发往下游的总请求量恒满足 <code>Q<sub>total</sub> &lt;= (1 + r) × Q<sub>normal</sub> = 1.1 × Q<sub>normal</sub></code>，从数学上封死了重试引发雪崩的可能。
+    <strong>进程级重试预算的放大率数学上界：</strong>设调用链共有 <code>K</code> 跳微服务。若每跳都不加限制允许最多重试 <code>M</code> 次，最坏全局流量放大倍数为指数级 <code>(1 + M)<sup>K</sup></code>；而当同时启用「单层重试（仅 1 跳重试）」与「比率为 <code>r = 0.1</code> 的令牌桶重试预算」后，无论单次配置了 <code>maxAttempts = 3</code> 还是 <code>5</code>，设窗口起点最多持有 B 个储备令牌，则该区间发往下游的总请求量满足 <code>Q<sub>retry</sub> ≤ B + r × Q<sub>normal</sub>，因此 Q<sub>total</sub> ≤ B + 1.1 × Q<sub>normal</sub></code>，长期放大率趋近 1.1；短窗口仍允许 B 的突发，且需按依赖隔离预算并限制并发，不能据此保证绝不雪崩。
   </p>
 </div>

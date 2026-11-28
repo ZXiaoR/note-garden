@@ -1,14 +1,14 @@
 <!-- ====================================================================
-     PART 04: 幂等、防超卖与安全基线 · 写接口三项自检、ORM 租户隔离与防 SSRF
+     PART 04: 幂等、防超卖与安全基线 · 写接口三项自检、仓储租户隔离与防 SSRF
      ==================================================================== -->
 <div class="wb-sec-header pink" id="idempotency-sec">
   <span class="wb-sec-num">04</span>
-  <span class="wb-sec-title">幂等、防超卖与安全基线：写接口三项自检、ORM 租户隔离与防 SSRF</span>
+  <span class="wb-sec-title">幂等、防超卖与安全基线：写接口三项自检、仓储租户隔离与防 SSRF</span>
   <span class="plop-tag tomato">IDEMPOTENCY · ATOMIC UPDATE · ORM TENANT GUARD · DIALER SSRF</span>
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用「防重放、防并发、防越权」三项准则逐行审查任何写接口，将易出资损的“先查再改”代码重构为唯一索引幂等 + 原子条件扣减 + 短事务结构，并从框架底层封堵跨租户越权与内网探测绕过。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用「防重放、防并发、防越权」三项准则逐行审查任何写接口，将易出资损的“先查再改”代码重构为唯一索引幂等 + 原子条件扣减 + 短事务结构，并通过受限仓储与专用出网客户端收口租户权限与 URL 访问。
 </div>
 
 <!-- 04.1 · 写接口上线自检三项准则与优惠券核销改造对比 -->
@@ -22,7 +22,7 @@
   </p>
 
   <ol>
-    <li><strong>重放幂等性（同一请求重复到达两次）</strong>：用户弱网连点或网关超时重试时，接口必须凭客户端在打开页面时生成的唯一幂等键 <code>Idempotency-Key</code>（如 UUID，Universally Unique Identifier，通用唯一识别码）落库去重，只发生一次实质扣减并返回一致结果。</li>
+    <li><strong>重放幂等性（同一请求重复到达两次）</strong>：用户弱网连点或网关超时重试时，接口必须凭发起方为同一次业务意图生成、重试保持不变的唯一幂等键 <code>Idempotency-Key</code>（如 UUID，Universally Unique Identifier，通用唯一识别码）落库去重，只发生一次实质扣减并返回一致结果。</li>
     <li><strong>并发原子性（两个请求同一毫秒到达）</strong>：禁止在普通隔离级别下使用“先 <code>SELECT</code> 读出剩余次数到内存判断 <code>&gt;= 1</code>，再 <code>UPDATE</code> 写回 <code>remain - 1</code>”的两段式写法，必须下推为单条带条件判断的原子 SQL（<code>UPDATE ... SET remain = remain - 1 WHERE id = ? AND remain &gt;= 1</code>）并检查受影响行数 <code>RowsAffected == 1</code>。</li>
     <li><strong>归属权与短事务边界（换另一家店铺账号调用 + 外部通知隔离）</strong>：查询和更新条件必须强制携带从服务端登录凭证（而非前端请求体）提取的 <code>shop_id / user_id</code>；同时数据库事务内严禁夹杂同步发送短信、公众号推送等慢速外部 RPC（Remote Procedure Call，远程过程调用）请求，防止慢网络拖长行锁持有时间并占满连接池。</li>
   </ol>
@@ -56,12 +56,18 @@
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-redeem-prod', this)">复制代码</button>
       </div>
       <pre class="plop-code-pre" id="code-redeem-prod"><code><span class="c-kw">func</span> <span class="c-fn">RedeemCouponSafe</span>(ctx context.Context, authShopID int64, idemKey string, couponID int64) error {
-    <span class="c-cm">// 事务内仅包含纯数据库原子读写，耗时稳定在数毫秒内（GORM v1.25+ / MySQL 8.0+）</span>
+    if idemKey == "" || len(idemKey) &gt; 64 { return ErrInvalidIdempotencyKey }
+    <span class="c-cm">// 示例使用 MySQL 8.0+；需 gorm/clause。idemKey 必须非空且不超过 64 字符。
+    // PostgreSQL 唯一冲突会使事务失败，不能直接复用此捕获后继续查询的写法。</span>
     <span class="c-kw">return</span> db.<span class="c-fn">WithContext</span>(ctx).<span class="c-fn">Transaction</span>(<span class="c-kw">func</span>(tx *gorm.DB) error {
         <span class="c-cm">// 1. 幂等校验：核销流水表建有唯一索引 uk_shop_idem(shop_id, idem_key)</span>
         logRow := CouponRedeemLog{ShopID: authShopID, IdemKey: idemKey, CouponID: couponID}
         <span class="c-kw">if</span> err := tx.<span class="c-fn">Create</span>(&amp;logRow).Error; <span class="c-fn">isDuplicateKeyError</span>(err) {
-            <span class="c-kw">return nil</span> <span class="c-cm">// 重试请求命中唯一索引，幂等返回成功</span>
+            var previous CouponRedeemLog
+            if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+                Where("shop_id = ? AND idem_key = ?", authShopID, idemKey).Take(&amp;previous).Error; err != nil { return err }
+            if previous.CouponID != couponID { return ErrIdempotencyConflict }
+            return nil // 相同键且业务参数一致，才重放原成功结果。
         } <span class="c-kw">else if</span> err != <span class="c-kw">nil</span> {
             <span class="c-kw">return</span> err
         }
@@ -86,50 +92,56 @@
 <!-- 04.2 · 框架级安全基线：ORM 强制租户注入与连接级防 SSRF -->
 <div class="wb-card" id="tenant-ssrf" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape tomato"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 · 框架级安全收口：ORM 全局插件防 IDOR 越权与 Dialer.Control 防 SSRF 绕过</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 · 框架级安全收口：受限租户仓储防 IDOR 越权与 Dialer.Control 防 SSRF 绕过</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 将安全防线下沉到框架层：防水平越权与防内网探测</h3>
 
   <p>
     如果安全规则只停留在“提醒团队每个人写 SQL 时别忘加 <code>WHERE shop_id = ?</code>、抓外部图片时别忘用正则拦 <code>127.0.0.1</code>”，随着接口数量增长迟早会出现遗漏或绕过：
   </p>
   <ul>
-    <li><strong>IDOR（Insecure Direct Object References，不安全的直接对象引用，俗称水平越权）</strong>：新成员写一个根据主键 <code>order_id</code> 查发票详情的接口，漏写了 <code>AND shop_id = ?</code>，导致商户把网址里的订单号加 1 就能遍历查看竞争对手的交易额。解法是在 <strong>ORM（Object-Relational Mapping，对象关系映射）生命周期钩子</strong>中自动为所有多租户表拼接 <code>shop_id</code> 过滤条件，上下文缺失租户身份时直接阻断执行。</li>
+    <li><strong>IDOR（Insecure Direct Object References，不安全的直接对象引用，俗称水平越权）</strong>：新成员写一个根据主键 <code>order_id</code> 查发票详情的接口，漏写了 <code>AND shop_id = ?</code>，导致商户把网址里的订单号加 1 就能遍历查看竞争对手的交易额。解法是让 Handler 只依赖<strong>受限租户仓储</strong>，由仓储从已验证身份固定绑定 shop_id，查询和更新显式带租户条件，创建强制写租户身份，修改使用字段白名单。缺失身份时拒绝构造仓储。全局 Callback 只能作为补充，不能自动覆盖 Raw/Exec、无 Schema 查询、Join、Preload 或租户字段篡改。</li>
     <li><strong>SSRF（Server-Side Request Forgery，服务端请求伪造）与 DNS 重绑定绕过</strong>：当业务允许商户填写自定义 Webhook 回调地址或抓取外部商品头像 URL（Uniform Resource Locator，统一资源定位符）时，单纯用字符串黑名单拦截 <code>127.0.0.1</code> 或 <code>localhost</code> 很容易被绕过——攻击者可用十进制整数写法 <code>http://2130706433/</code>，或先让自有域名解析到合法公网 IP（Internet Protocol，网际互连协议）骗过应用层校验、1 秒后将记录改指云厂商元数据内网地址 <code>169.254.169.254</code>（即 <strong>DNS Rebinding 重绑定攻击</strong>）。根治方法是在 <code>net.Dialer.Control</code> 中，紧贴操作系统 <code>connect()</code> 真正发起连接前的瞬间校验最终解析出的目标 IP。</li>
   </ul>
 
+  <p><strong>权限边界：</strong>业务包不暴露原始 DB、通用 Table/Raw/Exec/Joins、任意字段更新或 Save；关联表需单独校验租户，跨租户管理操作使用独立鉴权与审计入口。其他租户模型也必须有对应仓储。数据库账号权限与代码依赖检查共同限制绕过；下面只展示订单单表操作，不宣称 ORM 能自动保护所有 SQL。</p>
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 防 IDOR · GORM 全局 Callback 强制注入 shop_id</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 防 IDOR · 显式租户仓储与字段白名单</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-gorm-tenant', this)">复制代码</button>
       </div>
-      <pre class="plop-code-pre" id="code-gorm-tenant"><code><span class="c-cm">// 注册到 GORM Query / Update / Delete 阶段：</span>
-<span class="c-cm">// 业务调 db.WithContext(ctx).First(&amp;order, 10087) 时，自动追加 AND shop_id = 1042</span>
-<span class="c-kw">func</span> <span class="c-fn">registerTenantGuard</span>(db *gorm.DB) {
-    _ = db.Callback().<span class="c-fn">Query</span>().<span class="c-fn">Before</span>(<span class="c-str">"gorm:query"</span>).<span class="c-fn">Register</span>(<span class="c-str">"tenant:guard"</span>, enforceShopScope)
-    _ = db.Callback().<span class="c-fn">Update</span>().<span class="c-fn">Before</span>(<span class="c-str">"gorm:update"</span>).<span class="c-fn">Register</span>(<span class="c-str">"tenant:guard"</span>, enforceShopScope)
-    _ = db.Callback().<span class="c-fn">Delete</span>().<span class="c-fn">Before</span>(<span class="c-str">"gorm:delete"</span>).<span class="c-fn">Register</span>(<span class="c-str">"tenant:guard"</span>, enforceShopScope)
+      <pre class="plop-code-pre" id="code-gorm-tenant"><code>// 需 context、errors、gorm.io/gorm。
+// db 只注入仓储，Handler 不持有 *gorm.DB；其他租户模型各自定义同样受限的仓储。
+// 本例只开放订单的单表操作；不把 Raw/Exec/Table/Joins 或原始 DB 返回给业务层。
+type TenantOrders struct { db *gorm.DB; shopID int64 }
+func NewTenantOrders(ctx context.Context, db *gorm.DB) (*TenantOrders, error) {
+    shopID, ok := ShopIDFromContext(ctx) // 来自验证过的登录态。
+    if !ok || shopID &lt;= 0 { return nil, errors.New("missing tenant identity") }
+    return &amp;TenantOrders{db: db, shopID: shopID}, nil
 }
-
-<span class="c-kw">func</span> <span class="c-fn">enforceShopScope</span>(db *gorm.DB) {
-    <span class="c-kw">if</span> db.Statement.Schema == <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span>
+func (s *TenantOrders) Get(ctx context.Context, id int64) (Order, error) {
+    var order Order
+    err := s.db.WithContext(ctx).Where("id = ? AND shop_id = ?", id, s.shopID).Take(&amp;order).Error
+    return order, err
+}
+func (s *TenantOrders) SetNote(ctx context.Context, id int64, note string) error {
+    // 白名单字段，不接受调用方传 map 更新 shop_id；不要使用 Save 或客户端模型全量覆盖。
+    res := s.db.WithContext(ctx).Model(&amp;Order{}).
+        Where("id = ? AND shop_id = ?", id, s.shopID).Update("note", note)
+    if res.Error != nil { return res.Error }
+    if res.RowsAffected == 0 {
+        // 同值更新在 MySQL 也可能返回 0，回查区分无变化与越权/不存在。
+        _, err := s.Get(ctx, id)
+        return err
     }
-    <span class="c-cm">// 不含 shop_id 字段的全局配置字典表自动放行</span>
-    <span class="c-kw">if</span> _, ok := db.Statement.Schema.FieldsByDBName[<span class="c-str">"shop_id"</span>]; !ok {
-        <span class="c-kw">return</span>
-    }
-    shopID, ok := <span class="c-fn">ShopIDFromContext</span>(db.Statement.Context)
-    <span class="c-kw">if</span> !ok || shopID &lt;= 0 {
-        _ = db.<span class="c-fn">AddError</span>(errors.<span class="c-fn">New</span>(<span class="c-str">"tenant guard: missing shop_id in context"</span>))
-        <span class="c-kw">return</span>
-    }
-    db.Statement.<span class="c-fn">AddClause</span>(clause.Where{
-        Exprs: []clause.Expression{clause.Eq{
-            Column: clause.Column{Table: clause.CurrentTable, Name: <span class="c-str">"shop_id"</span>},
-            Value:  shopID,
-        }},
-    })
+    return nil
+}
+func (s *TenantOrders) Create(ctx context.Context, orderNo string, amountCent int64) error {
+    if amountCent &lt;= 0 { return errors.New("invalid amount") }
+    // 实际金额由服务端定价流程计算；租户字段强制来自仓储绑定身份。
+    return s.db.WithContext(ctx).Create(&amp;Order{
+        ShopID: s.shopID, OrderNo: orderNo, AmountCent: amountCent, Status: "UNPAID",
+    }).Error
 }</code></pre>
     </div>
 
@@ -200,7 +212,7 @@
         </tr>
         <tr>
           <td>商户篡改请求参数查看其他店铺订单</td>
-          <td>从服务端鉴权 Token 提取 <code>shop_id</code> 注入 <code>Context</code> + ORM 全局插件自动追加 <code>WHERE</code></td>
+          <td>从服务端鉴权 Token 提取 <code>shop_id</code> 注入 <code>Context</code> + 受限租户仓储显式追加 <code>WHERE</code></td>
           <td>靠人工 Code Review 检查上百个查询接口极易漏掉某条关联查询</td>
         </tr>
         <tr>
@@ -231,4 +243,6 @@
       <p>切忌因此关掉全局插件。规范做法是在租户包内提供一个显式命名的特权上下文构造函数（例如 <code>ctx = WithCrossTenantAdminReason(ctx, "cron:daily-settlement")</code>），并在 <code>enforceShopScope</code> 中识别该受控标记并记录审计日志；同时通过静态代码扫描规则限制只有定时任务与平台管理包允许调用该特权函数，普通业务 Controller 调用直接编译/CI 报错。</p>
     </div>
   </details>
+<details class="plop-drawer"><summary><span class="plop-drawer-title">4. 全局 Query Callback 自动加 shop_id，就能保证所有 SQL 不越权吗？</span></summary><div class="drawer-body"><p>不能。Raw/Exec、无 Schema 查询、Join/Preload、创建时伪造 shop_id 和更新租户字段都有独立风险。业务层仅依赖受限仓储，仓储绑定鉴权身份、显式约束查询、创建强制租户并限制更新字段；关联与管理操作需单独鉴权审计，业务包不能直接拿原始 DB。</p></div></details>
+
 </div>

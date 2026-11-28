@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用 <code>sony/gobreaker/v2</code> 写出排除客户端参数错与主动取消信号的三态熔断器及多级有损降级链路，分清四种限流算法的适用场景，并独立写出支持预扣与差额退还的 Redis Lua 原子令牌桶。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用 <code>sony/gobreaker/v2</code> 写出排除客户端参数错与主动取消信号的三态熔断器及多级有损降级链路，分清四种限流算法的适用场景，并独立写出支持预约去重与实耗结算的 Redis Lua 原子令牌桶。
 </div>
 
 <!-- 03.1 · 熔断器三态流转、4xx 错误过滤与多级降级闭环 -->
@@ -28,7 +28,7 @@
   <!-- Editorial SVG 4: Circuit Breaker State Machine -->
   <figure style="margin:14px 0 16px;">
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
-      <svg viewBox="0 0 880 328" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="cb-sm-title cb-sm-desc">
+      <svg viewBox="0 0 880 328" style="width:100%; min-width:880px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="cb-sm-title cb-sm-desc">
         <title id="cb-sm-title">熔断器三态流转与错误过滤状态机图</title>
         <desc id="cb-sm-desc">展示熔断器在关闭态（Closed）仅统计 5xx 与网络超时并忽略 400/404 业务错，样本满 20 次且失败率超 50% 时跳入打开态（Open）零耗时走降级，冷却 20s 后进入半开态（Half-Open）放行 3 个探针决定恢复或重开。</desc>
         <defs>
@@ -178,13 +178,13 @@
         <tr>
           <td><strong>2. 滑动时间窗口</strong><br><span style="font-size:11px;">(Sliding Window)</span></td>
           <td>Redis ZSET（Sorted Set，有序集合）存每次请求毫秒戳，空间 <code>O(N)</code>；或内存分桶环形数组 <code>O(桶数)</code></td>
-          <td>精确卡死任意滚动窗口上限</td>
+          <td>逐请求日志可精确；分桶为时间粒度近似</td>
           <td>ZSET 方案在高 QPS（Queries Per Second，每秒查询率）下极占内存</td>
           <td>低频高精度防刷（如每手机号每小时最多发 5 条验证码短信）</td>
         </tr>
         <tr>
           <td><strong>3. 漏桶算法</strong><br><span style="font-size:11px;">(Leaky Bucket)</span></td>
-          <td>请求进队列缓冲，以恒定速率流出处理，空间 <code>O(1)</code></td>
+          <td>请求进有界队列，以恒定速率流出处理，空间 <code>O(队列容量)</code>（仅计量型漏桶可 O(1)）</td>
           <td><strong>不支持突发流出</strong>（强行削成直线）</td>
           <td>本身闲置时遇到合理小波峰也要排队等待</td>
           <td>调用严格限制固定速率的老旧第三方银行/清结算网关</td>
@@ -201,57 +201,78 @@
   </div>
 
   <p>
-    <strong>单机 vs 分布式怎么配合？</strong>如果是保护本实例 CPU 与内存不被打满，直接用 Go 官方扩展库 <code>golang.org/x/time/rate.NewLimiter(rate.Limit(500), 1000)</code> 纯内存判断即可（纳秒级开销，零网络往返）。如果是跨 10 个实例限制“某商户每分钟最多消耗 60,000 个计费单元或 TPM（Tokens Per Minute，每分钟 Token 消耗上限）”，且请求发出去前只知道预估消耗、流结束后才知道真实消耗，生产中采用<strong>「请求前按预估上限原子预扣（Reserve）→ 结束后按差额退还（Reconcile）」</strong>两阶段 Lua 脚本（兼容 <code>Redis 6.2+ / 7.x</code>）：
+    <strong>单机 vs 分布式怎么配合？</strong>如果是保护本实例 CPU 与内存不被打满，直接用 Go 官方扩展库 <code>golang.org/x/time/rate.NewLimiter(rate.Limit(500), 1000)</code> 纯内存判断即可（纳秒级开销，零网络往返）。如果是跨 10 个实例限制“某商户长期按每分钟 60,000 单元补充、另设 burst 容量（不是任意滚动分钟硬上限；TPM 策略以供应商契约为准）”，且请求发出去前只知道预估消耗、流结束后才知道真实消耗，生产中采用<strong>「按唯一 request_id 预扣（Reserve）→ 以最终实耗幂等结算（Settle）」</strong>两阶段 Lua 脚本（兼容 <code>Redis 6.2+ / 7.x</code>）：
   </p>
 
   <div class="plop-code-box">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-redis"></use></svg> Redis 7.x Lua · 使用服务端统一时钟 + 支持预扣与差额退还的原子令牌桶</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-redis"></use></svg> Redis 7.x Lua · 使用服务端统一时钟 + 支持预约去重与实耗结算的原子令牌桶</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-lua-bucket', this)">复制 Lua 脚本</button>
     </div>
-    <pre class="plop-code-pre" id="code-lua-bucket"><code><span class="c-cm">-- KEYS[1]: rate:quota:{shop_id}</span>
-<span class="c-cm">-- ARGV[1]: capacity (桶最大突发容量, 如 60000)</span>
-<span class="c-cm">-- ARGV[2]: refill_per_ms (每毫秒补充速率, 如 60000/60000 = 1.0/ms)</span>
-<span class="c-cm">-- ARGV[3]: delta (正数 = 请求前预扣额度; 负数 = 结束后多退少补差额, 如预扣 4000 实耗 1200 则传 -2800)</span>
-
-<span class="c-kw">local</span> capacity = <span class="c-fn">tonumber</span>(ARGV[1])
-<span class="c-kw">local</span> rate     = <span class="c-fn">tonumber</span>(ARGV[2])
-<span class="c-kw">local</span> delta    = <span class="c-fn">tonumber</span>(ARGV[3])
-
-<span class="c-cm">-- 直接读取 Redis 服务端时钟，消除多台业务机器 NTP 时钟偏移造成的令牌计算错乱</span>
-<span class="c-kw">local</span> redis_time = redis.<span class="c-fn">call</span>(<span class="c-str">'TIME'</span>)
-<span class="c-kw">local</span> now_ms = <span class="c-fn">tonumber</span>(redis_time[1]) * 1000 + math.<span class="c-fn">floor</span>(<span class="c-fn">tonumber</span>(redis_time[2]) / 1000)
-
-<span class="c-kw">local</span> data    = redis.<span class="c-fn">call</span>(<span class="c-str">'HMGET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, <span class="c-str">'last_ms'</span>)
-<span class="c-kw">local</span> tokens  = <span class="c-fn">tonumber</span>(data[1]) <span class="c-kw">or</span> capacity
-<span class="c-kw">local</span> last_ms = <span class="c-fn">tonumber</span>(data[2]) <span class="c-kw">or</span> now_ms
-
-<span class="c-cm">-- 1. 惰性补充令牌：按距上次访问流逝的毫秒数补齐，上限不超过桶容量 capacity</span>
-<span class="c-kw">local</span> elapsed = math.<span class="c-fn">max</span>(0, now_ms - last_ms)
-tokens = math.<span class="c-fn">min</span>(capacity, tokens + elapsed * rate)
-
-<span class="c-cm">-- 2. 结算退还阶段（delta &lt;= 0）：将多预扣的额度退回桶内（封顶不超过 capacity）</span>
-<span class="c-kw">if</span> delta &lt;= 0 <span class="c-kw">then</span>
-  tokens = math.<span class="c-fn">min</span>(capacity, tokens - delta)
-  redis.<span class="c-fn">call</span>(<span class="c-str">'HSET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, tokens, <span class="c-str">'last_ms'</span>, now_ms)
-  redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[1], 120000)
-  <span class="c-kw">return</span> {1, math.<span class="c-fn">floor</span>(tokens), 0}
-<span class="c-kw">end</span>
-
-<span class="c-cm">-- 3. 预扣拦截阶段（delta &gt; 0）：余量不足时精确返回还需等待多少毫秒，供外层写入 Retry-After 头</span>
-<span class="c-kw">if</span> tokens &lt; delta <span class="c-kw">then</span>
-  <span class="c-kw">local</span> retry_after_ms = math.<span class="c-fn">ceil</span>((delta - tokens) / rate)
-  redis.<span class="c-fn">call</span>(<span class="c-str">'HSET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, tokens, <span class="c-str">'last_ms'</span>, now_ms)
-  redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[1], 120000)
-  <span class="c-kw">return</span> {0, math.<span class="c-fn">floor</span>(tokens), retry_after_ms}
-<span class="c-kw">end</span>
-
-tokens = tokens - delta
-redis.<span class="c-fn">call</span>(<span class="c-str">'HSET'</span>, KEYS[1], <span class="c-str">'tokens'</span>, tokens, <span class="c-str">'last_ms'</span>, now_ms)
-redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[1], 120000)
-<span class="c-kw">return</span> {1, math.<span class="c-fn">floor</span>(tokens), 0}</code></pre>
+    <pre class="plop-code-pre" id="code-lua-bucket"><code>-- KEYS[1]=rate:quota:{shop_id}; KEYS[2]=rate:reservation:{shop_id}:request_id
+-- 两个 Key 使用同一 Redis Cluster hash tag。request_id 必须按业务请求唯一，禁止复用。
+-- ARGV: op(reserve/settle), capacity, refill_per_ms, amount, lease_ms, dedupe_ms
+-- reserve.amount=最大预估；settle.amount=最终实耗（不是差额）。
+-- 返回 {allowed, remaining, retry_ms, duplicate}；retry_ms=-1 表示不可按等待解决。
+local op = ARGV[1]
+local cap, rate, amount = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+local lease, dedupe = tonumber(ARGV[5]), tonumber(ARGV[6])
+if (op ~= 'reserve' and op ~= 'settle') or not cap or cap &lt;= 0 or
+   not rate or rate &lt;= 0 or not amount or amount &lt; 0 or amount ~= math.floor(amount) or
+   not lease or lease &lt;= 0 or not dedupe or dedupe &lt; lease then
+  return redis.error_reply('invalid quota arguments')
+end
+local t = redis.call('TIME')
+local now = tonumber(t[1])*1000 + math.floor(tonumber(t[2])/1000)
+local b = redis.call('HMGET', KEYS[1], 'tokens', 'last_ms')
+local tokens = tonumber(b[1]) or cap
+local last = tonumber(b[2]) or now
+-- Redis TIME 也可能回拨；不把 last_ms 往回写，避免后续重复补充。
+now = math.max(now, last)
+tokens = math.min(cap, tokens + (now-last)*rate)
+local function save_bucket()
+  redis.call('HSET', KEYS[1], 'tokens', tokens, 'last_ms', now)
+  -- 至少保留到恢复满桶且所有在途预约过期；不能固定写死两分钟。
+  redis.call('PEXPIRE', KEYS[1], math.ceil(math.max(0, cap-tokens)/rate) + lease + 1000)
+end
+local status = redis.call('HGET', KEYS[2], 'status')
+if op == 'reserve' then
+  if status then
+    local old = redis.call('HMGET', KEYS[2], 'reserved', 'expires_ms')
+    if tonumber(old[1]) ~= amount then return redis.error_reply('reservation conflict') end
+    if status ~= 'reserved' or now &gt; tonumber(old[2]) then return {0, math.floor(tokens), -1, 1} end
+    return {1, math.floor(tokens), 0, 1} -- 调用方不能因此再启动一份外部工作。
+  end
+  if amount &gt; cap then return {0, math.floor(tokens), -1, 0} end
+  if tokens &lt; amount then
+    save_bucket()
+    return {0, math.floor(tokens), math.ceil((amount-tokens)/rate), 0}
+  end
+  tokens = tokens - amount
+  redis.call('HSET', KEYS[2], 'status', 'reserved', 'reserved', amount, 'expires_ms', now+lease)
+  redis.call('PEXPIRE', KEYS[2], dedupe)
+else
+  if not status then return redis.error_reply('unknown reservation: reconcile offline') end
+  if status == 'settled' then
+    if tonumber(redis.call('HGET', KEYS[2], 'actual')) ~= amount then
+      return redis.error_reply('settlement conflict')
+    end
+    return {1, math.floor(tokens), 0, 1} -- 相同结算重复到达，不再退款/扣款。
+  end
+  if now &gt; tonumber(redis.call('HGET', KEYS[2], 'expires_ms')) then
+    return redis.error_reply('expired reservation: reconcile offline')
+  end
+  local reserved = tonumber(redis.call('HGET', KEYS[2], 'reserved'))
+  -- 实耗超预估也必须记账，允许负债；不能因令牌不足拒记已经发生的消耗。
+  tokens = math.min(cap, tokens + reserved - amount)
+  redis.call('HSET', KEYS[2], 'status', 'settled', 'actual', amount)
+  redis.call('PEXPIRE', KEYS[2], dedupe)
+end
+save_bucket()
+return {1, math.floor(tokens), 0, 0}</code></pre>
   </div>
 
+  <p><strong>结算契约：</strong>最大工作时长必须小于预约租期（如 120s），去重记录保留时间应覆盖所有重试（如 24h）。重复 reserve 返回 duplicate=1 时不得重新执行外部工作；重复 settle 只确认原结果。超预估实耗记为负债；未知或过期预约不自动退款，进入持久化对账。Redis 去重记录有期限，业务账本必须防止过期 request_id 被重新使用。脚本用于流量配额，财务计费另用持久化账本。不同套餐变更应先对账再切换参数。</p>
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:12px 0 16px;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>① Sentinel 等本地组件不用 ZSET 怎么实现内存恒定的高精度滑动窗口？② 当单个热门商品限流 Key 达到 20 万 QPS 打满单台 Redis 分片时怎么拆分？详见 <a href="principles.html#ring-window">《核心原理篇 · 01.1 环形分桶滑动窗口》</a> 与 <a href="principles.html#gcra-clock">《01.2 GCRA 算法与本地批量预取配额》</a>。
   </p>
@@ -272,7 +293,9 @@ redis.<span class="c-fn">call</span>(<span class="c-str">'PEXPIRE'</span>, KEYS[
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">3. 如果用作分布式限流的 Redis 集群自身突然发生主从切换短暂不可用（报错 <code>connection refused</code>），网关限流中间件应该全部拒单（Fail-Closed）还是降级放行（Fail-Open）？</span></summary>
     <div class="drawer-body">
-      <p>常规用户请求应采用<strong>「降级转为本机内存令牌桶限流（受控 Fail-Open）」</strong>：如果 Redis 一抖动网关就把全站流量全部报 500 拦死，原本用于保护系统的限流组件反而成了单点故障源；完全不限流裸放又有风险，因此在捕获 Redis 超时（设 <code>30~50ms</code> 极短超时）后立即退化到进程内的 <code>rate.Limiter</code>（按 <code>全局配额 / 实例数</code> 兜底）是最稳妥的工程实践。</p>
+      <p>常规用户请求应采用<strong>「降级转为本机内存令牌桶限流（受控 Fail-Open）」</strong>：如果 Redis 一抖动网关就把全站流量全部报 500 拦死，原本用于保护系统的限流组件反而成了单点故障源；完全不限流裸放又有风险，因此在捕获 Redis 超时（设 <code>30~50ms</code> 极短超时）后立即退化到进程内的 <code>rate.Limiter</code>保护实例总量；需要严格商户配额时应拒绝、使用按租户本地桶或预分配配额，不能以共享本地桶承诺全局限额。实例扩缩容也需重新分配预算。</p>
     </div>
   </details>
+<details class="plop-drawer"><summary><span class="plop-drawer-title">4. 配额结算超时后重发，会不会把退款加两遍？</span></summary><div class="drawer-body"><p>不得直接重放负差额。使用同一预约 ID 提交最终实耗，Lua 将 reserved 原子改为 settled；相同结算重复到达只确认结果，不重复加减令牌，实耗不同报冲突。超预估记负债，未知/过期预约进入持久化对账；TTL 至少覆盖回满时间与在途租期，去重期覆盖所有重试。</p></div></details>
+
 </div>

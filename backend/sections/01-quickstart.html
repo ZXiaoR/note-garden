@@ -76,7 +76,7 @@
     appMux := http.<span class="c-fn">NewServeMux</span>()
     appMux.<span class="c-fn">HandleFunc</span>(<span class="c-str">"GET /order-preview"</span>, handlePreview)
     fmt.<span class="c-fn">Println</span>(<span class="c-str">"靶场已就绪 -> http://127.0.0.1:9090/order-preview?mode=bad 或 mode=good"</span>)
-    _ = http.<span class="c-fn">ListenAndServe</span>(<span class="c-str">"127.0.0.1:9090"</span>, appMux)
+    _ = http.<span class="c-fn">ListenAndServe</span>(<span class="c-str">":9090"</span>, appMux)
 }
 
 <span class="c-kw">func</span> <span class="c-fn">handlePreview</span>(w http.ResponseWriter, r *http.Request) {
@@ -133,12 +133,13 @@ docker run --rm -it -v <span class="c-str">"$PWD:/app"</span> -w /app -p 9090:90
 <span class="c-cm"># 终端 2：同时发起 30 个并发请求打向 bad 模式（无超时）</span>
 seq 1 30 | xargs -n1 -P30 -I{} curl -s <span class="c-str">"http://127.0.0.1:9090/order-preview?mode=bad"</span> | sort | uniq -c
 <span class="c-cm"># 实测输出：</span>
-<span class="c-cm">#  10 503 连接池已耗尽 (当前堆积在途请求=30)  <-- 前 20 个占死槽位 8s，后 10 个立刻报 503</span>
+<span class="c-cm">#  10 503 连接池已耗尽 (在途计数随调度变化)  <-- 前 20 个占死槽位 8s，后 10 个等待约 200ms 后报 503</span>
 <span class="c-cm">#  20 200 OK [bad] 耗时 8s 完成</span>
 
 <span class="c-cm"># 终端 2：同样 30 并发（甚至再发第二波）打向 good 模式（500ms 超时 + 降级）</span>
 seq 1 30 | xargs -n1 -P30 -I{} curl -s <span class="c-str">"http://127.0.0.1:9090/order-preview?mode=good"</span> | head -n 5
-<span class="c-cm"># 实测输出：500ms 内全部快速返回 200 OK（启用默认运费兜底），核心下单流程零 503</span></code></pre>
+<span class="c-cm"># 典型结果：20 个 200（约 500ms 降级），10 个 503（约 200ms 被准入保护拒绝）。
+# 超时缩短占槽时间，提高后续持续流量吞吐；不会让超过并发容量的瞬时洪峰全部成功。</span></code></pre>
       </div>
 
       <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
@@ -146,7 +147,7 @@ seq 1 30 | xargs -n1 -P30 -I{} curl -s <span class="c-str">"http://127.0.0.1:909
         <ol style="margin:0; padding-left:18px; font-size:13px; line-height:1.68; color:var(--plop-ink-text);">
           <li><strong>永远不要调裸包级函数 <code>http.Get</code></strong>：它底层使用的 <code>http.DefaultClient.Timeout</code> 默认值是 <code>0</code>（永不超时），且 <code>MaxIdleConnsPerHost</code> 只有 <code>2</code>，高并发下既容易卡死又会频繁断连重握。</li>
           <li><strong>不要持着数据库事务/连接去调外部 HTTP</strong>：示例里为了演示资源霸占将信号量放在了外层；真实代码里（见 <a href="#three-questions">04.1</a>）必须在开启数据库事务之前或提交之后再调外部网络接口。</li>
-          <li><strong>读完并关闭 <code>resp.Body</code></strong>：每次成功拿到 HTTP 响应后执行 <code>io.Copy(io.Discard, resp.Body)</code> 再 <code>Close()</code>，底层 TCP（Transmission Control Protocol，传输控制协议）长连接才能安全归还连接池复用。</li>
+          <li><strong>读完并关闭 <code>resp.Body</code></strong>：每次拿到响应都要 <code>Close()</code>；正常短响应读到 EOF 有利于 HTTP/1.1 复用，错误/超大/慢响应应在时间和字节预算内处理，必要时直接取消并关闭。只有满足复用条件时，HTTP/1.1 连接才会回池。</li>
         </ol>
         <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
           <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么不把 <code>resp.Body</code> 剩余字节读空就调 <code>Close()</code>，Go 标准库会直接废弃这条 TCP 连接？详见 <a href="principles.html#transport-pool">《核心原理篇 · 02.2 Go Transport 连接归还状态机》</a>。
@@ -194,7 +195,7 @@ seq 1 30 | xargs -n1 -P30 -I{} curl -s <span class="c-str">"http://127.0.0.1:909
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">1. 在每次请求处理的 <code>handlePreview</code> 函数内部现场写 <code>client := &amp;http.Client{Timeout: 500 * time.Millisecond}</code> 可以吗？</span></summary>
     <div class="drawer-body">
-      <p><strong>不可以，会导致严重的套接字与临时端口泄漏。</strong><code>http.Client</code> 内部的 <code>Transport</code> 维护着跨请求复用的长连接池；如果每次请求都 <code>new</code> 一个新的 <code>http.Client</code> / <code>http.Transport</code>，连接池完全失效，每次调用都要重新走 TCP 三次握手与 TLS（Transport Layer Security，传输层安全协议）握手，高并发下几秒内就会把宿主机临时端口占满（大量 <code>TIME_WAIT</code>）。正确做法是将配置好的 <code>*http.Client</code> 定义为包级或依赖注入全局单例复用，每个请求单独传 <code>context.WithTimeout</code>。</p>
+      <p><strong>应复用 Client，尤其要复用 Transport。</strong>仅创建 <code>&amp;http.Client{Timeout: ...}</code> 且不指定 Transport 时，仍会共享 <code>http.DefaultTransport</code>，不会仅因此产生独立连接池。但若每次同时创建新 Transport，就会失去跨请求连接复用并增加握手、连接与端口压力。正确做法是将配置好的 <code>*http.Client</code> 定义为包级或依赖注入全局单例复用，每个请求单独传 <code>context.WithTimeout</code>。</p>
     </div>
   </details>
   <details class="plop-drawer">
