@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>直接复用经过生产验证的本地中间件全家桶、Go / Node.js / 前端 SPA 标准 <code>Dockerfile</code>、全栈内网防扫库编排、Mac 跨架构构建命令以及服务器磁盘爆满急救方案。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>掌握并按项目验证适用条件的本地中间件全家桶、Go / Node.js / 前端 SPA 标准 <code>Dockerfile</code>、全栈内网防扫库编排、Mac 跨架构构建命令以及服务器磁盘爆满急救方案。
 </div>
 
 <!-- 06.1 · 本地后端开发中间件一键全家桶（MySQL + Redis + Kafka） -->
@@ -18,7 +18,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 06.1 本地开发中间件全家桶：一行命令拉起 MySQL + Redis + Kafka</h3>
 
   <p>
-    <strong>业务需求</strong>：新换一台电脑或拉取电商/社区项目跑本地联调时，需要同时用到 <a href="../mysql/index.html">MySQL</a>、<a href="../redis/index.html">Redis</a> 和 <a href="../mq/index.html">Kafka 消息队列</a>。把下面这份 <code>dev-infra/compose.yaml</code> 存下来，以后任何项目只需敲一行 <code>docker compose up -d</code> 即可在 15 秒内全部就绪：
+    <strong>业务需求</strong>：新换一台电脑或拉取电商/社区项目跑本地联调时，需要同时用到 <a href="../mysql/index.html">MySQL</a>、<a href="../redis/index.html">Redis</a> 和 <a href="../mq/index.html">Kafka 消息队列</a>。把下面这份 <code>dev-infra/compose.yaml</code> 存下来，以后任何项目只需敲一行 <code>docker compose up -d</code> 即可统一启动；首次拉镜像、数据库初始化与服务就绪耗时取决于环境：
   </p>
 
   <div class="wb-grid-2">
@@ -66,7 +66,7 @@
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 关键细节与常见坑</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.66; color:var(--plop-ink-text);">
         <li><strong>为什么端口写成 <code>127.0.0.1:3306:3306</code> 而不是 <code>3306:3306</code>？</strong>只写 <code>3306:3306</code> 等同于 <code>0.0.0.0:3306:3306</code>——你在咖啡厅连公共 Wi-Fi 时，局域网里的其他人也能直接扫到你的测试数据库端口！加上 <code>127.0.0.1:</code> 仅允许本机回环访问，安全得多。</li>
-        <li><strong>平时不写代码时怎么省内存？</strong>敲 <code>docker compose stop</code> 即可暂停释放全部内存，下次敲 <code>docker compose start</code> 2 秒恢复且数据全在。</li>
+        <li><strong>平时不写代码时怎么省内存？</strong>敲 <code>docker compose stop</code> 可停止容器进程并释放其占用的内存；下次敲 <code>docker compose start</code> 启动原容器，挂载卷中的数据保留，就绪耗时取决于服务。</li>
       </ul>
       <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
         <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong><code>0.0.0.0</code> 与 <code>127.0.0.1</code> 端口绑定在内核 NAT 表上有何区别？详见 <a href="principles.html#iptables-nat">《核心原理篇 · 03.2 iptables DNAT 端口转发》</a>。
@@ -282,53 +282,69 @@
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> disk_rescue.sh · 先查谁占了空间，再针对性无损释放</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> disk_rescue.sh · 先定位占用，再确认清理范围</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-disk', this)">复制命令</button>
       </div>
-      <pre class="plop-code-pre" id="code-sc-disk"><code><span class="c-cm"># 1. 一眼看清是镜像、容器、数据卷还是 BuildKit 构建缓存吃满了磁盘</span>
-<span class="c-fn">docker</span> <span class="c-kw">system df</span>
+      <pre class="plop-code-pre" id="code-sc-disk"><code><span class="c-cm"># 1. 先检查文件系统空间、inode、Docker 对象与实际日志路径</span>
+<span class="c-cm"># 以下宿主机命令适用于原生 Linux Engine；Desktop 的数据在 Linux 虚拟机内</span>
+df -h
+df -i
+<span class="c-fn">docker</span> system df -v
+<span class="c-fn">docker</span> ps -a --size
+<span class="c-fn">docker</span> inspect --format '{{.LogPath}}' api
+sudo lsof +L1   # lsof 已安装时，查找已删除但仍被进程打开的文件
 
-<span class="c-cm"># 2. 清理所有无用的停止容器、未引用网络、悬空镜像与过期构建缓存（绝不触碰运行中容器与 Volume 数据卷）</span>
-<span class="c-fn">docker</span> <span class="c-kw">system prune</span> <span class="c-flag">-f</span>
-<span class="c-fn">docker</span> <span class="c-kw">builder prune</span> <span class="c-flag">-f</span>
+<span class="c-cm"># 2. 先用 docker logs / docker cp 导出需要保留的日志和文件</span>
+<span class="c-cm"># 确认停止容器不再需要后，逐个删除指定容器（此处不提供全局强制清理）</span>
+<span class="c-cm"># docker rm 已确认可删除的容器名</span>
+<span class="c-cm"># 如需清理构建缓存，先评估重建成本，再执行交互式命令</span>
+<span class="c-cm"># docker builder prune</span>
 
-<span class="c-cm"># 3. 如果 docker system df 没占多少，但 /var/lib/docker 依然有 100GB，</span>
-<span class="c-cm">#    99% 是某个没配日志轮转的容器打出了几十 GB 的 *-json.log！揪出大日志并在线截断清空：</span>
-<span class="c-fn">sudo</span> <span class="c-fn">du</span> <span class="c-flag">-sh</span> /var/lib/docker/containers/*/*-json.log | <span class="c-fn">sort</span> <span class="c-flag">-hr</span> | <span class="c-fn">head</span> <span class="c-flag">-n</span> <span class="c-num">5</span>
-<span class="c-cm"># 【注意】严禁直接 rm 正在被 dockerd 打开的日志文件（空间不会释放），必须用 truncate 置零：</span>
-<span class="c-fn">sudo</span> <span class="c-fn">truncate</span> <span class="c-flag">-s</span> <span class="c-num">0</span> /var/lib/docker/containers/&lt;容器长ID&gt;/&lt;容器长ID&gt;-json.log</code></pre>
+<span class="c-cm"># 3. 处理异常大日志：为该服务补齐 logging.options 后，在维护窗口重建</span>
+<span class="c-cm"># 先确认数据目录已持久化并完成备份；重建会丢失容器可写层</span>
+<span class="c-cm"># docker compose up -d --no-deps --force-recreate api</span>
+<span class="c-cm"># 重建后核验实际配置与日志</span>
+<span class="c-cm"># docker inspect --format '{{json .HostConfig.LogConfig}}' 容器名</span>
+<span class="c-cm"># docker compose logs --tail 50 api</span></code></pre>
     </div>
 
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
-      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 为什么直接 <code>rm</code> 大日志文件磁盘还是 100%？</div>
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 已删除日志的句柄与轮转配置生效范围</div>
       <p style="margin:0; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
-        Linux 文件系统中，只要后台 <code>dockerd</code> 进程还持有该日志文件的打开文件描述符（File Descriptor），执行 <code>rm</code> 只是删掉了目录项链接，磁盘物理块并不会释放（直到重启容器或重启 Docker）。而使用 <strong><code>truncate -s 0</code></strong> 直接把原文件长度截断为 0 字节，无需重启容器即可在 1 秒内把几十 GB 磁盘空间立刻归还给操作系统！止血后记得补上 <code>07.3</code> 的日志轮转配置治本。
+        Linux 中，文件被 <code>rm</code> 后，只要仍有打开的文件描述符且链接数为 0，磁盘块就不会释放。此时再 <code>truncate</code> 原路径只会操作新文件，不能清空已删除的旧 inode。先用 <code>lsof +L1</code> 定位持有者，在维护窗口让相关容器或进程关闭句柄并验证空间回收；不要为了一个容器直接重启整个 Docker。Docker 官方建议避免用外部工具直接修改 <code>json-file</code> 文件，可能干扰日志系统。补上轮转配置后要重建目标容器；只改 <code>daemon.json</code> 不会追溯更新已有容器。清理会丢失日志或可写层文件，先保留排障证据并确认数据持久化。
       </p>
     </div>
   </div>
 </div>
 
-<!-- 06.8 · 单机生产发版更新与 10 秒紧急回滚 -->
+<!-- 06.8 · 单机生产发版更新与版本回滚 -->
 <div class="wb-card" id="sc-rollout" style="background:var(--plop-paper);">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.8 · 单机生产发布SOP：基于不可变版本 Tag 的更新与 10 秒一键回退</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.8 单机生产发版更新与 10 秒快速回滚</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.8 · 单机生产发布SOP：基于固定版本的重建更新与回滚前提</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.8 单机生产发版更新与版本回滚</h3>
 
   <div class="plop-code-box" style="margin-bottom:16px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> deploy_rollback.sh · compose.yaml 引用 APP_TAG 变量实现秒级发版与回退</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> deploy_rollback.sh · compose.yaml 引用 APP_TAG 变量切换版本并检查就绪</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-rollout', this)">复制命令</button>
     </div>
-    <pre class="plop-code-pre" id="code-sc-rollout"><code><span class="c-cm"># 在 compose.yaml 中将业务镜像写为：image: registry.example.com/team/api:${APP_TAG:-v1.2.0}</span>
+    <pre class="plop-code-pre" id="code-sc-rollout"><code><span class="c-cm"># 在 compose.yaml 中设置：image: registry.example.com/team/api:${APP_TAG:-v1.2.0}</span>
+<span class="c-cm"># 为 api 配置实际可执行的 healthcheck；--wait 才能依据探针等待健康</span>
+<span class="c-cm"># 标签需由仓库策略禁止覆盖；严格复现也可使用 image@sha256:摘要</span>
 
-<span class="c-cm"># 1. 发版 v1.3.0：先提前 pull 新镜像（下载期间旧容器照常对外服务，停机窗口缩短到 1 秒内！）</span>
+<span class="c-cm"># 1. 先下载，再重建（单副本会中断，耗时取决于退出、启动和就绪过程）</span>
+<span class="c-cm"># 在项目目录执行，确认本次只更新 api</span>
 <span class="c-kw">export</span> APP_TAG=v1.3.0
-<span class="c-fn">docker</span> <span class="c-kw">compose pull</span> api
-<span class="c-fn">docker</span> <span class="c-kw">compose up</span> <span class="c-flag">-d</span> <span class="c-flag">--no-deps</span> api
+<span class="c-fn">docker</span> compose pull api &amp;&amp; docker compose up -d --no-deps --wait --wait-timeout 120 api
+<span class="c-cm"># 确认上一步成功，再检查日志、外部健康接口和关键业务链路</span>
+<span class="c-fn">docker</span> compose ps api
+<span class="c-fn">docker</span> compose logs --tail 50 api
 
-<span class="c-cm"># 2. 万一上线发现 v1.3.0 有严重 Bug，因本地仍缓存着上一版镜像，切回版本号 2 秒完成回滚：</span>
+<span class="c-cm"># 2. 只有旧版兼容当前数据结构、配置和外部协议时，才切回旧镜像</span>
+<span class="c-cm"># 先确认旧镜像仍可获取，再执行；健康探针不能替代业务验收</span>
 <span class="c-kw">export</span> APP_TAG=v1.2.0
-<span class="c-fn">docker</span> <span class="c-kw">compose up</span> <span class="c-flag">-d</span> <span class="c-flag">--no-deps</span> api</code></pre>
+<span class="c-fn">docker</span> compose pull api &amp;&amp; docker compose up -d --no-deps --wait --wait-timeout 120 api
+<span class="c-cm"># 将验收通过的 APP_TAG 同步到部署环境或 .env，避免下次回退到默认值</span></code></pre>
   </div>
 
   <h4 id="quiz-06" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
@@ -347,7 +363,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">3. 发版时为什么推荐先单独敲 <code>docker compose pull api</code> 下好新镜像，再敲 <code>docker compose up -d api</code>？</span></summary>
     <div class="drawer-body">
-      <p>如果新镜像有 300 MB、网络下载要 40 秒，先 <code>pull</code> 可以保证下载全程旧容器毫发无损继续处理线上请求，随后 <code>up -d</code> 只需花不到 1 秒完成旧停新起切换，把单机更新闪断缩到最短。</p>
+      <p>提前 <code>pull</code> 可把镜像下载与容器重建分开，下载阶段旧容器继续运行；<code>up</code> 对有变更的服务执行停止并重建，单副本仍有停机窗口。<code>--wait</code> 配合有效的健康检查可等待新版本就绪，但不会自动回滚。需要低中断发布时，应增加副本或采用蓝绿部署并通过网关切流；数据库迁移需保持前后版本兼容，镜像回滚不会自动还原数据。</p>
     </div>
   </details>
 </div>

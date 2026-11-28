@@ -55,7 +55,7 @@
           <span class="c-fn">memory:</span> <span class="c-str">1024M</span>
         <span class="c-kw">reservations:</span>
           <span class="c-fn">memory:</span> <span class="c-str">256M</span>
-    <span class="c-cm"># 2. 限制单容器日志最多保留 3 个 50MB 文件（总上限 150MB，永不爆盘！）</span>
+    <span class="c-cm"># 2. 限制单容器日志最多保留 3 个 50MB 文件（约 150MB 的日志预算；仍需监控整机磁盘与其他数据）</span>
     <span class="c-kw">logging:</span>
       <span class="c-fn">driver:</span> <span class="c-str">"json-file"</span>
       <span class="c-kw">options:</span>
@@ -68,8 +68,8 @@
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 两个与资源限额相关的隐蔽坑</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.66; color:var(--plop-ink-text);">
-        <li><strong>容器内调 <code>os.cpus()</code> 或读 <code>/proc/meminfo</code> 看到的仍是宿主机规格！</strong>在 64 核 128G 宿主机上开一个限制了 <code>1 核 1G</code> 的容器，旧代码如果按 <code>os.cpus().length</code> 起 64 个工作进程，会瞬间挤爆内存与上下文切换。现代 Node 20+/Go 1.19+/JDK 17+ 运行时自身已自动读取 Cgroups 限额，但手写集群逻辑切忌盲信 <code>os.cpus()</code>（Node 可用 <code>os.availableParallelism()</code>）。</li>
-        <li><strong>语言堆上限预留 20%~25% 余量</strong>：若容器设 <code>memory: 1024M</code>，Node.js 建议配 <code>NODE_OPTIONS="--max-old-space-size=768"</code>（Go 设 <code>GOMEMLIMIT=800MiB</code>），让语言自身的垃圾回收器（GC）在触碰内核 <code>1024M</code> 死亡红线前主动回收内存。</li>
+        <li><strong>CPU 并行度与内存上限要分别核验。</strong><code>os.cpus()</code> 与 <code>/proc/meminfo</code> 通常反映宿主机信息。Go 1.25 起可按 Cgroups CPU 配额调整默认 <code>GOMAXPROCS</code>（还受程序 Go 版本、GODEBUG 与显式设置影响）；更早版本可显式配置或使用 automaxprocs。Go 1.19 引入的 <code>GOMEMLIMIT</code> 是需主动设置的软内存限制，不会自动读取容器内存上限。Node 的 <code>os.availableParallelism()</code> 在 Linux 主要依据 CPU affinity，不能直接等同于 <code>--cpus</code> 配额，Cluster/PM2 工作进程数应结合实配额度明确设置。JDK、Node 的容器内存感知也需核对具体版本与 Cgroups 支持。</li>
+        <li><strong>语言堆上限预留 20%~25% 余量</strong>：若容器设 <code>memory: 1024M</code>，Node.js 建议配 <code>NODE_OPTIONS="--max-old-space-size=768"</code>（Go 设 <code>GOMEMLIMIT=800MiB</code>），让语言自身的垃圾回收器（GC）提前尝试回收内存。这个比例只是起点，需要按实际 RSS、Buffer 和堆外内存压测调整；<code>GOMEMLIMIT</code> 是软限制，不能保证不发生 OOM。</li>
       </ul>
       <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
         <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>CPU 平均使用率才 30%，为什么设了 <code>cpus: "1.0"</code> 后接口 P99 延迟偶尔出现百毫秒毛刺？详见 <a href="principles.html#cfs-oom">《核心原理篇 · 01.1 Cgroups CFS 周期节流》</a>。
@@ -85,11 +85,11 @@
   <h3 id="prod-graceful"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 07.3 日志轮转防爆盘与 07.4 <code>PID 1</code> 优雅停机规范</h3>
 
   <ul>
-    <li><strong>容器内应用不要自己往磁盘写滚动日志文件</strong>：容器化标准实践是将日志直接打印到标准输出/标准错误（<code>stdout / stderr</code>），由 Docker 日志驱动统一收集并配置 <code>max-size: "50m"</code> + <code>max-file: "3"</code> 自动轮转（既支持 <code>docker logs</code> 直接查看，又防止写满容器可写层）。</li>
-    <li><strong>为什么 <code>docker stop</code> 经常要干等整整 10 秒才退出？</strong>执行 <code>docker stop</code> 时，Docker 先向容器内的 <strong><code>PID 1</code> 号主进程</strong>发送温和的 <code>SIGTERM(15)</code> 信号，给应用 10 秒钟（<code>stop_grace_period</code>）关闭监听端口、把正在处理的 HTTP 请求和数据库事务跑完再退出；若 10 秒后还没退，才发 <code>SIGKILL(9)</code> 强制断电。每次都卡满 10 秒通常有两个原因：
+    <li><strong>容器内应用不要自己往磁盘写滚动日志文件</strong>：容器化标准实践是将日志直接打印到标准输出/标准错误（<code>stdout / stderr</code>），由 Docker 日志驱动统一收集并配置 <code>max-size: "50m"</code> + <code>max-file: "3"</code> 自动轮转（支持 <code>docker logs</code> 直接查看，并限制宿主机侧的日志占用）。<strong>已有容器需重建才会采用新的日志设置</strong>，重建前确认数据已挂载并备份。日志预算不覆盖数据卷、构建缓存或应用另写的文件，仍需整机容量告警。</li>
+    <li><strong>为什么 <code>docker stop</code> 经常要干等整整 10 秒才退出？</strong>执行 <code>docker stop</code> 时，Docker 先向容器内的 <strong><code>PID 1</code> 号主进程</strong>发送温和的 <code>SIGTERM(15)</code> 信号，默认给 Linux 容器应用 10 秒钟（Compose 可用 <code>stop_grace_period</code> 调整，停止信号也可配置）关闭监听端口、把正在处理的 HTTP 请求和数据库事务跑完再退出；若 10 秒后还没退，才发 <code>SIGKILL(9)</code> 强制断电。卡到超时时先检查信号转发和应用退出逻辑；多进程应用还需关注子进程管理：
       <ol style="margin:6px 0; padding-left:20px;">
         <li><code>Dockerfile</code> 写了 Shell 字符串格式 <code>CMD node app.js</code>（或 <code>npm start</code>），导致 <code>/bin/sh</code> 成了 <code>PID 1</code> 且不把 <code>SIGTERM</code> 转发给子进程 → <strong>改为数组格式 <code>CMD ["node", "app.js"]</code></strong>；</li>
-        <li>应用还会拉起 <code>ffmpeg / chromium</code> 等外部子进程，主进程没写 <code>waitpid()</code> 回收导致产生大量 <code><defunct></code> 僵尸进程 → <strong>在 <code>docker run</code> 加 <code>--init</code>（Compose 加 <code>init: true</code>）</strong>，由官方内置极轻量 <code>tini</code> 担任 <code>PID 1</code> 自动转发信号并清理僵尸进程。</li>
+        <li>应用还会拉起 <code>ffmpeg / chromium</code> 等外部子进程，主进程没写 <code>waitpid()</code> 回收导致产生大量 <code>&lt;defunct&gt;</code> 僵尸进程 → <strong>在 <code>docker run</code> 加 <code>--init</code>（Compose 加 <code>init: true</code>）</strong>，由官方内置极轻量 <code>tini</code> 担任 <code>PID 1</code> 转发信号并回收被收养的孤儿进程。应用仍需回收自己尚存的子进程；僵尸进程本身不能证明停止超时，<code>--init</code> 也不替代业务停机逻辑。</li>
       </ol>
     </li>
   </ul>
@@ -146,7 +146,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">3. 为什么每次执行 <code>docker compose restart api</code> 都要整整卡住 10 秒钟才重启完成？</span></summary>
     <div class="drawer-body">
-      <p><code>restart</code> 内部先执行 <code>stop</code> 再 <code>start</code>。卡满整整 10 秒，说明容器内的 <code>PID 1</code> 进程没有正确捕获并响应 <code>SIGTERM</code> 退出信号（最常见于用了 Shell 字符串格式 <code>CMD</code> 或外层套了 <code>npm start / sh start.sh</code> 脚本未加 <code>exec</code>），导致 Docker 苦等 10 秒宽限期超时后才发 <code>SIGKILL</code> 强杀。将脚本最后一行改为 <code>exec node server.js</code> 或改用数组格式 <code>CMD</code> 即可秒级优雅重启。</p>
+      <p><code>restart</code> 内部先执行 <code>stop</code> 再 <code>start</code>。若确实等到停止宽限期后被强杀，说明容器内的 <code>PID 1</code> 进程未能在宽限期内完成退出，可能是没有正确捕获并响应 <code>SIGTERM</code>，也可能是排空耗时超过配置（最常见于用了 Shell 字符串格式 <code>CMD</code> 或外层套了 <code>npm start / sh start.sh</code> 脚本未加 <code>exec</code>），导致 Docker 苦等 10 秒宽限期超时后才发 <code>SIGKILL</code> 强杀。将脚本最后一行改为 <code>exec node server.js</code> 或改用数组格式 <code>CMD</code> 可解决这一类信号转发问题；应用还需正确实现排空、关闭连接与退出逻辑，并按实际耗时设置 <code>stop_grace_period</code>。</p>
     </div>
   </details>
 </div>

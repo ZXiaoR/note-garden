@@ -30,22 +30,21 @@
       <pre class="plop-code-pre" id="code-dk-mirror"><code><span class="c-cm"># 1. 先检查 Docker 客户端与后台守护进程（Daemon）是否正常运行</span>
 <span class="c-fn">docker</span> <span class="c-kw">version</span>
 
-<span class="c-cm"># 2. Linux 服务器写入镜像加速与日志防爆盘配置（macOS/Windows 打开客户端</span>
+<span class="c-cm"># 2. 以下 JSON 为配置示例：合并到现有 daemon.json，勿覆盖原有配置（桌面端打开客户端</span>
 <span class="c-cm">#    Settings -&gt; Docker Engine，把下面 JSON 里的 registry-mirrors 合并进去点 Apply）</span>
 <span class="c-fn">sudo</span> <span class="c-fn">mkdir</span> <span class="c-flag">-p</span> /etc/docker
-<span class="c-fn">sudo</span> <span class="c-fn">tee</span> /etc/docker/daemon.json <span class="c-kw">&lt;&lt;-'EOF'</span>
+<span class="c-fn">cat</span> <span class="c-fn">&gt;</span> /tmp/docker-daemon.example.json <span class="c-kw">&lt;&lt;-'EOF'</span>
 {
   <span class="c-str">"registry-mirrors"</span>: [
-    <span class="c-str">"https://&lt;你的阿里云或云厂商专属加速前缀&gt;.mirror.aliyuncs.com"</span>,
-    <span class="c-str">"https://docker.1ms.run"</span>
+    <span class="c-str">"https://&lt;你已验证可用且可信的专属镜像加速地址&gt;"</span>
   ],
   <span class="c-str">"log-driver"</span>: <span class="c-str">"json-file"</span>,
   <span class="c-str">"log-opts"</span>: { <span class="c-str">"max-size"</span>: <span class="c-str">"50m"</span>, <span class="c-str">"max-file"</span>: <span class="c-str">"3"</span> }
 }
 <span class="c-kw">EOF</span>
 
-<span class="c-cm"># 3. 重新加载配置并重启守护进程，核验 Registry Mirrors 已生效</span>
-<span class="c-fn">sudo</span> <span class="c-fn">systemctl</span> <span class="c-kw">daemon-reload</span> <span class="c-kw">&amp;&amp;</span> <span class="c-fn">sudo</span> <span class="c-fn">systemctl</span> <span class="c-kw">restart</span> docker
+<span class="c-cm"># 3. 合并并校验配置后，在维护窗口重启；默认会中断运行中容器（见原理篇 04.1）</span>
+<span class="c-fn">sudo</span> dockerd --validate --config-file=/etc/docker/daemon.json &amp;&amp; <span class="c-fn">sudo</span> systemctl restart docker
 <span class="c-fn">docker</span> <span class="c-kw">info</span> | <span class="c-fn">grep</span> <span class="c-flag">-A</span> <span class="c-num">4</span> <span class="c-str">"Registry Mirrors"</span></code></pre>
     </div>
 
@@ -53,11 +52,12 @@
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 镜像拉取受阻时的 3 种可靠备选方案</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
         <li><strong>方案 ①（本机有代理）</strong>：注意终端里设 <code>export HTTPS_PROXY=...</code> 对 <code>docker pull</code> <strong>无效</strong>！因为真正发起网络下载的是后台 <code>dockerd</code> 守护进程，不是前台命令行。桌面端直接在 Docker Desktop / OrbStack 设置里开启系统代理即可秒拉；Linux 服务端配在 <code>/etc/systemd/system/docker.service.d/http-proxy.conf</code>。</li>
-        <li><strong>方案 ②（云厂商个人专属加速或 ACR 转存）</strong>：开通免费的阿里云容器镜像服务个人版，用 GitHub Actions 把常用基础镜像同步推一份到自己的私有仓库拉取，稳定不限速。</li>
+        <li><strong>方案 ②（云厂商个人专属加速或 ACR 转存）</strong>：开通免费的阿里云容器镜像服务个人版，用 GitHub Actions 把常用基础镜像同步推一份到自己的私有仓库拉取，使用前确认服务的可用范围、配额与限速政策。</li>
         <li><strong>方案 ③（离线导入导出）</strong>：在能联网的机器跑 <code>docker pull mysql:8.4 && docker save -o mysql84.tar mysql:8.4</code>，拷到目标内网机器执行 <code>docker load -i mysql84.tar</code> 即可离线加载。</li>
       </ul>
     </div>
   </div>
+  <p style="font-size:12.8px; color:var(--plop-ink-soft);">示例中的加速地址必须替换；保留已有的 <code>data-root</code>、网络、安全等设置。<code>live-restore</code> 需预先配置并核验，不能默认假定重启无中断；日志默认值只影响新建容器，已有容器需重建才能采用新设置。</p>
 </div>
 
 <!-- 01.2 · 3 分钟跑通第一个容器完整闭环 -->
@@ -84,7 +84,7 @@
 <span class="c-cm"># 第 4 步：查看容器刚才打印的访问日志</span>
 <span class="c-fn">docker</span> <span class="c-kw">logs</span> <span class="c-flag">--tail</span> <span class="c-num">10</span> hello-web
 
-<span class="c-cm"># 第 5 步：实验结束，停止并彻底删除该容器（宿主机干干净净，没有任何残留文件）</span>
+<span class="c-cm"># 第 5 步：实验结束，停止并彻底删除该容器（会移除容器可写层；下载的镜像仍保留）</span>
 <span class="c-fn">docker</span> <span class="c-kw">rm</span> <span class="c-flag">-f</span> hello-web</code></pre>
   </div>
 </div>
@@ -132,7 +132,7 @@
         <tr>
           <td><strong><code>-v 卷名:/容器内路径</code></strong></td>
           <td><code>--volume</code>（挂载持久化卷）</td>
-          <td><strong>同样是左外右内</strong>：把容器内 <code>/var/lib/mysql</code> 目录映射到宿主机管理的持久化卷 <code>mysql84_data</code> 上，保证删掉容器升级版本时数据一字不丢（详见 <a href="#volumes">03.1</a>）。</td>
+          <td><strong>同样是左外右内</strong>：把容器内 <code>/var/lib/mysql</code> 目录映射到宿主机管理的持久化卷 <code>mysql84_data</code> 上，让卷中的数据在删除容器后仍保留；升级还需核对数据格式兼容性并备份（详见 <a href="#volumes">03.1</a>）。</td>
         </tr>
         <tr>
           <td><strong><code>--restart unless-stopped</code></strong></td>

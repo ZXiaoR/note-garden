@@ -47,14 +47,14 @@
   <details class="plop-drawer" style="margin-bottom:10px;">
     <summary><span class="plop-drawer-title">Q05 · 容器读写大文件导致 Page Cache 塞满内存限额（如 512MB）时，会直接触发 OOM Killer（Exit 137）吗？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;"><strong>答：</strong><strong>不会直接 OOM</strong>。Cgroups 内存账本虽同时统计文件缓存（Page Cache）与进程匿名堆内存（RSS），但当总用量触碰 <code>memory.max</code> 时，内核内存回收机制会优先自动丢弃或回写可回收的 Page Cache；只有当不可丢弃的匿名页（堆栈内存泄漏或并发大对象）自身撑满 512MB 且无处回收时，才会触发 Cgroup OOM Killer 发送 <code>SIGKILL (128+9=137)</code>。详见 <a href="#cfs-oom">01.1 节</a>。</p>
+      <p style="margin:0;"><strong>答：</strong><strong>不一定会 OOM，先尝试回收</strong>。Cgroups 内存账本虽同时统计文件缓存（Page Cache）与进程匿名堆内存（RSS），但当总用量触碰 <code>memory.max</code> 时，内核内存回收机制会优先自动丢弃或回写可回收的 Page Cache；若回收、回写和允许的换出仍无法满足分配，即使内存中包含文件缓存，也可能触发 Cgroup OOM Killer 发送 <code>SIGKILL (128+9=137)</code>。详见 <a href="#cfs-oom">01.1 节</a>。</p>
     </div>
   </details>
 
   <details class="plop-drawer" style="margin-bottom:10px;">
     <summary><span class="plop-drawer-title">Q06 · 为什么在容器内读取 /proc/meminfo 或旧版语言的 CPU 核数接口会拿到宿主机的 64 核与 128GB？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;"><strong>答：</strong>因为 Linux 内核没有专门针对 <code>/proc</code> 硬件统计文件的 Namespace，容器内的 <code>/proc/cpuinfo</code> 与 <code>/proc/meminfo</code> 默认直接反映宿主机全局视图。必须由语言运行时主动读取 <code>/sys/fs/cgroup/cpu.max</code> 与 <code>memory.max</code>（如 Go 1.25+ 原生容器感知 <code>GOMAXPROCS</code>、JDK 11+ <code>UseContainerSupport</code>、Node.js 20+）或显式传入环境变量限制线程数与堆上限。详见 <a href="#cgroups-v2">01.2 节</a>。</p>
+      <p style="margin:0;"><strong>答：</strong>因为 Linux 内核没有专门针对 <code>/proc</code> 硬件统计文件的 Namespace，容器内的 <code>/proc/cpuinfo</code> 与 <code>/proc/meminfo</code> 默认直接反映宿主机全局视图。必须由语言运行时主动读取 <code>/sys/fs/cgroup/cpu.max</code> 与 <code>memory.max</code>。CPU 方面，Go 1.25 可按 Cgroups 配额调整默认 <code>GOMAXPROCS</code>；Node 的 <code>os.availableParallelism()</code> 主要反映 affinity，工作进程数仍需结合 CPU 配额设置。内存方面，JDK / Node 需核对具体版本的容器支持；Go 的 <code>GOMEMLIMIT</code> 需显式配置，不会自动读取容器内存上限。详见 <a href="#cgroups-v2">01.2 节</a>。</p>
     </div>
   </details>
 
@@ -89,7 +89,7 @@
   <details class="plop-drawer" style="margin-bottom:10px;">
     <summary><span class="plop-drawer-title">Q11 · 为什么 runc 创建完容器就立刻退出，而每个容器头顶都要留一个常驻的 containerd-shim 进程？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;"><strong>答：</strong>让 <code>runc</code> 跑完即退可省去大量容器重复驻留完整运行时内存；而轻量的 <code>containerd-shim</code> 承担三件事：① 持续持有后台容器的 <code>stdin/stdout/stderr</code> 文件句柄，确保重启升级 <code>dockerd / containerd</code> 时容器不会因管道断开（<code>SIGPIPE</code>）崩溃；② 担任子进程收割者回收孤儿进程；③ 捕获容器主进程退出码并异步回报给 <code>containerd</code>。详见 <a href="#shim-runc">04.1 节</a>。</p>
+      <p style="margin:0;"><strong>答：</strong>让 <code>runc</code> 跑完即退可省去大量容器重复驻留完整运行时内存；而轻量的 <code>containerd-shim</code> 承担三件事：① 持续持有后台容器的 <code>stdin/stdout/stderr</code> 文件句柄，减少上层守护进程断开对标准流的影响；② 担任子进程收割者回收孤儿进程；③ 捕获容器主进程退出码并异步回报给 <code>containerd</code>。默认停止 Docker daemon 仍会停止容器；保持运行需预先启用并核验 <code>live-restore</code>，且需遵守升级与 daemon 配置限制，日志 FIFO 满时也可能阻塞。详见 <a href="#shim-runc">04.1 节</a>。</p>
     </div>
   </details>
 

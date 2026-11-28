@@ -48,7 +48,7 @@
         <summary><span class="plop-drawer-title">04. 第一次执行 <code>docker compose up -d</code> 时，虽然写了 <code>depends_on: [mysql]</code>，但后端容器还是因连不上数据库报错退出了，怎么彻底解决？</span></summary>
         <div class="drawer-body">
           <p>普通列表式 <code>depends_on</code> 只等 <code>mysql</code> 容器进程启动（<code>service_started</code>），不等里面的 <code>mysqld</code> 完成初始化开口监听端口。<br>
-          <strong>标准解法</strong>：给 <code>mysql</code> 服务配置 <code>healthcheck</code>（<code>mysqladmin ping</code>），并在后端服务的 <code>depends_on</code> 中声明 <strong><code>condition: service_healthy</code></strong>，同时给后端配 <code>restart: unless-stopped</code> 双重兜底（回顾 <a href="#compose-yaml">05.1</a> / <a href="#compose-healthcheck">05.2</a>）。</p>
+          <strong>标准解法</strong>：给 <code>mysql</code> 服务配置 <code>healthcheck</code>（用 <code>CMD-SHELL</code> 展开容器变量后带认证执行 SQL，验证业务库），并在后端服务的 <code>depends_on</code> 中声明 <strong><code>condition: service_healthy</code></strong>，后端仍需实现连接重试与断线重连；<code>service_healthy</code> 不持续监督依赖，也不会在数据库变为 unhealthy 时自动重启后端，重启策略不能替代这些逻辑（回顾 <a href="#compose-yaml">05.1</a> / <a href="#compose-healthcheck">05.2</a>）。</p>
         </div>
       </details>
 
@@ -65,8 +65,8 @@
         <summary><span class="plop-drawer-title">06. 服务器磁盘报警 100% 满，定位到某个容器的 <code>*-json.log</code> 占了 60GB，运维直接敲 <code>rm</code> 删掉了这个文件，为什么 <code>df -h</code> 看磁盘还是 100%？怎么治标又治本？</span></summary>
         <div class="drawer-body">
           <p><strong>原因</strong>：后台 <code>dockerd</code> 仍持有该日志文件的打开句柄，直接 <code>rm</code> 不会释放底层磁盘块。<br>
-          ① <strong>在线治标（免重启秒释放）</strong>：用 <strong><code>sudo truncate -s 0 日志文件路径</code></strong> 将文件截断清零；<br>
-          ② <strong>永久治本</strong>：在 <code>/etc/docker/daemon.json</code>（及 <code>compose.yaml</code> 的 <code>logging.options</code>）配齐 <code>"max-size": "50m", "max-file": "3"</code> 日志自动轮转（回顾 <a href="#sc-disk-full">06.7</a> / <a href="#prod-limits">07.2</a>）。</p>
+          ① <strong>定位句柄并回收</strong>：用 <code>sudo lsof +L1</code> 找到持有已删除文件的进程，在维护窗口重建相关容器或受控重启持有进程以关闭句柄，再用 <code>df -h</code> 验证。已经删除后，<code>truncate</code> 原路径无法释放旧 inode；避免直接修改 Docker 管理的日志文件；<br>
+          ② <strong>永久治本</strong>：在 <code>/etc/docker/daemon.json</code>（及 <code>compose.yaml</code> 的 <code>logging.options</code>）配齐 <code>"max-size": "50m", "max-file": "3"</code> 日志自动轮转，并重建目标容器以使配置生效；重建前保留日志、核验持久化与备份（回顾 <a href="#sc-disk-full">06.7</a> / <a href="#prod-limits">07.2</a>）。</p>
         </div>
       </details>
 
@@ -127,7 +127,7 @@
         </tr>
         <tr>
           <td><strong>3. Alpine、Slim 与 Distroless 怎么选？</strong></td>
-          <td>Node/Python 生产首选 <strong><code>-slim</code></strong>（带标准 <code>glibc</code> 不踩原生扩展兼容坑）；纯静态 Go / Nginx 选 <strong><code>alpine</code> 或 <code>distroless</code></strong>（体积最小、无多余攻击面）；生产禁裸用 <code>:latest</code>（<a href="#img-ops">02.1</a>）。</td>
+          <td>Node/Python 生产首选 <strong><code>-slim</code></strong>（标准 <code>glibc</code> 通常更容易兼容原生扩展，仍需验证依赖）；纯静态 Go / Nginx 选 <strong><code>alpine</code> 或 <code>distroless</code></strong>（按依赖选用精简变体，减少攻击面）；生产禁裸用 <code>:latest</code>（<a href="#img-ops">02.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>4. 命名卷（Volume）与绑定挂载（Bind Mount）怎么选？</strong></td>
@@ -147,11 +147,11 @@
         </tr>
         <tr>
           <td><strong>8. <code>ENTRYPOINT</code> 与 <code>CMD</code> 为什么要写 JSON 数组？</strong></td>
-          <td>Exec 数组格式（<code>["node", "server.js"]</code>）直接启动目标进程作为 <strong><code>PID 1</code></strong>，能正常接收 <code>docker stop</code> 发来的 <code>SIGTERM</code> 优雅停机；裸字符串 Shell 格式会包一层 <code>/bin/sh -c</code> 吞掉信号导致卡死 10 秒强杀（<a href="#df-directives">04.1</a> / <a href="#prod-graceful">07.4</a>）。</td>
+          <td>Exec 数组格式（<code>["node", "server.js"]</code>）直接启动目标进程作为 <strong><code>PID 1</code></strong>，能正常接收 <code>docker stop</code> 发来的 <code>SIGTERM</code>；应用还需实现停机处理与排空逻辑；裸字符串 Shell 格式会包一层 <code>/bin/sh -c</code> 吞掉信号导致卡死 10 秒强杀（<a href="#df-directives">04.1</a> / <a href="#prod-graceful">07.4</a>）。</td>
         </tr>
         <tr>
           <td><strong>9. Compose 怎么防应用抢跑连不上数据库？</strong></td>
-          <td>给数据库配 <code>healthcheck</code> 探针，并在业务容器配 <strong><code>depends_on: mysql: condition: service_healthy</code></strong>，等数据库真正可读写后再启动业务进程（<a href="#compose-yaml">05.1</a>）。</td>
+          <td>给数据库配 <code>healthcheck</code> 探针，并在业务容器配 <strong><code>depends_on: mysql: condition: service_healthy</code></strong>，等探针所验证的条件满足后再启动业务进程；带认证的 SQL 探针也不等于迁移和全部业务权限就绪（<a href="#compose-yaml">05.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>10. Linux Namespace 隔离了哪 6 个维度？</strong></td>
@@ -159,7 +159,7 @@
         </tr>
         <tr>
           <td><strong>11. Cgroups 限制 CPU 和内存超限时表现有何不同？</strong></td>
-          <td><strong>CPU 超配额不会杀进程</strong>，而是触发 CFS 周期节流（Throttling 暂停等待下一周期，表现为接口延迟毛刺）；<strong>物理内存超 <code>memory.max</code> 则直接触发内核 OOM Killer 强杀进程（<code>Exit 137</code>）</strong>（<a href="#prod-limits">07.2</a> / <a href="principles.html#cfs-oom">原理篇 01.1</a>）。</td>
+          <td><strong>CPU 超配额不会杀进程</strong>，而是触发 CFS 周期节流（Throttling 暂停等待下一周期，表现为接口延迟毛刺）；<strong>达到 <code>memory.max</code> 后先尝试回收，回收与允许的换出仍无法满足分配时，可能触发 Cgroup OOM Killer（<code>Exit 137</code>）</strong>（<a href="#prod-limits">07.2</a> / <a href="principles.html#cfs-oom">原理篇 01.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>12. Overlay2 联合文件系统是怎么工作的？</strong></td>
@@ -170,8 +170,8 @@
           <td>每个容器插着一对跨命名空间的虚拟网线 <strong><code>veth pair</code></strong>，一头是容器内 <code>eth0</code>，另一头插在宿主机虚拟交换机网桥（<code>docker0</code> / <code>br-xxx</code>）上直接二层转发；对外访问与 <code>-p</code> 映射则靠 <code>iptables NAT</code>（<a href="principles.html#veth-bridge">原理篇 03.1</a>）。</td>
         </tr>
         <tr>
-          <td><strong>14. 为什么重启 <code>dockerd</code> 时正在跑的容器不会挂？</strong></td>
-          <td>现代架构拆分为 <code>dockerd -> containerd -> containerd-shim -> runc</code>：<code>runc</code> 拉起容器后即退出，由独立的轻量 <strong><code>containerd-shim</code> 垫片进程</strong>担任容器父进程接管 stdio 与退出状态，与 <code>dockerd</code> 解耦（<a href="principles.html#shim-runc">原理篇 04.1</a>）。</td>
+          <td><strong>14. 重启 <code>dockerd</code> 时如何尽量保持容器运行？</strong></td>
+          <td>默认 daemon 停止会停止容器；需事先配置并核验 <code>"live-restore": true</code>。shim 的进程与标准流解耦提供底层支撑，仍受升级版本、daemon 网络/存储配置变化及日志 FIFO 容量等条件限制，不能保证任意重启无中断（<a href="principles.html#shim-runc">原理篇 04.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>15. 生产上线前哪 4 项配置绝对不能漏？</strong></td>
@@ -189,12 +189,14 @@
     <span class="plop-tag periwinkle">VERIFIED: 2026-11-28</span>
   </div>
   <p style="font-size:13.3px; margin-bottom:10px;">
-    本笔记所有命令与编排语法均基于 <strong>Docker Engine 26 / 27+、Docker Compose V2（<code>docker compose</code> 子命令与 <code>compose.yaml</code> 规范）以及默认启用的 BuildKit 构建引擎</strong>编写核验。不同 Linux 发行版内核（Cgroups v1/v2）细节可对照以下官方文档核实：
+    本笔记命令与编排语法面向 <strong>Docker Engine 26 / 27+、Docker Compose V2（<code>docker compose</code> 子命令与 <code>compose.yaml</code> 规范）以及默认启用的 BuildKit 构建引擎</strong>编写。此次核对使用本机 Docker Engine 29.5.3 / Compose 5.1.4 验证 YAML 解析，并用独立 MySQL 8.4 容器验证 SQL 探针的正确密码、错误密码与缺失业务库场景；关键行为另对照官方文档。其余项目镜像、网络与权限仍需在目标环境实测。不同 Linux 发行版内核（Cgroups v1/v2）细节可对照以下官方文档核实：
   </p>
   <ul class="source-links-grid">
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.docker.com/build/building/best-practices/" target="_blank" rel="noopener">Docker 官方文档 · Dockerfile 编写最佳实践与多阶段构建</a> · <a href="https://docs.docker.com/build/building/multi-platform/" target="_blank" rel="noopener">Buildx 多架构镜像构建</a></li>
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.docker.com/compose/compose-file/" target="_blank" rel="noopener">Compose Specification 官方规范（service_healthy / resources / logging）</a></li>
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.docker.com/engine/network/packet-filtering-firewalls/" target="_blank" rel="noopener">Docker 官方安全警告 · 端口映射与宿主机防火墙（ufw / firewalld）交互规则</a></li>
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.docker.com/engine/storage/drivers/overlayfs-driver/" target="_blank" rel="noopener">Docker OverlayFS (overlay2) 存储驱动官方原理文档</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.docker.com/engine/daemon/live-restore/" target="_blank" rel="noopener">Docker Live restore 与默认停机行为</a> · <a href="https://docs.docker.com/engine/logging/drivers/json-file/" target="_blank" rel="noopener">日志文件访问与配置生效范围</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://dev.mysql.com/doc/refman/8.4/en/mysqladmin.html" target="_blank" rel="noopener">MySQL ping 返回码</a> · <a href="https://go.dev/doc/go1.25#runtime" target="_blank" rel="noopener">Go 1.25 CPU 配额感知</a> · <a href="https://docs.libuv.org/en/v1.x/misc.html#c.uv_available_parallelism" target="_blank" rel="noopener">libuv 并行度与 CPU affinity</a></li>
   </ul>
 </div>

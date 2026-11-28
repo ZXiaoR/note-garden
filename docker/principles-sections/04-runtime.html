@@ -14,7 +14,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 04.1 containerd-shim 垫片机制与 runc 一次性启动原理 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#qs-first-run">实战篇 01.2</a> 与 <a href="index.html#sc-rollout">06.8</a> —— 敲下 <code>docker run</code> 背后经历了哪些进程接力？为什么升级或重启 <code>dockerd</code> 守护进程时可以做到不杀掉线上正在跑的业务容器？以及为什么 Kubernetes 1.24 宣布“弃用 dockershim”后大家打的 Docker 镜像照样在 K8s 上无缝运行？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#qs-first-run">实战篇 01.2</a> 与 <a href="index.html#sc-rollout">06.8</a> —— 敲下 <code>docker run</code> 背后经历了哪些进程接力？开启并核验 <code>live-restore</code> 后，哪些条件下可以在重启 <code>dockerd</code> 时保持业务容器运行？以及为什么 Kubernetes 1.24 宣布“弃用 dockershim”后大家打的 Docker 镜像照样在 K8s 上无缝运行？
   </p>
 
   <p>
@@ -49,7 +49,7 @@
         <tr>
           <td><strong>4. <code>containerd-shim</code></strong></td>
           <td><strong>每容器 1 个常驻</strong><br>（内存仅数 MB）</td>
-          <td><strong>垫片父进程（架构精髓）</strong>，承担三大不可替代职责：<br>① <strong>保持标准流管道打开</strong>：替后台（<code>-d</code>）容器持续持有 <code>stdin / stdout / stderr</code> 文件描述符，哪怕上层 <code>dockerd</code> 或 <code>containerd</code> 崩溃重启，容器写日志也不会收到 <code>SIGPIPE</code> 崩溃（支撑 <code>"live-restore": true</code> 无损热升级）；<br>② <strong>允许 <code>runc</code> 跑完即退</strong>：避免每个容器常驻一个较重的 Go 运行时进程；<br>③ <strong>收集退出状态码</strong>：通过 <code>prctl(PR_SET_CHILD_SUBREAPER)</code> 担任子进程收割者，容器主进程退出时精准拿到 Exit Code 回报给 <code>containerd</code>。</td>
+          <td><strong>垫片父进程（架构精髓）</strong>，承担三大不可替代职责：<br>① <strong>保持标准流管道打开</strong>：替后台（<code>-d</code>）容器持续持有 <code>stdin / stdout / stderr</code> 文件描述符，减少上层守护进程断开时标准流立即关闭的影响，为 <code>live-restore</code> 提供底层支撑；这不代表默认重启 Docker 不会停止容器，也不保证日志永不阻塞；<br>② <strong>允许 <code>runc</code> 跑完即退</strong>：避免每个容器常驻一个较重的 Go 运行时进程；<br>③ <strong>收集退出状态码</strong>：通过 <code>prctl(PR_SET_CHILD_SUBREAPER)</code> 担任子进程收割者，容器主进程退出时精准拿到 Exit Code 回报给 <code>containerd</code>。</td>
         </tr>
         <tr>
           <td><strong>5. <code>runc</code></strong></td>
@@ -58,6 +58,9 @@
         </tr>
       </tbody>
     </table>
+  </div>
+  <div class="plop-callout warn" style="margin-top:14px;">
+    <strong>架构解耦与运维配置要一起看：</strong>Docker daemon 默认退出时会停止运行中的容器。Linux Engine 需事先将 <code>"live-restore": true</code> 合并进现有 <code>daemon.json</code>，校验后用 <code>sudo systemctl reload docker</code> 加载，并用 <code>docker info</code> 核对 <code>Live Restore Enabled</code>。这与修改 systemd unit 后的 <code>daemon-reload</code> 不同。其保障范围有限：跨大版本升级不受保证，网桥或存储驱动等 daemon 配置变化可能影响重连；daemon 长时间离线时，日志 FIFO 写满还可能阻塞应用。它不能替代多副本高可用与维护窗口，详见 <a href="https://docs.docker.com/engine/daemon/live-restore/" target="_blank" rel="noopener noreferrer">官方 Live restore 说明</a>。
   </div>
 </div>
 

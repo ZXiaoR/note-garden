@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>把杂乱的多条 <code>docker run</code> 收敛成一份可进 Git 的 <code>compose.yaml</code>，用健康检查彻底消灭“应用抢跑连不上刚启动的数据库”，并分清安全停服与危险删卷命令。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>把杂乱的多条 <code>docker run</code> 收敛成一份可进 Git 的 <code>compose.yaml</code>，用健康检查降低数据库尚未就绪时应用抢跑的概率，并分清安全停服与危险删卷命令。
 </div>
 
 <!-- 05.1 · 为什么要用 Compose + 标准 compose.yaml 结构拆解 -->
@@ -48,7 +48,7 @@
         <span class="c-kw">condition:</span> <span class="c-str">service_healthy</span>
     <span class="c-kw">restart:</span> <span class="c-str">unless-stopped</span>
 
-  <span class="c-cm"># 2. MySQL 8.4 数据库服务（配 mysqladmin ping 健康探针）</span>
+  <span class="c-cm"># 2. MySQL 8.4 数据库服务（带认证的业务库 SQL 健康探针）</span>
   <span class="c-fn">mysql:</span>
     <span class="c-kw">image:</span> <span class="c-str">mysql:8.4</span>
     <span class="c-kw">environment:</span>
@@ -58,7 +58,7 @@
     <span class="c-kw">volumes:</span>
       - <span class="c-str">mysql_data:/var/lib/mysql</span>
     <span class="c-kw">healthcheck:</span>
-      <span class="c-fn">test:</span> [<span class="c-str">"CMD"</span>, <span class="c-str">"mysqladmin"</span>, <span class="c-str">"ping"</span>, <span class="c-str">"-h"</span>, <span class="c-str">"127.0.0.1"</span>, <span class="c-str">"-uroot"</span>, <span class="c-str">"-p$${MYSQL_ROOT_PASSWORD}"</span>]
+      <span class="c-fn">test:</span> [<span class="c-str">"CMD-SHELL"</span>, <span class="c-str">'MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysql --protocol=TCP -h 127.0.0.1 -uroot --database="$${MYSQL_DATABASE}" -e "SELECT 1" &gt;/dev/null'</span>]
       <span class="c-fn">interval:</span> <span class="c-num">5s</span>
       <span class="c-fn">timeout:</span> <span class="c-num">3s</span>
       <span class="c-fn">retries:</span> <span class="c-num">10</span>
@@ -93,14 +93,14 @@
     很多开发者写了简单的列表格式 <code>depends_on: - mysql</code>，结果第一次执行 <code>docker compose up -d</code> 时，<code>api</code> 容器还是秒崩报 <code>Connection refused</code>。原因是：<strong>默认的 <code>depends_on</code> 只管“把 <code>mysql</code> 容器进程拉起来（<code>service_started</code>）”就立刻启动 <code>api</code>；但 MySQL 首次初始化系统表空间往往需要 8~15 秒才能真正开口监听 3306 端口！</strong>
   </p>
   <p>
-    两道防护配合最稳妥：① 在 <code>compose.yaml</code> 中像上面模板那样给数据库配 <code>healthcheck</code> 并声明 <strong><code>condition: service_healthy</code></strong>；② 后端代码自身的数据库连接池初始化也保留 3~5 次指数退避重试，应对云数据库网络闪断。
+    两道防护配合最稳妥：① 在 <code>compose.yaml</code> 中像上面模板那样给数据库配 <code>healthcheck</code> 并声明 <strong><code>condition: service_healthy</code></strong>；② 后端代码自身的数据库连接池初始化也保留 3~5 次指数退避重试，应对启动延迟与网络闪断。<code>service_healthy</code> 只控制启动等待，数据库后来变为 unhealthy 不会自动重启后端，后端仍需实现断线重连。上面的探针验证 root 能连入业务库并执行 SQL，不代表应用账号、迁移表和写入权限全部就绪；可按实际依赖增加检查。<code>mysqladmin ping</code> 即使认证失败也可能返回 0，因此不能用于证明凭证正确。
   </p>
 </div>
 
 <!-- 05.3 · Compose 日常运维命令速查与高危红线 -->
 <div class="wb-card" id="compose-cli" style="background:var(--plop-paper);">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 05.3 · 日常编排指令与删库红线：up -d --build、单服务滚动更新与严禁误敲 down -v</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 05.3 · 日常编排指令与删库红线：up -d --build、单服务重建更新与严禁误敲 down -v</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 05.3 Compose 日常高频命令与 <code>down -v</code> 删库红线</h3>
 
   <div class="table-wrap" style="margin-bottom:16px;">
@@ -146,7 +146,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">2. 在 <code>compose.yaml</code> 的 <code>healthcheck.test</code> 命令字符串里为什么要写成双美元符号 <code>$${MYSQL_ROOT_PASSWORD}</code> 而不是单 <code>$</code>？</span></summary>
     <div class="drawer-body">
-      <p>如果只写单 <code>$MYSQL_ROOT_PASSWORD</code>，<code>docker compose</code> 在宿主机解析 YAML 文件时就会尝试用<strong>宿主机终端</strong>的同名变量去替换它（若宿主机没设该变量就会被替换成空字符串）；写成 <code>$$</code> 则会转义保留一个 <code>$</code> 传进<strong>容器内部 Shell</strong>，去读取容器自身的环境变量。</p>
+      <p>如果只写单 <code>$MYSQL_ROOT_PASSWORD</code>，<code>docker compose</code> 在宿主机解析 YAML 文件时就会尝试用<strong>宿主机终端</strong>的同名变量去替换它（若环境和项目插值文件均未提供，则会警告并替换为空字符串）；写成 <code>$$</code> 则会转义保留一个 <code>$</code> 交给容器内执行；只有 <code>CMD-SHELL</code>（或显式调用 <code>sh -c</code>）才会继续展开变量。<code>CMD</code> 数组直接执行程序，<code>$$</code> 本身不会创建 Shell。Compose 的宿主侧插值还可读取项目 <code>.env</code>，不只读取终端变量。</p>
     </div>
   </details>
   <details class="plop-drawer">
