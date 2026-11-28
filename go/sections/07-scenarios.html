@@ -204,7 +204,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.3 中间件：日志、鉴权（JWT）、<code>panic</code> 恢复与请求超时</h3>
 
   <p>
-    <strong>① 需求 &amp; ② 方案：</strong>像 Express / Koa 一样，在不污染业务 Handler 的前提下统一完成异常兜底、耗时统计、超时保护与登录态校验。在 Go 标准库中，中间件就是一个签名为 <strong><code>func(next http.Handler) http.Handler</code></strong> 的包装函数。推荐固定外内包裹顺序为：<strong><code>Recovery（最外层防崩） → AccessLog（记录真实状态码与耗时） → Timeout（控制整体预算） → AuthJWT（验签注入用户 ID） → 业务 Handler</code></strong>：
+    <strong>① 需求 &amp; ② 方案：</strong>像 Express / Koa 一样，在不污染业务 Handler 的前提下统一完成访问日志、异常兜底、超时保护与登录态校验。在 Go 标准库中，中间件就是一个签名为 <strong><code>func(next http.Handler) http.Handler</code></strong> 的包装函数。推荐固定从外到内的包裹顺序为：<strong><code>AccessLog（最外层用 defer 记录全量真实状态码，含 panic 转成的 500） → Recovery（捕获内层崩溃写入 500） → Timeout（控制整体预算） → AuthJWT（验签注入用户 ID） → 业务 Handler</code></strong>：
   </p>
 
   <div class="plop-code-box" style="margin-bottom:10px;">
@@ -217,6 +217,7 @@
 
 <span class="c-kw">import</span> (
     <span class="c-str">"context"</span>
+    <span class="c-str">"errors"</span>
     <span class="c-str">"fmt"</span>
     <span class="c-str">"log"</span>
     <span class="c-str">"net/http"</span>
@@ -229,39 +230,60 @@
 
 <span class="c-kw">type</span> uidCtxKey <span class="c-kw">struct</span>{} <span class="c-cm">// 私有 Context Key，存放鉴权通过后的 userID</span>
 
-<span class="c-cm">// 包装 ResponseWriter 以捕获下游写入的真实 HTTP 状态码供日志打印</span>
+<span class="c-cm">// 包装 ResponseWriter 准确记录真实写上线路的最终 HTTP 状态码</span>
 <span class="c-kw">type</span> statusRecorder <span class="c-kw">struct</span> {
     http.ResponseWriter
-    status <span class="c-fn">int</span>
+    status      <span class="c-fn">int</span>
+    wroteHeader <span class="c-fn">bool</span> <span class="c-cm">// ★ 守卫标志：net/http 只认首次状态码，防止后续重复 WriteHeader 篡改日志记录</span>
 }
 
 <span class="c-kw">func</span> (r *statusRecorder) <span class="c-fn">WriteHeader</span>(code <span class="c-fn">int</span>) {
-    r.status = code
+    <span class="c-cm">// 1xx 临时信息头（101 协议切换除外）不算最终状态码；首次提交最终状态码后即锁定</span>
+    <span class="c-kw">if</span> !r.wroteHeader &amp;&amp; (code &lt; 100 || code &gt; 199 || code == http.StatusSwitchingProtocols) {
+        r.status = code
+        r.wroteHeader = <span class="c-kw">true</span>
+    }
     r.ResponseWriter.<span class="c-fn">WriteHeader</span>(code)
 }
+
+<span class="c-kw">func</span> (r *statusRecorder) <span class="c-fn">Write</span>(b []<span class="c-fn">byte</span>) (<span class="c-fn">int</span>, <span class="c-fn">error</span>) {
+    <span class="c-cm">// 若业务未调 WriteHeader 直接调 Write，net/http 会隐式提交 200 OK，此处同步锁定</span>
+    <span class="c-kw">if</span> !r.wroteHeader {
+        r.status = http.StatusOK
+        r.wroteHeader = <span class="c-kw">true</span>
+    }
+    <span class="c-kw">return</span> r.ResponseWriter.<span class="c-fn">Write</span>(b)
+}
+
 <span class="c-cm">// 实现 Unwrap() 让 Go 1.20+ 的 http.ResponseController 能穿透包装拿到原生的 Flusher！</span>
 <span class="c-kw">func</span> (r *statusRecorder) <span class="c-fn">Unwrap</span>() http.ResponseWriter { <span class="c-kw">return</span> r.ResponseWriter }
 
-<span class="c-cm">// 1. Panic 恢复中间件（放最外层）</span>
+<span class="c-cm">// 1. 访问日志中间件（放最外层，并用 defer 确保即便内层发生 panic 也不会漏打访问日志）</span>
+<span class="c-kw">func</span> <span class="c-fn">LoggerMiddleware</span>(next http.Handler) http.Handler {
+    <span class="c-kw">return</span> http.<span class="c-fn">HandlerFunc</span>(<span class="c-kw">func</span>(w http.ResponseWriter, r *http.Request) {
+        start := time.<span class="c-fn">Now</span>()
+        rec := &amp;statusRecorder{ResponseWriter: w, status: http.StatusOK}
+        <span class="c-kw">defer</span> <span class="c-kw">func</span>() {
+            log.<span class="c-fn">Printf</span>(<span class="c-str">"%s %s -&gt; %d (%v)"</span>, r.Method, r.URL.Path, rec.status, time.<span class="c-fn">Since</span>(start))
+        }()
+        next.<span class="c-fn">ServeHTTP</span>(rec, r)
+    })
+}
+
+<span class="c-cm">// 2. Panic 恢复中间件（紧贴在 Logger 内层：捕获崩溃后向 rec 写入 500，外层 Logger 即可如实记下 500）</span>
 <span class="c-kw">func</span> <span class="c-fn">RecoverMiddleware</span>(next http.Handler) http.Handler {
     <span class="c-kw">return</span> http.<span class="c-fn">HandlerFunc</span>(<span class="c-kw">func</span>(w http.ResponseWriter, r *http.Request) {
         <span class="c-kw">defer</span> <span class="c-kw">func</span>() {
             <span class="c-kw">if</span> err := <span class="c-fn">recover</span>(); err != <span class="c-kw">nil</span> {
+                <span class="c-cm">// 标准库约定 http.ErrAbortHandler 用于静默中断连接，继续向上抛出交给 net/http 处理</span>
+                <span class="c-kw">if</span> e, ok := err.(<span class="c-fn">error</span>); ok &amp;&amp; errors.<span class="c-fn">Is</span>(e, http.ErrAbortHandler) {
+                    <span class="c-fn">panic</span>(err)
+                }
                 log.<span class="c-fn">Printf</span>(<span class="c-str">"[PANIC] %s %s: %v\n%s"</span>, r.Method, r.URL.Path, err, debug.<span class="c-fn">Stack</span>())
                 http.<span class="c-fn">Error</span>(w, <span class="c-str">`{"code":"INTERNAL_ERROR"}`</span>, http.StatusInternalServerError)
             }
         }()
         next.<span class="c-fn">ServeHTTP</span>(w, r)
-    })
-}
-
-<span class="c-cm">// 2. 访问日志中间件</span>
-<span class="c-kw">func</span> <span class="c-fn">LoggerMiddleware</span>(next http.Handler) http.Handler {
-    <span class="c-kw">return</span> http.<span class="c-fn">HandlerFunc</span>(<span class="c-kw">func</span>(w http.ResponseWriter, r *http.Request) {
-        start := time.<span class="c-fn">Now</span>()
-        rec := &amp;statusRecorder{ResponseWriter: w, status: http.StatusOK}
-        next.<span class="c-fn">ServeHTTP</span>(rec, r)
-        log.<span class="c-fn">Printf</span>(<span class="c-str">"%s %s -&gt; %d (%v)"</span>, r.Method, r.URL.Path, rec.status, time.<span class="c-fn">Since</span>(start))
     })
 }
 
@@ -315,7 +337,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 07.4 调用第三方接口：带超时的 <code>http.Client</code> 与重试</h3>
 
   <p>
-    <strong>① 需求 &amp; ② 方案：</strong>后端调微信支付、大模型 API 或内部微服务（跨服务稳定性防线详见 <a href="../backend/reliability.html">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 服务端稳定性七件套》</a>）。<strong>生产环境第一准则：永远不要直接调包级函数 <code>http.Get / http.Post</code>！</strong>因为它们底层使用的 <code>http.DefaultClient</code> 的 <code>Timeout</code> 默认值是 <strong><code>0</code>（永不超时）</strong>，一旦外部接口挂起不回包，你的服务协程会在几十秒内全部卡死耗尽内存。应全局创建一个调优好 <code>Timeout</code> 与 <code>Transport</code> 连接池的 <code>*http.Client</code> 单例复用：
+    <strong>① 需求 &amp; ② 方案：</strong>后端调微信支付、大模型 API 或内部微服务（跨服务稳定性防线详见 <a href="../backend/index.html">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 服务端稳定性与上线防线》</a>）。<strong>生产环境第一准则：永远不要直接调包级函数 <code>http.Get / http.Post</code>！</strong>因为它们底层使用的 <code>http.DefaultClient</code> 的 <code>Timeout</code> 默认值是 <strong><code>0</code>（永不超时）</strong>，一旦外部接口挂起不回包，你的服务协程会在几十秒内全部卡死耗尽内存。应全局创建一个调优好 <code>Timeout</code> 与 <code>Transport</code> 连接池的 <code>*http.Client</code> 单例复用：
   </p>
 
   <div class="plop-code-box" style="margin-bottom:10px;">
@@ -487,20 +509,28 @@
 <span class="c-kw">import</span> (
     <span class="c-str">"context"</span>
     <span class="c-str">"errors"</span>
+    <span class="c-str">"fmt"</span>
     <span class="c-str">"log"</span>
     <span class="c-str">"time"</span>
 
     <span class="c-str">"github.com/segmentio/kafka-go"</span>
 )
 
-<span class="c-cm">// 1. 消息队列消费组协程（注意：用 FetchMessage 而非自动提交的 ReadMessage！）</span>
+<span class="c-cm">// 1. 消息队列消费组协程（用 FetchMessage 手动控制位点 + 原地退避重试 + 死信兜底）</span>
 <span class="c-kw">func</span> <span class="c-fn">RunOrderConsumer</span>(ctx context.Context, brokers []<span class="c-fn">string</span>) <span class="c-fn">error</span> {
     reader := kafka.<span class="c-fn">NewReader</span>(kafka.ReaderConfig{
-        Brokers: brokers,
-        Topic:   <span class="c-str">"order.events"</span>,
-        GroupID: <span class="c-str">"coupon-svc-grp"</span>,
+        Brokers:        brokers,
+        Topic:          <span class="c-str">"order.events"</span>,
+        GroupID:        <span class="c-str">"coupon-svc-grp"</span>,
+        CommitInterval: 0, <span class="c-cm">// 0 表示禁用后台定时自动提交，完全由代码手动提交</span>
     })
     <span class="c-kw">defer</span> reader.<span class="c-fn">Close</span>()
+
+    dlqWriter := &amp;kafka.Writer{
+        Addr:  kafka.<span class="c-fn">TCP</span>(brokers...),
+        Topic: <span class="c-str">"order.events.dlq"</span>,
+    }
+    <span class="c-kw">defer</span> dlqWriter.<span class="c-fn">Close</span>()
 
     <span class="c-kw">for</span> {
         msg, err := reader.<span class="c-fn">FetchMessage</span>(ctx) <span class="c-cm">// 停机 ctx 取消时此处立即返回 context.Canceled</span>
@@ -514,13 +544,36 @@
             <span class="c-kw">continue</span>
         }
 
-        <span class="c-cm">// 先执行幂等业务逻辑（如按 order_no 唯一索引插发券表）；注意这里用 WithoutCancel 防半路被掐断</span>
-        <span class="c-kw">if</span> err := <span class="c-fn">grantCouponIdempotent</span>(context.<span class="c-fn">WithoutCancel</span>(ctx), msg.Value); err != <span class="c-kw">nil</span> {
-            log.<span class="c-fn">Printf</span>(<span class="c-str">"处理失败不提交位点(触发重投或转死信): %v"</span>, err)
-            <span class="c-kw">continue</span>
+        <span class="c-cm">// ★ 切勿失败后直接 continue！因为 Kafka Offset 是分区水位线，下一条一旦 Commit 会连带跳过本条</span>
+        <span class="c-cm">// 标准做法：原地有限次退避重试 -&gt; 仍失败则先可靠写入死信队列 (DLQ) 再推进位点</span>
+        bizCtx := context.<span class="c-fn">WithoutCancel</span>(ctx)
+        <span class="c-kw">var</span> bizErr <span class="c-fn">error</span>
+        <span class="c-kw">for</span> attempt := 1; attempt &lt;= 3; attempt++ {
+            <span class="c-kw">if</span> bizErr = <span class="c-fn">grantCouponIdempotent</span>(bizCtx, msg.Value); bizErr == <span class="c-kw">nil</span> {
+                <span class="c-kw">break</span>
+            }
+            timer := time.<span class="c-fn">NewTimer</span>(time.<span class="c-fn">Duration</span>(attempt) * 200 * time.Millisecond)
+            <span class="c-kw">select</span> {
+            <span class="c-kw">case</span> &lt;-ctx.<span class="c-fn">Done</span>():
+                timer.<span class="c-fn">Stop</span>()
+                <span class="c-kw">return</span> <span class="c-kw">nil</span> <span class="c-cm">// 停机退出且未 Commit，下次启动会从本条未提交位点重新拉取</span>
+            <span class="c-kw">case</span> &lt;-timer.C:
+            }
         }
-        <span class="c-cm">// 业务落库成功后再手动提交 Offset</span>
-        _ = reader.<span class="c-fn">CommitMessages</span>(context.<span class="c-fn">WithoutCancel</span>(ctx), msg)
+        <span class="c-kw">if</span> bizErr != <span class="c-kw">nil</span> {
+            <span class="c-cm">// 重试耗尽：先转存死信队列；若连 DLQ 都写入失败，必须直接 return 停止推进该分区！</span>
+            <span class="c-kw">if</span> dlqErr := dlqWriter.<span class="c-fn">WriteMessages</span>(bizCtx, kafka.Message{
+                Key: msg.Key, Value: msg.Value,
+            }); dlqErr != <span class="c-kw">nil</span> {
+                <span class="c-kw">return</span> fmt.<span class="c-fn">Errorf</span>(<span class="c-str">"写入死信队列失败，停止推进分区位点: %w"</span>, dlqErr)
+            }
+            log.<span class="c-fn">Printf</span>(<span class="c-str">"消息重试耗尽已转入 DLQ: offset=%d err=%v"</span>, msg.Offset, bizErr)
+        }
+
+        <span class="c-cm">// 业务落库成功（或已安全持久化到 DLQ）后，手动提交 Offset</span>
+        <span class="c-kw">if</span> err := reader.<span class="c-fn">CommitMessages</span>(bizCtx, msg); err != <span class="c-kw">nil</span> {
+            log.<span class="c-fn">Printf</span>(<span class="c-str">"提交位点失败(下次会重投，由幂等兜底): offset=%d err=%v"</span>, msg.Offset, err)
+        }
     }
 }
 
@@ -543,7 +596,7 @@
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
-    <strong>④ 常见坑：</strong>消息至少投递一次（At-least-once）一定会偶发重复，消费逻辑<strong>必须配合数据库唯一索引或 Redis 状态表做幂等</strong>；单条处理太慢（如调外部慢接口）超过心跳阈值会导致消费组重平衡（Rebalance），应把拉取到的消息分发给第 06 章的本地 Worker Pool 并发加速。<br>
+    <strong>④ 常见坑：</strong>① <strong>严禁处理失败不转存死信就直接 <code>continue</code></strong>——Kafka 的 Offset 是分区累计水位线，只要同分区后面一条消息成功 <code>CommitMessages</code>，前面未提交的失败消息就会被永远越过丢失；② 消息至少投递一次（At-least-once）一定会偶发重投，消费逻辑<strong>必须配合数据库唯一索引或 Redis 状态表做幂等</strong>；③ 单条处理太慢超过心跳阈值会导致消费组重平衡（Rebalance）。<br>
     <strong>⑤ 背后原理：</strong>消费组重平衡与零拷贝落盘原理见 <a href="../mq/principles.html">《消息队列 · 核心原理篇》</a>。
   </p>
 </div>
