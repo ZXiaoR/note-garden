@@ -22,7 +22,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 02.1 <code>String</code>（字符串）</h3>
 
   <ul>
-    <li><strong>是什么（类比 JS）</strong>：相当于 JS 里的基础变量 <code>let val = "hello"</code> 或 <code>let count = 0</code>。它是二进制安全的字节串（理论上限 <code>512 MB</code>），既能存普通文本、序列化后的 JSON（JavaScript Object Notation，JavaScript 对象表示法）字符串，也能在内容是整数时直接做服务端原子加减。</li>
+    <li><strong>是什么（类比 JS）</strong>：相当于 JS 里的基础变量 <code>let val = "hello"</code> 或 <code>let count = 0</code>。它是二进制安全的字节串（默认大小上限 512 MB，由 <code>proto-max-bulk-len</code> 等配置约束），既能存普通文本、序列化后的 JSON（JavaScript Object Notation，JavaScript 对象表示法）字符串，也能在内容是整数时直接做服务端原子加减。</li>
     <li><strong>典型场景</strong>：① 整存整取缓存商品详情或用户配置 JSON；② 文章阅读量、点赞数原子计数器；③ 带 5 分钟过期时间的短信验证码。</li>
   </ul>
 
@@ -134,7 +134,7 @@ BRPOP task:simple_queue 5</code></pre>
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 常见坑：</strong>① <strong><code>LRANGE key 0 9</code> 是双闭区间</strong>（同时包含下标 <code>0</code> 和 <code>9</code>，共 10 个元素），跟 JS 的 <code>arr.slice(0, 9)</code> 左闭右开不一样；② 列表很长时严禁执行 <code>LRANGE key 0 -1</code> 拉取全量；③ 用 List 做队列没有确认（ACK）机制，<code>BRPOP</code> 弹走瞬间如果消费者进程崩溃，这条任务就彻底丢了。
   </div>
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>底层采用 <code>quicklist</code> 结构（用双向链表把多段紧凑连续的 <code>listpack</code> 小数组串起来），既避免大数组扩容拷贝，又省去纯双向链表海量的前后指针内存 → <a href="principles.html#listpack-kernel">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.2 从 ziplist 到 listpack》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>Redis 7.2 小 List 可直接用单块 <code>listpack</code>，较大 List 则采用 <code>quicklist</code> 结构（用双向链表把多段紧凑连续的 <code>listpack</code> 小数组串起来），既避免大数组扩容拷贝，又省去纯双向链表海量的前后指针内存 → <a href="principles.html#listpack-kernel">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.2 从 ziplist 到 listpack》</a>。
   </p>
 </div>
 
@@ -190,7 +190,7 @@ SPOP raffle:pool 1          <span class="c-cm"># 随机抽出 1 个人并【从�
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 02.5 <code>ZSet</code>（Sorted Set，有序集合）</h3>
 
   <ul>
-    <li><strong>是什么（类比 JS）</strong>：JS 原生没有现成的等价结构——你可以把它理解成<strong>「一个去重的 <code>Map&lt;member, score&gt;</code> + 一个永远按数字 <code>score</code> 自动排好序的数组」</strong>。每个不重复成员都挂着一个 64 位浮点数分数（<code>score</code>），既能 <code>O(1)</code> 查某个人的分数，又能 <code>O(log N)</code> 取前 N 名或按分数范围切片。</li>
+    <li><strong>是什么（类比 JS）</strong>：JS 原生没有现成的等价结构——你可以把它理解成<strong>「一个去重的 <code>Map&lt;member, score&gt;</code> + 一个永远按数字 <code>score</code> 自动排好序的数组」</strong>。每个不重复成员都挂着一个 64 位浮点数分数（<code>score</code>），既能 <code>O(1)</code> 查某个人的分数，取前 M 名或分数区间内的 M 个元素需 <code>O(log N + M)</code>（N 为集合大小）。</li>
     <li><strong>典型场景</strong>：① 游戏战力榜 / 电商热销榜 / 社区热搜榜；② 延迟任务队列（把任务到期时间戳存成 <code>score</code>）；③ 滑动窗口限流（把每次请求的毫秒时间戳存成 <code>score</code>）。</li>
   </ul>
 
@@ -217,10 +217,10 @@ ZRANGE delay:orders -inf 1732760000 BYSCORE LIMIT 0 20</code></pre>
   </div>
 
   <div class="plop-callout warn" style="margin:12px 0 8px;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 常见坑：</strong>① <code>ZRANGE</code> 默认是从小到大<strong>升序</strong>，做高分榜千万别漏写 <code>REV</code>，且名次下标从 <code>0</code> 开始算；② 当两个人 <code>score</code> 完全相同时，Redis 默认按成员名字典序排列，若业务要求“同分先达到者排前面”，需在 <code>score</code> 小数位拼入反向时间戳（写法见 <a href="#sc-rank">04.6</a>）。
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 常见坑：</strong>① <code>ZRANGE</code> 默认是从小到大<strong>升序</strong>，做高分榜千万别漏写 <code>REV</code>，且名次下标从 <code>0</code> 开始算；② 当两个人 <code>score</code> 完全相同时，Redis 默认按成员名字典序排列，若业务要求“同分先达到者排前面”，可将积分与反向时间组合编码，但须校验浮点整数精度与时间分辨率（写法见 <a href="#sc-rank">04.6</a>）。
   </div>
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>元素少时用紧凑数组 <code>listpack</code>；元素多时内部<strong>同时组合「哈希表 <code>hashtable</code> + 跳表 <code>zskiplist</code>」</strong>——哈希表负责 <code>O(1)</code> 查单人分数，跳表通过多层链表与跨度字段 <code>span</code> 在 <code>O(log N)</code> 内完成范围查询与名次计算 → <a href="principles.html#rehash">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.3 跳表 zskiplist 源码结构》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>元素少时用紧凑数组 <code>listpack</code>；元素多时内部<strong>同时组合「哈希表 <code>hashtable</code> + 跳表 <code>zskiplist</code>」</strong>——哈希表负责 <code>O(1)</code> 查单人分数，跳表通过多层链表与跨度字段 <code>span</code> 在 <code>O(log N)</code> 内计算名次，范围返回 M 项则需 <code>O(log N + M)</code> → <a href="principles.html#rehash">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.3 跳表 zskiplist 源码结构》</a>。
   </p>
 </div>
 

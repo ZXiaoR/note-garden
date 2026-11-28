@@ -49,8 +49,8 @@
       <details class="plop-drawer">
         <summary>04. 用户弱网连点两次「提交订单」，怎么保证只生效一次？下游报错要注意什么？</summary>
         <div class="drawer-body">
-          <p><strong>做法</strong>：进入结算页时生成唯一幂等令牌 <code>idem_token</code>；提交订单接口第一行执行 <code>SET idem:order:&lt;token&gt; "1" NX EX 300</code>。并发到达的两次请求只有一个能拿到 <code>OK</code> 往下走，另一个拿到 <code>nil</code> 直接拦截。<br>
-          <strong>关键注意</strong>：① 如果抢到锁的请求在后续写数据库时<strong>明确报错回滚了，要在异常处理里主动 <code>DEL</code> 掉这个幂等键</strong>，否则用户接下来 5 分钟都没法正常重新提交；② MySQL 订单表仍需对业务单号加唯一索引做最终防线（回顾 <a href="#sc-idempotent">04.3</a>）。</p>
+          <p><strong>做法：</strong>同一用户的同一业务重试必须复用幂等令牌，数据库以 <code>(user_id, idem_key)</code> 建唯一约束，并在同一事务内提交订单、请求摘要与订单结果；重复请求读取原结果，相同令牌携带不同参数时拒绝。Redis <code>SET NX EX</code> 只作为短期防抖优化，5 分钟后过期也不能让业务重复提交。<br>
+          <strong>错误边界：</strong>网络超时或提交报错可能意味着结果未知，应保留原令牌查结果或重试；不能一概删键、换令牌重做。明确回滚后若释放防抖键，须用 Lua 比对 owner 再删除，防止删掉后来者的键。仅给每次重新生成的业务单号加唯一索引不构成幂等保证（回顾 <a href="#sc-idempotent">04.3</a>）。</p>
         </div>
       </details>
 

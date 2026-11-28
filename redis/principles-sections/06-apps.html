@@ -183,7 +183,7 @@
       <details class="plop-drawer">
         <summary>02. Redis 6.0+ 开启多线程 I/O 后，为什么主线程操作哈希表和跳表依然不需要加锁？</summary>
         <div class="drawer-body">
-          <p>因为引入了<strong>阶段同步屏障（Spin Barrier）</strong>：主线程先将不同客户端连接互不重叠地分发给各 I/O 线程并行读取 Socket 与解析 RESP 命令，期间主线程自旋等待所有 I/O 线程完成解析后，才由<strong>唯一的主线程独自串行遍历执行全部内存命令</strong>，最后再交由 I/O 线程并行刷回 Socket。内存数据结构自始至终只被主线程单线程读写。</p>
+          <p>核心原因是<strong>网络线程不并发执行键值命令，数据库对象仍由主线程串行操作</strong>。默认 <code>io-threads=1</code>；增大线程数时默认只并行写响应。进一步设置 <code>io-threads-do-reads yes</code> 后，适用客户端的读取与解析才会分发给 I/O 线程，主线程在阶段同步屏障处等待完成，再独自执行命令。因此，并行读解析是可选配置，不能概括为开启 I/O 线程后的默认流程。</p>
         </div>
       </details>
       <details class="plop-drawer">
@@ -222,7 +222,7 @@
       <details class="plop-drawer">
         <summary>08. LFU 淘汰算法如何仅凭 8-bit 计数器（最大值 255）区分成千上万次访问的热点键？</summary>
         <div class="drawer-body">
-          <p><code>redisObject.lru</code> 的 24 位在 LFU 模式下被切分为<strong>高 16 位分钟级衰减时钟 <code>ldt</code></strong> 与<strong>低 8 位概率对数计数器 <code>logc</code>（初始值 5）</strong>。每次访问并非线性 <code>+1</code>，而是以概率 <code>1 / ((old_val - 5) × lfu_log_factor + 1)</code> 概率递增，数值越大增长越慢（默认因子 10 下打满 255 约需百万次访问）；且长时间不访问时再按 <code>lfu-decay-time</code> 扣减计数，防止早年旧热点长期霸占内存。</p>
+          <p><code>redisObject.lru</code> 的 24 位在 LFU 模式下被切分为<strong>高 16 位分钟级衰减时钟 <code>ldt</code></strong> 与<strong>低 8 位概率对数计数器 <code>logc</code>（初始值 5）</strong>。每次访问并非线性 <code>+1</code>，而是以概率 <code>1 / (max(0, old_val - 5) × lfu_log_factor + 1)</code> 概率递增，数值越大增长越慢（默认因子 10、初值 5 且不衰减时，首次达到 255 的访问次数期望约为 31.15 万，具体键会随机波动）；且长时间不访问时再按 <code>lfu-decay-time</code> 扣减计数，防止早年旧热点长期霸占内存。</p>
         </div>
       </details>
       <details class="plop-drawer">

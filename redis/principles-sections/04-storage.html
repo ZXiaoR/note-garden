@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    当一个占用了 <code>20 GiB</code> 内存的 Redis 实例触发 <code>BGSAVE</code> 时，主线程既不需要暂停接收写请求等待磁盘落盘，也不需要当场复制 <code>20 GiB</code> 的物理内存。这一“瞬间冻结某一时刻一致性内存快照”的能力，依赖操作系统虚拟内存管理单元（MMU）的 <strong><code>fork()</code> + 写时复制（Copy-On-Write，COW）</strong>：
+    当一个占用了 <code>20 GiB</code> 内存的 Redis 实例触发 <code>BGSAVE</code> 时，生成快照期间主线程不必等待整个磁盘写入完成，也不需要当场复制 <code>20 GiB</code> 的物理内存。但 fork 本身需要复制页表，会短暂阻塞主线程；后续 COW 也会增加内存与延迟。这一生成一致性内存快照的能力，依赖操作系统虚拟内存管理单元（MMU）的 <strong><code>fork()</code> + 写时复制（Copy-On-Write，COW）</strong>：
   </p>
 
   <!-- Editorial SVG: fork() Virtual Page Tables & Physical 4KiB Copy-On-Write (Zero Crossings) -->
@@ -111,7 +111,7 @@
     在 Redis 6.x 及更早版本中，执行 <code>BGREWRITEAOF</code> 期间为了不漏掉主线程新收到的写指令，主线程必须把每一条新写命令<strong>同时写进「旧 AOF 缓冲区（刷入旧 AOF 文件）」和「AOF 重写缓冲区（<code>aof_rewrite_buf_blocks</code>）」</strong>，等子进程写完基准文件后，再通过管道将重写缓冲区发给子进程或由主线程自己追加到新文件尾部——这不仅带来了<strong>双倍内存缓冲与双倍磁盘写放大</strong>，更会在重写收尾阶段因追加大量积压缓冲而阻塞主线程。
   </p>
   <p>
-    <strong>Redis 7.0 的 Multi-Part AOF（MP-AOF）彻底消除了重写缓冲区与管道通信</strong>：触发重写时，主线程直接新建一个编号递增的增量文件 <code>2.incr.aof</code> 承接后续实时写命令（旧增量文件 <code>1.incr.aof</code> 立即封存停写）；子进程独立把历史数据重写为新的 <code>2.base.rdb</code>；完成后主线程只需以微秒级原子更新 <code>manifest</code> 清单文件指向 <code>2.base.rdb + 2.incr.aof</code>，并将废弃的 <code>1.base + 1.incr</code> 交由 <code>bio_close_file</code> 后台异步删除。
+    <strong>Redis 7.0 的 Multi-Part AOF（MP-AOF）彻底消除了重写缓冲区与管道通信</strong>：触发重写时，主线程直接新建一个编号递增的增量文件 <code>2.incr.aof</code> 承接后续实时写命令（旧增量文件 <code>1.incr.aof</code> 立即封存停写）；子进程独立把历史数据重写为新的 <code>2.base.rdb</code>；完成后主线程通过原子替换 <code>manifest</code> 清单文件指向 <code>2.base.rdb + 2.incr.aof</code>，并将废弃的 <code>1.base + 1.incr</code> 交由 <code>bio_close_file</code> 后台异步删除。
   </p>
 </div>
 
@@ -127,7 +127,7 @@
 
   <h4>1. 定期过期抽样算法（<code>activeExpireCycle</code>）与主从一致性约束</h4>
   <ul>
-    <li><strong>时间片受控的贪心随机抽样</strong>：<code>serverCron</code> 每秒默认运行 <code>hz = 10</code> 次慢速周期（同时 <code>beforeSleep</code> 也会运行上限 <code>1ms</code> 的快速周期）。每轮依次遍历各数据库 <code>expires</code> 字典，每次随机抽取 <code>ACTIVE_EXPIRE_CYCLE_LOOKUPS_PER_LOOP = 20</code> 个键检查是否过期并清理；若这 20 个样本中<strong>已过期键超过 25%（即 ≥ 5 个）</strong>，说明当前过期键较密集，立刻在同一数据库继续抽下一批 20 个，直到过期占比回落到 25% 以下或本轮累计耗时触及 CPU 时间上限（最高不超过总 CPU 时间的 25%），从而绝不长时间卡住主线程。</li>
+    <li><strong>Redis 7.2：受时间预算约束的自适应扫描</strong>：慢周期由 <code>serverCron</code> 调度，配置基准 <code>hz = 10</code>（启用 dynamic-hz 时实际频率可调整）；快周期在 <code>beforeSleep</code> 中按条件触发。默认 <code>active-expire-effort = 1</code> 时，<code>ACTIVE_EXPIRE_CYCLE_KEYS_PER_LOOP = 20</code> 为每轮扫描目标，快周期预算为 1ms，慢周期预算约占调度周期的 25%，可接受的过期样本比例为 10%。7.2 通过游标扫描 expires 字典，实际每轮检查数量不保证恰好是 20；过期比例偏高时继续扫描，但定期检查时间预算并让出执行。提高 effort 会同时调整扫描量、快周期预算、慢周期占比和过期比例阈值，25% 不是所有配置下的上限，也不保证绝无延迟尖刺。<a href="https://raw.githubusercontent.com/redis/redis/7.2/src/expire.c" target="_blank" rel="noopener">源码：activeExpireCycle</a>。</li>
     <li><strong>主从复制下的物理删除一致性规则</strong>：从节点（Replica）自身<strong>不运行主动定期删除，遇到读请求命中已过期键时也只返回 <code>nil</code> 而不修改自身内存字典</strong>；只有当主节点通过惰性或定期抽样真正删除了某个过期键时，主节点会向所有从库及 AOF 显式合成并发送一条 <code>DEL</code>（或 <code>UNLINK</code>）指令驱动从库删除，确保主从数据集在任意时刻保持确定性收敛。</li>
   </ul>
 
@@ -167,12 +167,12 @@
         <text x="728" y="196" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="10" font-weight="700" fill="#bf4520">低 8 bits: logc [00000101 = 5]</text>
         <text x="728" y="216" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#bf4520">范围 0~255 · 新键初值 LFU_INIT_VAL=5</text>
 
-        <text x="32" y="252" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">• 为什么新键初值设为 5 而非 0 或 1：若初值为 1，刚写入还没来得及被第二次访问的新键会在下一微秒直接垫底被立即误杀驱逐。</text>
+        <text x="32" y="252" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">• 为什么新键初值设为 5 而非 0 或 1：给新键一点初始热度，使其有机会被再次访问，降低刚写入就被淘汰的风险。</text>
       </svg>
     </div>
   </figure>
 
   <p style="font-size:13.3px;">
-    <strong>LFU 低 8 位对数概率递增机制（<code>LFULogIncr</code>）</strong>：8 个比特无符号整数最大只能表示 <code>255</code>。为了用 <code>0 ~ 255</code> 表征高达百万级的访问热度，每次命中时先执行时间衰减（将当前分钟时钟减去 <code>ldt</code> 除以 <code>lfu-decay-time</code> 扣减 <code>logc</code>），再生成 <code>(0, 1)</code> 均匀随机浮点数 <code>r</code>，仅当 <code>r &lt; 1.0 / ((baseval × lfu_log_factor) + 1)</code>（其中 <code>baseval = max(0, logc - 5)</code>，默认 <code>lfu-log-factor = 10</code>）时才将 <code>logc</code> 加 <code>1</code>：在默认因子 <code>10</code> 下，访问 100 次时 <code>logc ≈ 10</code>，访问 1 万次时 <code>logc ≈ 78</code>，访问 100 万次才逼近上限 <code>255</code>。
+    <strong>LFU 低 8 位对数概率递增机制（<code>LFULogIncr</code>）</strong>：8 个比特无符号整数最大只能表示 <code>255</code>。为了用 <code>0 ~ 255</code> 表征高达百万级的访问热度，每次命中时先执行时间衰减（将当前分钟时钟减去 <code>ldt</code> 除以 <code>lfu-decay-time</code> 扣减 <code>logc</code>），再生成 <code>(0, 1)</code> 均匀随机浮点数 <code>r</code>，仅当 <code>r &lt; 1.0 / ((baseval × lfu_log_factor) + 1)</code>（其中 <code>baseval = max(0, logc - 5)</code>，默认 <code>lfu-log-factor = 10</code>）时才将 <code>logc</code> 加 <code>1</code>。计数与访问次数并非固定映射：在初值 5、因子 10 且不发生衰减的概率模型中，从 5 首次达到 c 的访问次数期望为 <code>E[T(c)] = k + 5k(k - 1)</code>（<code>k = c - 5</code>，<code>5 ≤ c ≤ 255</code>），因为每一级的平均等待次数为 <code>1/p</code>。例如达到 50 的期望约为 9945 次访问，达到 255 的期望约为 31.15 万次；这不是每个键都满足的硬阈值，实际还有随机波动和时间衰减。参见 <a href="https://raw.githubusercontent.com/redis/redis/7.2/src/evict.c" target="_blank" rel="noopener">Redis 7.2 LFULogIncr 源码</a>。
   </p>
 </div>

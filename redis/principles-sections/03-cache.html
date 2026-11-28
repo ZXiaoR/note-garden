@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    前置拦截缓存穿透的<strong>布隆过滤器</strong>由一个长度为 <code>m</code> 比特的连续位数组（初始全为 <code>0</code>）与 <code>k</code> 个彼此独立的均匀哈希函数 <code>h<sub>1</sub>..h<sub>k</sub></code> 构成。每插入一个真实存在的键，将其通过 <code>k</code> 个哈希函数取模映射到 <code>k</code> 个比特位并置为 <code>1</code>；查询某键时，只要对应的 <code>k</code> 个位置中有<strong>任意一位为 <code>0</code>，则 100% 确定该键从未写入过（零假阴性 / Zero False Negative）</strong>；若 <code>k</code> 位全为 <code>1</code>，则可能是其他若干个键恰好分别把这 <code>k</code> 个位置置成了 <code>1</code>，存在可控的<strong>假阳性误判率（False Positive Rate，记作 <code>p</code>）</strong>。
+    前置拦截缓存穿透的<strong>布隆过滤器</strong>由一个长度为 <code>m</code> 比特的连续位数组（初始全为 <code>0</code>）与 <code>k</code> 个彼此独立的均匀哈希函数 <code>h<sub>1</sub>..h<sub>k</sub></code> 构成。每插入一个真实存在的键，将其通过 <code>k</code> 个哈希函数取模映射到 <code>k</code> 个比特位并置为 <code>1</code>；查询某键时，只要对应的 <code>k</code> 个位置中有<strong>任意一位为 <code>0</code>，则可确定该键不在已成功插入且未被破坏的过滤器集合中（算法层面零假阴性 / Zero False Negative）；是否代表数据库不存在，还取决于过滤器是否完整且已同步</strong>；若 <code>k</code> 位全为 <code>1</code>，则可能是其他若干个键恰好分别把这 <code>k</code> 个位置置成了 <code>1</code>，存在可控的<strong>假阳性误判率（False Positive Rate，记作 <code>p</code>）</strong>。
   </p>
 
   <!-- Editorial SVG: Bloom Filter k-Hash Bit Array & False Positive Collision -->
@@ -105,9 +105,10 @@
         如上图中的 <code>#5</code> 号比特位可能同时被 <code>sku_101</code> 和 <code>sku_202</code> 共同置为 <code>1</code>。若下架删除 <code>sku_101</code> 时直接把 <code>#5</code> 清零，会导致原本存在的 <code>sku_202</code> 被错误判定为不存在（破坏零漏判承诺）。需要动态删除元素时的解决方案：
       </p>
       <ol>
-        <li><strong>定时全量重建双缓冲</strong>：每日凌晨在后台根据数据库最新有效 ID 构建新位图 <code>bf:v2</code>，原子切换指针后异步 <code>UNLINK</code> 旧位图；</li>
-        <li><strong>布谷鸟过滤器（Cuckoo Filter，RedisBloom 模块原生提供 <code>CF.ADD / CF.DEL</code>）</strong>：不存单比特而是在双候选哈希桶中存放元素的紧凑<strong>指纹（Fingerprint，数比特）</strong>，原生支持 <code>O(1)</code> 安全删除指纹，且在误判率低于 <code>3%</code> 时比计数布隆过滤器（Counting Bloom Filter，每槽扩为 4 bits 计数器导致空间膨胀 4 倍）更节省内存。</li>
+        <li><strong>全量快照 + 增量补齐 + 受控切换</strong>：先确定与数据库一致性快照对应的可靠变更日志起点，再据快照构建 <code>bf:v2</code>。重建期间持续维护旧过滤器，将新增 ID 双写至新旧版本，并用可靠日志重放补齐遗漏；插入失败须可重试。切换时使用写入栅栏或短暂暂停新增记录发布，等待在途写入完成、增量追到切换水位并验证新版本完整后，再原子更新活动版本指针。等仍持有旧版本引用的读请求结束后，才异步删除旧位图。仅原子切指针不能补上构建期间的增量。</li>
+        <li><strong>布谷鸟过滤器（Cuckoo Filter，RedisBloom 模块原生提供 <code>CF.ADD / CF.DEL</code>）</strong>：不存单比特而是在双候选哈希桶中存放元素的紧凑<strong>指纹（Fingerprint，数比特）</strong>，支持删除，但必须依据可信的插入记录确认该元素曾成功添加，并避免重复删除；过滤器查询本身有假阳性，不能作为可安全删除的证明。删除未添加的元素可能误删其他元素的指纹并产生假阴性。Redis 的 <code>CF.DEL</code> 复杂度为 <code>O(k)</code>（k 为子过滤器数量），空间优势也应按误判率、负载因子和实现参数比较。参见 <a href="https://redis.io/docs/latest/commands/cf.del/" target="_blank" rel="noopener">官方 CF.DEL 说明</a>。</li>
       </ol>
+      <p style="font-size:13px; color:var(--plop-ink-soft);"><strong>业务边界：</strong>“无假阴性”不等于过滤器永远与数据库同步。新增记录对外可见前，应先确保活动过滤器完成插入；若只能异步更新，或重建/加载/同步状态不确定，负结果应降级为受限查库，不能直接返回“商品不存在”。缺失的过滤器键也不能当成完整空集合。标准 Bloom 重建中不必清除已下架 ID，暂时多放行可由数据库和空值缓存兜底。</p>
     </div>
   </div>
 </div>
@@ -115,7 +116,7 @@
 <!-- 03.2 · 数据库与缓存双写顺序的微秒级并发竞态推演 -->
 <div class="wb-card" id="consistency" style="background:var(--plop-paper);">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill" id="bigkey"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.2 · 双写并发时序对比：为什么「先删缓存再写 DB」高发脏数据，而「先写 DB 再删缓存」极低概率失配</div>
+  <div class="chapter-q-pill" id="bigkey"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.2 · 双写并发时序对比：两种更新顺序的竞态窗口与「先写 DB 再删缓存」的剩余风险</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.2 数据库 × 缓存并发读写交错时序推演与异步补偿架构 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
@@ -131,7 +132,7 @@
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
       <svg viewBox="0 0 900 320" style="width:100%; min-width:780px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="rdp-seq-title rdp-seq-desc">
         <title id="rdp-seq-title">先删缓存再更数据库的高发脏回填时序与先更数据库再删缓存的收敛流程对比</title>
-        <desc id="rdp-seq-desc">左图展示错误方案「先删缓存再写 MySQL」：写请求 A 删完缓存后进入较慢的磁盘事务提交窗口（数毫秒），并发读请求 B 极易在此窗口内读出 MySQL 旧值 v=10 并重新写回 Redis 造成长期脏数据；右图展示标准方案「先写 MySQL 再删缓存」配合 Binlog 订阅异步重试删除，确保最终一致性。</desc>
+        <desc id="rdp-seq-desc">左图展示先删缓存再写 MySQL 的一个旧值回填时序；右图展示先写 MySQL 再删缓存，并用 Binlog 消费重试删除失败。该图只展示特定请求顺序，不能排除旧读在删除完成后回填的竞态；实际还需 TTL、版本校验等收敛措施。</desc>
         <defs>
           <marker id="rdp-seq-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -229,16 +230,16 @@
         <text x="764" y="193" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12" font-weight="700" fill="#1F1F23">Canal + MQ 重试消费</text>
         <text x="764" y="211" text-anchor="middle" font-family="'Geist Mono',monospace" font-size="8.5" fill="#4f5d75">按主键分区顺序删除</text>
 
-        <text x="668" y="256" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#1F1F23">优势：写磁盘远慢于写内存，读线程极难跨越写事务回填旧值；</text>
-        <text x="668" y="278" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#4f5d75">配合 Binlog 异步重试删除，业务代码无侵入兜底最终一致</text>
+        <text x="668" y="256" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#1F1F23">写库后删缓存有助于失效旧值，仍需防范迟到的旧读回填；</text>
+        <text x="668" y="278" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#4f5d75">Binlog 消费可重试删除失败，另需 TTL 或版本校验处理旧回填</text>
       </svg>
     </div>
   </figure>
 
   <h4>关于「先写 DB 再删缓存」极端边界与「延迟双删」的客观分析</h4>
   <ul>
-    <li><strong>为什么「先写 DB、再删缓存」出现脏回填的概率比反过来低几个数量级</strong>：在标准方案下，要出现脏数据必须同时满足四个苛刻前提：① 读线程 B 进来的那一刻，缓存<strong>恰好刚刚自然过期失效</strong>；② B 从 MySQL 读出旧值 <code>v=10</code>；③ 在 B 把 <code>v=10</code> 写回 Redis 内存（通常仅需 <code>0.3ms</code>）之前，写线程 A 居然完整跑完了<strong>比写内存慢得多的 MySQL 磁盘事务提交（数毫秒）外加一次 Redis 删除</strong>；④ B 发生长尾 GC 卡顿，最后才把 <code>v=10</code> 覆盖写进 Redis。由于“写磁盘事务”天然远慢于“写内存缓存”，步骤 ③ 抢跑在步骤 ④ 之前的概率极低。</li>
-    <li><strong>读写分离架构下的主从延迟放大与对策</strong>：真正容易触发旧值回填的场景是<strong>MySQL 开启了一主多从读写分离</strong>——写线程 A 更新了 MySQL 主库并删了 Redis，紧接着读线程 B 未命中缓存去查<strong>尚未同步完成的 MySQL 从库</strong>，读到旧值回填进了缓存。工程解法有二：① 通过订阅<strong>从库自身的 Binlog</strong>（而非主库 Binlog）来触发删除 Redis 缓存，确保缓存被删时从库一定已经同步到位；② 对刚发生修改的主键在短窗口内强制路由读主库。</li>
-    <li><strong>为什么延迟双删（<code>DEL -&gt; UPDATE DB -&gt; sleep(N ms) -&gt; DEL</code>）不是银弹</strong>：<code>sleep</code> 的休眠时长 <code>N</code> 只能拍脑袋估算，设短了兜不住慢查询或主从延迟，设长了阻塞工作协程（或增加延时任务负担），且第二次删除本身依然可能因网络超时失败，因此在大型生产系统中普遍演进为基于 <strong>Binlog + MQ 指数退避重试</strong>的确定性补偿架构。</li>
+    <li><strong>先更库再删缓存仍存在旧值回填窗口</strong>：读请求 B 未命中后读取到旧值 10；写请求 A 随后提交新值 20 并删除缓存；B 最后才把 10 写回缓存。未命中可能来自过期、淘汰、主动删除或冷启动；B 的延迟可能来自调度、网络、查询、旧事务快照等，不要求发生 GC。不能仅凭内存与磁盘的典型延迟，断言该竞态必然低几个数量级。</li>
+    <li><strong>读副本时需要额外的可见性约束</strong>：主库更新并删除缓存后，落后的数据库副本仍可能返回旧值。刚修改后的敏感读取可走主库，或在目标副本追到对应事务位点后再读取。订阅某个副本的 Binlog 只能反映该副本已应用的进度，要求启用相应日志，并不能保证其他读副本同步到位，也不能阻止已经在途的旧读稍后回填。</li>
+    <li><strong>补偿机制的能力与边界</strong>：Binlog / Outbox + MQ 可让删除失败被可靠重试，但若删除事件先于旧读回填被消费，仍会留下旧值。TTL 可帮助收敛，前提是后续回源能读到新数据；一致性要求更高时，可设计数据版本校验或协调回填与写入的并发协议。延迟双删的等待时长无法覆盖所有长尾，第二次删除也可能失败；异步补偿同样需要处理投递、重试、积压与监控，不能承诺强一致。</li>
   </ul>
 </div>

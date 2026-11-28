@@ -35,25 +35,26 @@
         <tr>
           <td><strong>RDB 快照</strong><br><code>dump.rdb</code></td>
           <td>每隔几分钟给全库内存拍一张<strong>压缩二进制照片</strong>（子进程后台执行 <code>BGSAVE</code>）</td>
-          <td><strong>丢分钟级数据</strong>（丢失距上一次成功拍照以来 5~15 分钟内的所有新增修改）</td>
+          <td>丢失距上一次成功快照以来的修改；窗口由快照调度、耗时及失败情况决定，不固定为 5~15 分钟</td>
           <td>文件最小、重启直接加载进内存<strong>恢复最快</strong>；适合冷备归档、主从首次全量同步。</td>
         </tr>
         <tr>
           <td><strong>AOF 日志</strong><br><code>appendonly</code></td>
           <td>像记流水账一样，每执行一条写命令就往文件末尾<strong>追加记录这条命令文本</strong></td>
-          <td>默认 <code>appendfsync everysec</code> 每秒刷盘一次，<strong>最多丢失最后 1 秒写入</strong></td>
+          <td>开启 AOF 且使用默认策略 <code>appendfsync everysec</code> 时，正常刷盘条件下，本机断电通常可能丢失约 1 秒写入；异常刷盘延迟等情况需另行评估</td>
           <td>纯文本体积大，重启要把成百上千万条历史写命令从头重演一遍，<strong>恢复较慢</strong>。</td>
         </tr>
         <tr>
           <td><strong>混合持久化</strong><br><code>4.0+ / 7.0 默认推荐</code></td>
           <td>重写时先存一份<strong>全量 RDB 二进制底座</strong>，之后新来的写操作再<strong>追加增量 AOF 命令</strong></td>
-          <td>继承 AOF 的每秒刷盘策略，<strong>最多丢失最后 1 秒写入</strong></td>
-          <td><strong>重启恢复快 + 最多只丢 1 秒</strong>，是线上有状态实例的标准默认配置。</td>
+          <td>丢失窗口由 AOF 的刷盘策略及实际持久化进度决定，不由“混合格式”本身保证</td>
+          <td>RDB 底座加增量日志通常可减少恢复时间；是否开启 AOF、选择何种刷盘策略，应按可接受的数据损失与延迟预算决定。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
+  <p class="plop-callout warn"><strong>故障模型要分开：</strong>上表讨论同一节点用本地持久化文件恢复。Sentinel / Cluster 切换使用的是被提升副本的数据，异步复制可能丢失主节点已确认但副本尚未收到的写入；即便主节点启用 AOF always，也不能据此承诺切主零丢失。<code>WAIT</code> 增加副本确认，仍不把 Redis 变成强一致系统。参见 <a href="https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/" target="_blank" rel="noopener">官方持久化说明</a>与<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">复制边界</a>。</p>
   <div class="wb-grid-2" style="margin-top:14px;">
     <div class="plop-code-box" style="margin:0;">
       <div class="plop-code-head">
@@ -92,7 +93,7 @@ appendfsync everysec</code></pre>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 05.2 内存满了怎么办：<code>maxmemory</code> 与淘汰策略</h3>
 
   <p>
-    如果一直往 Redis 塞数据，内存总有写满的一天。生产上必须通过 <code>maxmemory</code> 划定业务数据上限（<strong>通常设为机器物理内存的 70% 左右</strong>，留出 30% 给后台快照写时复制、主从同步缓冲区和操作系统，防止整机内存耗尽被系统强杀），并通过 <code>maxmemory-policy</code> 指定内存触顶后的处理策略：
+    如果一直往 Redis 塞数据，内存总有写满的一天。生产上必须通过 <code>maxmemory</code> 划定业务数据上限（<strong>可将机器物理内存的 70% 作为初始估算，再按写入压力、COW 峰值与容器限制压测调整</strong>，给后台快照写时复制、主从同步缓冲区和操作系统留出余量；高写入负载下 30% 也未必足够，须监控实际 RSS 和 COW 峰值），并通过 <code>maxmemory-policy</code> 指定内存触顶后的处理策略：
   </p>
 
   <!-- Editorial SVG: Memory Budget Allocation -->
@@ -139,7 +140,7 @@ appendfsync everysec</code></pre>
         <tr>
           <td><strong>① 纯缓存实例（最常见）</strong></td>
           <td><strong><code>allkeys-lfu</code></strong> 或 <strong><code>allkeys-lru</code></strong></td>
-          <td>在<strong>所有键</strong>里淘汰冷数据腾地方，写请求永不报 OOM。若偶尔有后台脚本全量扫冷数据，<strong><code>allkeys-lfu</code>（Redis 4.0+）比 <code>allkeys-lru</code> 更稳</strong>，不会因为冷键刚被扫过一次就把真正的高频热键挤出去。</td>
+          <td>在<strong>所有键</strong>里尝试淘汰冷数据腾地方，但不能保证所有写入永不报 OOM；大额分配、无法及时回收等仍需处理错误。若偶尔有后台脚本全量扫冷数据，<strong><code>allkeys-lfu</code>（Redis 4.0+）比 <code>allkeys-lru</code> 更稳</strong>，不会因为冷键刚被扫过一次就把真正的高频热键挤出去。</td>
         </tr>
         <tr>
           <td><strong>② 同一实例混存缓存与持久配置</strong></td>

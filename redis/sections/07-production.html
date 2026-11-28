@@ -153,7 +153,7 @@
     <pre class="plop-code-pre" id="code-redis-pipe"><code>pipe := rdb.Pipeline()
 incrCmd := pipe.Incr(ctx, <span class="c-str">"metrics:pv:20261128"</span>)
 pipe.Expire(ctx, <span class="c-str">"metrics:pv:20261128"</span>, 48*time.Hour)
-bannerCmd := pipe.Get(ctx, <span class="c-str">"config:home:banner"</span>)
+bannerCmd := pipe.Get(ctx, <span class="c-str">"mall:config:home:banner"</span>)
 
 <span class="c-cm">// Exec() 才真正发起唯一一次网络请求</span>
 _, err := pipe.Exec(ctx)
@@ -172,7 +172,7 @@ fmt.Println(<span class="c-str">"今日 PV:"</span>, incrCmd.Val(), <span class=
 
   <h4>1. 连接池超时配置与「Redis 挂了业务怎么降级」</h4>
   <p>
-    缓存本来是用来加速和保护系统的，<strong>绝不能因为 Redis 抖动超时导致整个主站接口直接 500 报错不可用</strong>。生产客户端需配置严格的毫秒级读写超时（如 <code>300ms ~ 500ms</code>），并在捕获网络异常时做分级降级：
+    缓存本来是用来加速和保护系统的，<strong>绝不能因为 Redis 抖动超时导致整个主站接口直接 500 报错不可用</strong>。生产客户端需配置严格的毫秒级读写超时（如 <code>300ms ~ 500ms</code>），并在捕获网络异常时做分级降级。读写超时不是接口总耗时上限，还需请求 Context、连接池等待和重试预算；INCR、XADD 等写命令响应超时时可能已经执行，不能无条件重试：
   </p>
 
   <div class="wb-grid-2">
@@ -185,36 +185,39 @@ fmt.Println(<span class="c-str">"今日 PV:"</span>, incrCmd.Val(), <span class=
     Addr:         <span class="c-str">"10.0.1.11:6379"</span>,
     Username:     <span class="c-str">"mall_svc"</span>,
     Password:     <span class="c-str">"ProdSecret_2026"</span>,
-    PoolSize:     64,                    <span class="c-cm">// 最大连接数（常取 CPU 核数 * 10 左右）</span>
+    PoolSize:     64,                    <span class="c-cm">// 连接池容量参数，按 SDK 版本与压测调整</span>
     MinIdleConns: 16,                    <span class="c-cm">// 保活空闲连接，防突发流量冷建连慢</span>
     DialTimeout:  1 * time.Second,       <span class="c-cm">// 建连超时</span>
     ReadTimeout:  300 * time.Millisecond,<span class="c-cm">// 读超时：快速失败，不拖死上游协程</span>
     WriteTimeout: 300 * time.Millisecond,<span class="c-cm">// 写超时</span>
-    MaxRetries:   2,                     <span class="c-cm">// 网络闪断自动重试最多 2 次</span>
+    ContextTimeoutEnabled: <span class="c-kw">true</span>, <span class="c-cm">// 让命令 I/O 遵守请求 Context 的期限</span>
+    MaxRetries:   -1,                    <span class="c-cm">// 本示例禁自动重试；按命令幂等性单独设计重试</span>
 })</code></pre>
     </div>
 
     <div class="plop-code-box" style="margin:0;">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> fallback_demo.go · Redis 宕机时读缓存接口安全降级写法 [Go]</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> fallback_demo.go · 未命中与故障统一限流回源 [Go]</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-fallback', this)">复制 Go</button>
       </div>
-      <pre class="plop-code-pre" id="code-prod-fallback"><code><span class="c-kw">func</span> GetBannerWithFallback(ctx context.Context, rdb *redis.Client, dbLimiter *rate.Limiter) (<span class="c-kw">string</span>, <span class="c-kw">error</span>) {
-    val, err := rdb.Get(ctx, <span class="c-str">"config:home:banner"</span>).Result()
-    <span class="c-kw">if</span> err == <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> val, <span class="c-kw">nil</span>
+      <pre class="plop-code-pre" id="code-prod-fallback"><code>func GetBannerWithFallback(ctx context.Context, rdb *redis.Client, dbLimiter *rate.Limiter) (string, error) {
+    val, err := rdb.Get(ctx, "mall:config:home:banner").Result()
+    if err == nil { return val, nil }
+    if ctx.Err() != nil { return "", ctx.Err() }
+    if !errors.Is(err, redis.Nil) {
+        log.Printf("[WARN] Redis 异常，进入受限回源: %v", err)
     }
-    <span class="c-kw">if</span> !errors.Is(err, redis.Nil) {
-        <span class="c-cm">// Redis 真挂了或超时：打错误日志报警，不要直接 return err 挂掉首页！</span>
-        log.Printf(<span class="c-str">"[WARN] Redis 异常触发降级: %v"</span>, err)
-        <span class="c-kw">if</span> !dbLimiter.Allow() { <span class="c-cm">// 限流保护数据库不被洪峰冲垮</span>
-            <span class="c-kw">return</span> defaultStaticBannerJSON, <span class="c-kw">nil</span> <span class="c-cm">// 超出数据库承受力时返回本地静态兜底值</span>
-        }
+    // 正常未命中和 Redis 故障都必须经过同一个回源限流器。
+    // 未配置限流器时使用静态兜底，避免无保护查库。
+    if dbLimiter == nil || !dbLimiter.Allow() {
+        return defaultStaticBannerJSON, nil
     }
-    <span class="c-kw">return</span> queryBannerFromMySQL(ctx)
+    return queryBannerFromMySQL(ctx)
 }</code></pre>
     </div>
   </div>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft);">本片段演示回源准入；限流预算应结合业务实例数与数据库容量分配。缓存回填、同键请求归并与短 TTL 空值缓存见 <a href="#three-anomalies">03.2 完整加载器</a>。只在 Redis 报错时限流会漏掉正常过期/未命中的洪峰。</p>
 
   <h4 style="margin-top:16px;">2. 序列化取舍：存业务对象选 <code>JSON String</code> 还是 <code>Hash</code>？</h4>
   <div class="table-wrap">
@@ -255,15 +258,15 @@ fmt.Println(<span class="c-str">"今日 PV:"</span>, incrCmd.Val(), <span class=
 <!-- 07.6 & 07.7 · 监控指标、慢日志与安全红线 -->
 <div class="wb-card" id="production-sec" style="background:var(--plop-paper);">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 07.6–07.7 · 监控与安全：5 个核心指标、SLOWLOG 慢查询、ACL 权限与禁公网裸奔</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 07.6–07.7 · 监控与安全：4 类核心指标、SLOWLOG 慢查询、ACL 权限与禁公网裸奔</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 07.5 线上监控巡检与安全红线</h3>
 
-  <h4>1. 必盯的 5 个监控指标与 <code>INFO / SLOWLOG</code> 诊断</h4>
+  <h4>1. 必盯的 4 类监控指标与 <code>INFO / SLOWLOG</code> 诊断</h4>
   <ul>
     <li><strong>内存使用率与驱逐数</strong>（<code>INFO memory</code> / <code>INFO stats</code>）：盯紧 <code>used_memory / maxmemory</code>（超 <code>80%</code> 预警）、内存碎片率 <code>mem_fragmentation_ratio</code>（正常 <code>1.0 ~ 1.5</code>）以及被强行挤掉的键数量 <code>evicted_keys</code>。</li>
     <li><strong>缓存命中率</strong>（<code>INFO stats</code>）：计算公式为 <code>keyspace_hits / (keyspace_hits + keyspace_misses)</code>。常规缓存命中率应高于 <strong><code>90%</code></strong>；若突然暴跌到 <code>50%</code> 以下，立刻排查是否发生了缓存穿透或大面积集中过期。</li>
-    <li><strong>活跃连接数与拒绝连接数</strong>（<code>INFO clients</code>）：关注 <code>connected_clients</code>（默认上限 <code>10000</code>）与 <code>rejected_connections</code>，暴涨通常说明某台业务服务没复用全局 Client 导致连接泄漏。</li>
-    <li><strong>慢查询日志 <code>SLOWLOG GET 10</code></strong>：查看最近执行最慢的 10 条命令（默认记录服务端单线程执行超 <code>10ms = 10000μs</code> 的指令，线上建议调严到 <code>2000μs</code>）。</li>
+    <li><strong>活跃连接数与拒绝连接数</strong>（<code>INFO clients / INFO stats</code>）：前者查看 <code>connected_clients</code>（上限由 <code>maxclients</code> 控制，默认 10000），后者查看 <code>rejected_connections</code>，暴涨通常说明某台业务服务没复用全局 Client 导致连接泄漏。</li>
+    <li><strong>慢查询日志 <code>SLOWLOG GET 10</code></strong>：查看最近记录的 10 条慢命令（按记录时间返回，并非耗时排名前 10）（默认记录服务端单线程执行超 <code>10ms = 10000μs</code> 的指令，线上建议调严到 <code>2000μs</code>）。</li>
   </ul>
 
   <h4 style="margin-top:16px;">2. 三条安全底线：禁公网、设密码、配 ACL 最小权限</h4>
@@ -283,9 +286,12 @@ INFO stats
 SLOWLOG GET 10
 
 <span class="c-cm"># 2. Redis 6.0+ 创建业务专属账号 mall_svc：</span>
-<span class="c-cm">#    on(启用) &gt;密码 ~mall:*(仅允许读写 mall: 开头的键) +@read +@write -@dangerous(禁止跑 KEYS/FLUSHALL 等高危命令)</span>
-ACL SETUSER mall_svc on &gt;ProdSecret_2026 ~mall:* +@read +@write -@dangerous</code></pre>
+<span class="c-cm">#    在 redis-cli 交互模式中执行；reset 清除该专用账号原有权限，再明确授予业务需要的权限
+#    ~mall:* 约束键前缀；Lua 与事务需要额外的命令权限，不能仅授予 @read/@write</span>
+ACL SETUSER mall_svc reset on &gt;ProdSecret_2026 ~mall:* +@read +@write -@dangerous +ping +eval +evalsha +script|load +multi +exec +discard</code></pre>
   </div>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft);"><strong>权限边界：</strong>上例供本节 <code>mall:*</code> 业务使用，包含 <code>PING</code> 健康检查、Lua 调用/脚本加载与事务执行。Lua 内执行的命令及访问的键也受 ACL 检查；这些权限不能访问其他业务前缀。其他章节的 <code>auth:*</code>、<code>sms:*</code>、<code>rank:*</code> 等示例应使用各自受限账号或统一调整其业务前缀，不能直接复用该账号。实际部署按用到的命令进一步收紧；<code>reset</code> 会替换该账号的现有权限，改生产账号前应核对调用清单。SDK 的可选 <code>CLIENT SETINFO</code>/<code>SETNAME</code> 等按版本与实际需要单独授权，不必放开所有连接管理命令。权限持久化和验证参见 <a href="https://redis.io/docs/latest/operate/oss_and_stack/management/security/acl/" target="_blank" rel="noopener">官方 ACL 文档</a>。</p>
 
   <details class="plop-drawer" style="margin-top:12px;">
     <summary><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 展开查看附录：生产环境 redis.conf 关键基础配置速查表</summary>

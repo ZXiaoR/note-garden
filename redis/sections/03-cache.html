@@ -289,7 +289,7 @@
         <tr>
           <td><strong>② 缓存击穿</strong><br><span style="font-size:11.5px; color:var(--plop-ink-soft);">(Breakdown)</span></td>
           <td><strong>某 1 个超高并发热点 Key</strong> 刚好到点过期的那一瞬间，上万个并发请求同时没命中，一窝蜂冲进数据库查同一条数据。</td>
-          <td>1. <strong>请求归并（Go <code>singleflight</code>）或互斥锁</strong>：同一时刻只放 1 个协程去查库回填，其余并发请求原地共享这 1 次查询结果；<br>2. 极热活动页设<strong>逻辑过期</strong>（物理不设 TTL，后台异步单协程刷新）。</td>
+          <td>1. <strong>请求归并（Go <code>singleflight</code>）或互斥锁</strong>：singleflight 在同一进程内，同一 Key 同时只放 1 个加载任务查库，其余请求共享结果；多实例需要独立的全局回源预算或协调机制；<br>2. 极热活动页设<strong>逻辑过期</strong>（物理不设 TTL，后台异步单协程刷新）。</td>
         </tr>
         <tr>
           <td><strong>③ 缓存雪崩</strong><br><span style="font-size:11.5px; color:var(--plop-ink-soft);">(Avalanche)</span></td>
@@ -301,7 +301,7 @@
   </div>
 
   <p style="margin-top:12px;">
-    下面这段可直接复用的 Go 缓存加载器，用不到 40 行代码把<strong>空值防穿透、<code>singleflight</code> 防击穿、随机 TTL 防雪崩</strong>三道防线合在了一起：
+    下面的 Go 核心片段组合<strong>空值占位、进程内请求归并、随机 TTL 与统一回源限流</strong>。补齐导入、业务查询与错误变量后使用；缓存客户端需配置短超时及有界重试。进程内限流的总预算须随实例数调整，跨实例还需数据库侧并发上限或全局限流。
   </p>
 
   <div class="plop-code-box">
@@ -309,47 +309,60 @@
       <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> safe_cache_loader.go · 空值占位 + singleflight 防击穿 + 随机抖动 TTL [Go 1.22+ · go-redis/v9 · Redis 6.x/7.x]</span>
       <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-redis-safe-cache', this)">复制 Go 代码</button>
     </div>
-    <pre class="plop-code-pre" id="code-redis-safe-cache"><code><span class="c-cm">// 安装依赖: go get golang.org/x/sync/singleflight</span>
-<span class="c-kw">const</span> emptyPlaceholder = <span class="c-str">"__EMPTY__"</span>
-
-<span class="c-kw">type</span> ProductCache <span class="c-kw">struct</span> {
-    rdb   *redis.Client
-    group singleflight.Group <span class="c-cm">// 合并同一进程内相同 Key 的并发回源请求</span>
+    <pre class="plop-code-pre" id="code-redis-safe-cache"><code>// 依赖：golang.org/x/sync/singleflight、golang.org/x/time/rate；rand 用 math/rand/v2。
+const emptyPlaceholder = "__EMPTY__"
+type ProductCache struct {
+    rdb *redis.Client
+    group singleflight.Group
+    dbLimiter *rate.Limiter // 构造时必须设置，所有回源路径共用
 }
 
-<span class="c-kw">func</span> (c *ProductCache) GetProductJSON(ctx context.Context, skuID <span class="c-kw">int64</span>) (<span class="c-kw">string</span>, <span class="c-kw">error</span>) {
-    key := fmt.Sprintf(<span class="c-str">"mall:sku:detail:%d"</span>, skuID)
+func decodeProduct(cached string) (string, error) {
+    if cached == emptyPlaceholder { return "", ErrProductNotFound }
+    return cached, nil
+}
 
-    <span class="c-cm">// 1. 先查 Redis</span>
+func (c *ProductCache) GetProductJSON(ctx context.Context, skuID int64) (string, error) {
+    key := fmt.Sprintf("mall:sku:detail:%d", skuID)
     cached, err := c.rdb.Get(ctx, key).Result()
-    <span class="c-kw">if</span> err == <span class="c-kw">nil</span> {
-        <span class="c-kw">if</span> cached == emptyPlaceholder {
-            <span class="c-kw">return</span> <span class="c-str">""</span>, ErrProductNotFound <span class="c-cm">// 命中空值标记，直接挡回穿透流量</span>
-        }
-        <span class="c-kw">return</span> cached, <span class="c-kw">nil</span>
+    if err == nil { return decodeProduct(cached) }
+    if !errors.Is(err, redis.Nil) {
+        log.Printf("Redis 读取异常，进入受限回源: %v", err)
     }
-
-    <span class="c-cm">// 2. 未命中：singleflight 保证万级并发下同一 skuID 只有 1 个协程去查 MySQL</span>
-    v, err, _ := c.group.Do(key, <span class="c-kw">func</span>() (<span class="c-kw">any</span>, <span class="c-kw">error</span>) {
-        data, dbErr := queryProductFromMySQL(ctx, skuID)
-        <span class="c-kw">if</span> errors.Is(dbErr, ErrProductNotFound) {
-            <span class="c-cm">// 防穿透：数据库也没有时，写 45 秒短 TTL 空值占位</span>
-            _ = c.rdb.Set(ctx, key, emptyPlaceholder, 45*time.Second).Err()
-            <span class="c-kw">return</span> <span class="c-str">""</span>, ErrProductNotFound
+    // 合并仅限本进程、同一 key 的在途请求；等待者可独立取消。
+    result := c.group.DoChan(key, func() (any, error) {
+        // 共享加载独立于第一个请求的取消信号，并设置自己的超时。
+        loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 800*time.Millisecond)
+        defer cancel()
+        // 二次检查：其他请求可能已经完成回填。
+        cached, cacheErr := c.rdb.Get(loadCtx, key).Result()
+        if cacheErr == nil { return decodeProduct(cached) }
+        if !errors.Is(cacheErr, redis.Nil) {
+            log.Printf("Redis 二次读取异常: %v", cacheErr)
         }
-        <span class="c-kw">if</span> dbErr != <span class="c-kw">nil</span> {
-            <span class="c-kw">return</span> <span class="c-str">""</span>, dbErr
+        // 未命中与 Redis 异常都必须过限流；配额按实例数分摊数据库预算。
+        if c.dbLimiter == nil || !c.dbLimiter.Allow() {
+            return "", ErrDBBusy // 接口层转静态兜底/限流响应，不再直接查库
         }
-
-        <span class="c-cm">// 防雪崩：基础 30 分钟 + 0~300 秒随机抖动，打散集中过期</span>
-        jitter := time.Duration(rand.IntN(300)) * time.Second
-        _ = c.rdb.Set(ctx, key, data, 30*time.Minute+jitter).Err()
-        <span class="c-kw">return</span> data, <span class="c-kw">nil</span>
+        data, dbErr := queryProductFromMySQL(loadCtx, skuID)
+        ttl := 30*time.Minute + time.Duration(rand.IntN(300))*time.Second
+        if errors.Is(dbErr, ErrProductNotFound) {
+            data, ttl = emptyPlaceholder, 45*time.Second
+        } else if dbErr != nil {
+            return "", dbErr
+        }
+        if err := c.rdb.Set(loadCtx, key, data, ttl).Err(); err != nil {
+            log.Printf("Redis 回填失败: %v", err)
+        }
+        return decodeProduct(data)
     })
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> <span class="c-str">""</span>, err
+    select {
+    case &lt;-ctx.Done():
+        return "", ctx.Err()
+    case r := &lt;-result:
+        if r.Err != nil { return "", r.Err }
+        return r.Val.(string), nil
     }
-    <span class="c-kw">return</span> v.(<span class="c-kw">string</span>), <span class="c-kw">nil</span>
 }</code></pre>
   </div>
 
@@ -368,7 +381,7 @@
     <div class="wb-card" style="background:var(--plop-sheet); margin-top:0;">
       <h4>1. 大 Key（单个键值体积过大或元素过多）</h4>
       <ul>
-        <li><strong>参考红线</strong>：<code>String</code> 超过 <strong><code>10 KB</code></strong>（严禁超 <code>1 MB</code>）；集合类（<code>Hash / List / Set / ZSet</code>）元素超过 <strong><code>5000</code> 个</strong>。</li>
+        <li><strong>排查起点</strong>：可先关注超过 <code>10 KB</code> 的 String 与超过 <code>5000</code> 元素的集合；这些不是统一硬上限，应结合总字节数、命令复杂度、访问频率和延迟预算压测确定。</li>
         <li><strong>有什么危害</strong>：读一次打满网卡带宽、阻塞单线程拖慢其他请求、集群下把某一台分片内存单独撑爆、直接调 <code>DEL</code> 回收内存时卡死实例几百毫秒。</li>
         <li><strong>排查命令</strong>：低峰期在从库跑 <code>redis-cli --bigkeys -i 0.01</code>，并用 <code>MEMORY USAGE key</code> 看实际字节数。</li>
         <li><strong>怎么治</strong>：① 大集合按 <code>id % 100</code> 拆成 100 个小桶；② 只缓存必要字段，大文本压缩后存；③ 删除一律用异步 <strong><code>UNLINK key</code></strong>。</li>

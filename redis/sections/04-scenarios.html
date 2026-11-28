@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>遇到实际开发最常碰到的 9 类 Redis 需求，直接按「需求 → 方案选型 → 命令 → 可运行 Go 代码 → 常见坑 → 背后原理」落地，并分清什么时候该写 Lua 脚本、什么时候该换专业消息队列。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>遇到实际开发最常碰到的 9 类 Redis 需求，直接按「需求 → 方案选型 → 命令 → Go 核心代码片段 → 常见坑 → 背后原理」落地，并分清什么时候该写 Lua 脚本、什么时候该换专业消息队列。代码片段需补齐导入、错误变量与业务依赖；数据库辅助函数须满足文中事务契约。
 </div>
 
 <!-- ==================== 第一组：高频状态、防刷与计数 ==================== -->
@@ -18,263 +18,353 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 第一组：登录态、验证码、防重复提交与计数器</h3>
 
   <!-- 04.1 登录态 / Token -->
-  <h4>04.1 登录态 / Token（活跃自动续期 + 强制踢下线）</h4>
-  <ul>
-    <li><strong>需求</strong>：用户登录后生成随机 Token，7 天内免重新登录，期间只要有活跃请求就自动顺延有效期；用户修改密码或后台封禁账号时，能<strong>立刻让该用户所有已登录设备的旧 Token 失效</strong>。</li>
-    <li><strong>为什么选这个方案</strong>：纯无状态 JWT（JSON Web Token，JSON 网络令牌）一旦签发，在过期前服务端无法主动废止；用 Redis <code>String</code> 存 <code>auth:tk:&lt;token&gt; -&gt; userID</code>，再用一个 <code>Set</code> 存 <code>auth:user_tks:&lt;userID&gt;</code> 记录该用户名下所有活跃 Token，既能亚毫秒级鉴权，又能按人一键清空踢下线。</li>
-  </ul>
-
-  <div class="wb-grid-2">
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> session_token.redis · 登录、鉴权续期与踢下线 [Redis 6.x / 7.x]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sess-cmd', this)">复制命令</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-sess-cmd"><code><span class="c-cm"># 1. 登录成功：存 Token 映射（7天=604800秒），并记入该用户的设备集合</span>
-SET auth:tk:9f8a7b6c "1001" EX 604800
-SADD auth:user_tks:1001 "9f8a7b6c"
-EXPIRE auth:user_tks:1001 604800
-
-<span class="c-cm"># 2. 接口鉴权与续期：续期 Token 时同步续期该用户的设备集合（6.2+ 单键可用 GETEX）</span>
-GET auth:tk:9f8a7b6c
-EXPIRE auth:tk:9f8a7b6c 604800
-EXPIRE auth:user_tks:1001 604800
-
-<span class="c-cm"># 3. 单设备主动退出登录：删当前 Token 并从设备集合移除</span>
-DEL auth:tk:9f8a7b6c
-SREM auth:user_tks:1001 "9f8a7b6c"
-
-<span class="c-cm"># 4. 改密或封号全局踢下线：查出该用户全部活跃 Token 一次性删掉</span>
-SMEMBERS auth:user_tks:1001
-DEL auth:tk:9f8a7b6c auth:user_tks:1001</code></pre>
+  <h4>04.1 登录态 / Token（活跃续期 + 按用户版本撤销）</h4>
+  <p><strong>需求：</strong>登录后 7 天内免登录，活跃时续期；改密时撤销旧会话，封禁后拒绝签发新会话。</p>
+  <p><strong>方案：</strong>每个用户保存一个不设 TTL 的状态 Hash <code>auth:{uid}:state</code>（随机版本 <code>ver</code>、封禁标志 <code>blocked</code>）；每个会话 String <code>auth:{uid}:tk:&lt;随机令牌&gt;</code> 保存签发时的版本，TTL 为 7 天。撤销时只需轮换版本，旧令牌在后续鉴权时即失效，不再枚举设备集合。令牌可携带 uid 作为路由信息，但必须同时校验不可猜测的随机部分；同一用户的两个键使用相同 Hash Tag。</p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>session_token.redis · 状态与会话的存储形态 [Redis 6.x / 7.x]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sess-cmd', this)">复制代码</button>
     </div>
-
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> session.go · 按半程阈值同步续期、单端登出与全局踢下线 [Go · go-redis/v9]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sess-go', this)">复制 Go</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-sess-go"><code><span class="c-kw">const</span> sessionTTL = 7 * 24 * time.Hour
-
-<span class="c-cm">// VerifyAndRenew 校验 Token，剩余寿命不足一半时同步续期 Token 与用户的设备 Set</span>
-<span class="c-kw">func</span> VerifyAndRenew(ctx context.Context, rdb *redis.Client, tk <span class="c-kw">string</span>) (<span class="c-kw">string</span>, <span class="c-kw">error</span>) {
-    key := <span class="c-str">"auth:tk:"</span> + tk
-    pipe := rdb.Pipeline()
-    uidCmd := pipe.Get(ctx, key)
-    ttlCmd := pipe.TTL(ctx, key)
-    _, _ = pipe.Exec(ctx)
-
-    uid, err := uidCmd.Result()
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> <span class="c-str">""</span>, ErrUnauthorized
-    }
-    <span class="c-kw">if</span> ttlCmd.Val() &gt; 0 &amp;&amp; ttlCmd.Val() &lt; sessionTTL/2 {
-        renewPipe := rdb.Pipeline()
-        renewPipe.Expire(ctx, key, sessionTTL)
-        renewPipe.Expire(ctx, <span class="c-str">"auth:user_tks:"</span>+uid, sessionTTL)
-        _, _ = renewPipe.Exec(ctx)
-    }
-    <span class="c-kw">return</span> uid, <span class="c-kw">nil</span>
-}
-
-<span class="c-cm">// LogoutDevice 单端主动登出：删除当前 Token 并从用户设备集合移除</span>
-<span class="c-kw">func</span> LogoutDevice(ctx context.Context, rdb *redis.Client, uid, tk <span class="c-kw">string</span>) <span class="c-kw">error</span> {
-    pipe := rdb.Pipeline()
-    pipe.Del(ctx, <span class="c-str">"auth:tk:"</span>+tk)
-    pipe.SRem(ctx, <span class="c-str">"auth:user_tks:"</span>+uid, tk)
-    _, err := pipe.Exec(ctx)
-    <span class="c-kw">return</span> err
-}
-
-<span class="c-cm">// KickUserAllDevices 强制将该用户所有已登录端踢下线</span>
-<span class="c-kw">func</span> KickUserAllDevices(ctx context.Context, rdb *redis.Client, uid <span class="c-kw">string</span>) <span class="c-kw">error</span> {
-    setKey := <span class="c-str">"auth:user_tks:"</span> + uid
-    tks, err := rdb.SMembers(ctx, setKey).Result()
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> err
-    }
-    keys := []<span class="c-kw">string</span>{setKey}
-    <span class="c-kw">for</span> _, tk := <span class="c-kw">range</span> tks {
-        keys = append(keys, <span class="c-str">"auth:tk:"</span>+tk)
-    }
-    <span class="c-kw">return</span> rdb.Unlink(ctx, keys...).Err()
-}</code></pre>
-    </div>
+    <pre class="plop-code-pre" id="code-sc-sess-cmd"><code># 仅在可信账号初始化/重建流程中写入随机版本，不能在每次请求中自动重建
+HSET auth:{1001}:state ver "random-generation-v1" blocked 0
+# 以下仅展示数据形态；业务签发、验证和撤销请调用下方原子脚本
+SET auth:{1001}:tk:9f8a7b6c "random-generation-v1" EX 604800
+# 单设备退出只删除当前会话
+DEL auth:{1001}:tk:9f8a7b6c</code></pre>
   </div>
-  <p style="font-size:13px; color:var(--plop-ink-soft); margin:8px 0 18px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① 不要每次只读请求都无脑刷 <code>EXPIRE</code>（会产生大量主从同步流量），<strong>剩余寿命小于一半（如剩不到 3.5 天）再续期</strong>即可；② <strong>续期单个 Token 时务必在同一个 Pipeline 里同步 <code>EXPIRE</code> 该用户的 <code>auth:user_tks:&lt;uid&gt;</code> 集合（主动登出时 <code>SREM</code> 清理）</strong>，否则用户持续活跃超过 7 天后，Token 还在但外层设备集合已过期消失，改密踢下线时就会漏掉这些旧 Token。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>过期字典指针共享与自动清理机制见 <a href="principles.html#redisdb-kernel">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 00.2》</a>。
-  </p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>session.go · 原子签发、校验续期与版本撤销 [Go · go-redis/v9]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sess-go', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-sess-go"><code>const sessionTTL = 7 * 24 * time.Hour
+
+var issueSessionLua = redis.NewScript(`
+local ver = redis.call('HGET', KEYS[1], 'ver')
+if not ver or ver ~= ARGV[1] or redis.call('HGET', KEYS[1], 'blocked') ~= '0' then
+    return 0
+end
+local ok = redis.call('SET', KEYS[2], ver, 'NX', 'EX', ARGV[2])
+if ok then return 1 else return 0 end
+`)
+var verifySessionLua = redis.NewScript(`
+local ver = redis.call('HGET', KEYS[1], 'ver')
+if not ver or redis.call('HGET', KEYS[1], 'blocked') ~= '0' then return 0 end
+if redis.call('GET', KEYS[2]) ~= ver then return 0 end
+local ttl = redis.call('TTL', KEYS[2])
+if ttl &gt; 0 and ttl &lt; tonumber(ARGV[1]) / 2 then
+    redis.call('EXPIRE', KEYS[2], ARGV[1])
+end
+return 1
+`)
+var revokeSessionLua = redis.NewScript(`
+if redis.call('HEXISTS', KEYS[1], 'ver') == 0 then return 0 end
+redis.call('HSET', KEYS[1], 'ver', ARGV[1])
+if ARGV[2] == '1' then redis.call('HSET', KEYS[1], 'blocked', '1') end
+return 1
+`)
+
+// uid 必须是经格式校验的账号 ID，不能含 { 或 }。
+func sessionKeys(uid, tk string) []string {
+    prefix := "auth:{" + uid + "}:"
+    return []string{prefix + "state", prefix + "tk:" + tk}
+}
+
+// expectedVersion 必须在校验密码之前读取，密码通过后再原子比对签发。
+// 若校验期间发生改密/封禁，版本已变，本次签发失败，要求重新登录。
+func IssueSession(ctx context.Context, rdb *redis.Client, uid, expectedVersion string) (string, error) {
+    tk := uuid.NewString() // github.com/google/uuid；使用安全随机源
+    n, err := issueSessionLua.Run(ctx, rdb, sessionKeys(uid, tk),
+        expectedVersion, int64(sessionTTL/time.Second)).Int()
+    if err != nil { return "", err }
+    if n != 1 { return "", ErrUnauthorized }
+    return tk, nil
+}
+
+func VerifyAndRenew(ctx context.Context, rdb *redis.Client, uid, tk string) error {
+    n, err := verifySessionLua.Run(ctx, rdb, sessionKeys(uid, tk),
+        int64(sessionTTL/time.Second)).Int()
+    if err != nil { return err } // Redis 异常拒绝鉴权，不当成有效会话
+    if n != 1 { return ErrUnauthorized }
+    return nil
+}
+
+func LogoutDevice(ctx context.Context, rdb *redis.Client, uid, tk string) error {
+    return rdb.Del(ctx, sessionKeys(uid, tk)[1]).Err()
+}
+
+func KickUserAllDevices(ctx context.Context, rdb *redis.Client, uid string, blocked bool) error {
+    flag := "0"
+    if blocked { flag = "1" }
+    n, err := revokeSessionLua.Run(ctx, rdb, []string{sessionKeys(uid, "")[0]},
+        uuid.NewString(), flag).Int()
+    if err != nil { return err }
+    if n != 1 { return ErrUnauthorized }
+    return nil
+}</code></pre>
+  </div>
+<p style="font-size:13px; color:var(--plop-ink-soft);"><strong>边界：</strong>脚本保证 Redis 内签发、校验与撤销按顺序执行；撤销不能追回已经鉴权放行的请求，敏感写操作仍需检查数据库账号状态。改密/封禁的数据库事务与 Redis 撤销不是同一事务，须通过可靠事件重试撤销；未确认同步完成前，敏感接口以数据库状态为准。状态缺失时拒绝鉴权，可信恢复流程生成新随机版本，禁止复用旧版本。普通踢下线只轮换版本，不能顺带清除封禁标志；解封必须走显式授权的流程。版本键应放在不被驱逐的实例中；异步主从切换仍可能回退撤销状态，有严格撤销要求时应查权威数据库。Pipeline 仅减少往返，不能替代上述原子脚本。</p>
 
   <!-- 04.2 验证码 -->
   <hr style="border:none; border-top:1.5px dashed rgba(45,49,66,0.15); margin:16px 0;" />
-  <h4 id="sc-sms">04.2 短信验证码（5 分钟存码 + 60 秒防重发 + 每日上限）</h4>
-  <ul>
-    <li><strong>需求</strong>：发送 6 位数字验证码（5 分钟内有效，验证成功立即销毁防二次使用）；限制同一手机号 60 秒内只能点一次发送，且单日最多发 10 条防短信盗刷。</li>
-    <li><strong>为什么选这个方案</strong>：三个带自动过期的 <code>String</code> 键即可覆盖「冷却锁 + 日计数 + 存码」，到期自动清理不留垃圾数据。</li>
-  </ul>
-
-  <div class="wb-grid-2">
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> sms_code.redis · 冷却锁、日限额与一次性核销 [Redis 7.0+]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sms-cmd', this)">复制命令</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-sms-cmd"><code><span class="c-cm"># 1. 抢 60 秒发送冷却锁（返回 nil 说明 60 秒内刚发过，直接拦截）</span>
-SET sms:cd:13800138000 "1" NX EX 60
-
-<span class="c-cm"># 2. 累加当日发送次数（EXPIRE ... NX 为 7.0+ 语法；6.x 写法：INCR 返回 1 时再调 EXPIRE）</span>
-INCR sms:day:20261128:13800138000
-EXPIRE sms:day:20261128:13800138000 86400 NX
-
-<span class="c-cm"># 3. 存入 6 位验证码，5 分钟（300 秒）过期</span>
-SET sms:code:13800138000 "482910" EX 300
-
-<span class="c-cm"># 4. 校验并原子销毁（Redis 6.2+ GETDEL 读出后立即删除；6.0 可校验通过后 DEL）</span>
-GETDEL sms:code:13800138000</code></pre>
+  <h4 id="sc-sms">04.2 短信验证码（原子频控 + 成功核销 + 错误次数限制）</h4>
+  <p><strong>需求：</strong>验证码 5 分钟有效，同一手机号 60 秒内仅受理一次发送，每个自然日最多受理 10 次；成功验证后删除，连续错误 5 次作废。</p>
+  <p><strong>方案：</strong>冷却、日计数、验证码、错误计数四个键按手机号使用相同 Hash Tag。发送频控与存码在一段 Lua 中完成，校验用另一段 Lua 原子完成“比较 + 成功删除 / 失败计数”。<code>GETDEL</code> 会无条件删除，不能实现“只有匹配才核销”；客户端先 GET 再 DEL 也不安全。</p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>sms.lua · 原子校验与核销 [Redis 6.x / 7.x]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sms-cmd', this)">复制代码</button>
     </div>
-
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> sms_verify.go · 发送频控与防暴力枚举校验 [Go · go-redis/v9]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sms-go', this)">复制 Go</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-sms-go"><code><span class="c-kw">func</span> SendSMS(ctx context.Context, rdb *redis.Client, phone, code <span class="c-kw">string</span>) <span class="c-kw">error</span> {
-    <span class="c-cm">// 1. 60 秒冷却校验</span>
-    ok, err := rdb.SetNX(ctx, <span class="c-str">"sms:cd:"</span>+phone, <span class="c-str">"1"</span>, 60*time.Second).Result()
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> || !ok {
-        <span class="c-kw">return</span> errors.New(<span class="c-str">"请求过于频繁，请 60 秒后再试"</span>)
-    }
-    <span class="c-cm">// 2. 当日上限校验（≤ 10 次）</span>
-    dayKey := fmt.Sprintf(<span class="c-str">"sms:day:%s:%s"</span>, time.Now().Format(<span class="c-str">"20060102"</span>), phone)
-    cnt, _ := rdb.Incr(ctx, dayKey).Result()
-    <span class="c-kw">if</span> cnt == 1 {
-        _ = rdb.Expire(ctx, dayKey, 24*time.Hour).Err()
-    }
-    <span class="c-kw">if</span> cnt &gt; 10 {
-        <span class="c-kw">return</span> errors.New(<span class="c-str">"今日验证码发送次数已达上限"</span>)
-    }
-    <span class="c-cm">// 3. 保存验证码并重置错误计数</span>
-    _ = rdb.Del(ctx, <span class="c-str">"sms:err:"</span>+phone).Err()
-    <span class="c-kw">return</span> rdb.Set(ctx, <span class="c-str">"sms:code:"</span>+phone, code, 5*time.Minute).Err()
-}</code></pre>
-    </div>
+    <pre class="plop-code-pre" id="code-sc-sms-cmd"><code>-- KEYS[1]: sms:{phone}:code；KEYS[2]: sms:{phone}:err
+-- ARGV[1]: 用户提交的验证码；返回 1 成功、0 错误、-1 已失效
+local code = redis.call('GET', KEYS[1])
+if not code then return -1 end
+if code == ARGV[1] then
+    redis.call('DEL', KEYS[1], KEYS[2])
+    return 1
+end
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl &lt;= 0 then
+    redis.call('DEL', KEYS[1], KEYS[2])
+    return -1
+end
+local n = redis.call('INCR', KEYS[2])
+redis.call('PEXPIRE', KEYS[2], ttl)
+if n &gt;= 5 then redis.call('DEL', KEYS[1], KEYS[2]) end
+return 0</code></pre>
   </div>
-  <p style="font-size:13px; color:var(--plop-ink-soft); margin:8px 0 18px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① 验证通过后必须立刻删码，防止同一验证码在 5 分钟内被重放；② 校验失败时建议对 <code>sms:err:&lt;phone&gt;</code> 调 <code>INCR</code>，连续输错 5 次直接删掉原验证码强制重发，防止脚本暴力穷举 6 位数字。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>单线程原子执行条件写入见 <a href="principles.html#single-thread">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 01.1》</a>。
-  </p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>sms_send.go · 统一自然日与原子发送额度 [Go · go-redis/v9]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sms-go', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-sms-go"><code>var reserveSMSLua = redis.NewScript(`
+-- KEYS: 冷却键、自然日计数键、验证码键、错误计数键
+local n = tonumber(redis.call('GET', KEYS[2]) or '0')
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+if n &gt;= 10 then return -1 end
+redis.call('SET', KEYS[1], '1', 'EX', 60)
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], 172800)
+redis.call('SET', KEYS[3], ARGV[1], 'EX', 300)
+redis.call('DEL', KEYS[4])
+return 1
+`)
+
+// code 由 crypto/rand 生成 6 位数字；phone 已校验为规范手机号。
+// deliver 负责调用短信供应商；失败不回退已受理额度，防止重试绕过频控。
+func SendSMS(ctx context.Context, rdb *redis.Client, phone, code string,
+    deliver func(context.Context, string, string) error) error {
+    loc, err := time.LoadLocation("Asia/Shanghai")
+    if err != nil { return err }
+    day := time.Now().In(loc).Format("20060102")
+    prefix := "sms:{" + phone + "}:"
+    n, err := reserveSMSLua.Run(ctx, rdb, []string{
+        prefix + "cd", prefix + "day:" + day, prefix + "code", prefix + "err",
+    }, code).Int()
+    if err != nil { return err } // 计数失败不能继续发送
+    if n == 0 { return errors.New("请 60 秒后再试") }
+    if n == -1 { return errors.New("今日验证码发送额度已用完") }
+    return deliver(ctx, phone, code)
+}</code></pre>
+  </div>
+<p style="font-size:13px; color:var(--plop-ink-soft);"><strong>落地注意：</strong>将左侧脚本交给 <code>redis.NewScript</code>，校验时传入两个同槽键与用户输入，并处理返回值及 Redis 错误。自然日按统一业务时区计算，各应用节点须校时；日计数键 48 小时后清理，跨日通过新键重新计数。验证码应绑定用途（注册、改密等）与验证流程，生产键前缀也应包含用途；另加账号/IP/设备维度限流，避免攻击者反复作废他人的验证码。Redis 写入和供应商发送无法原子提交，供应商超时视为结果未知，不能无条件删冷却键重发。</p>
 
   <!-- 04.3 防重复提交 / 幂等 -->
   <hr style="border:none; border-top:1.5px dashed rgba(45,49,66,0.15); margin:16px 0;" />
-  <h4 id="sc-idempotent">04.3 防重复提交 / 接口幂等（<code>SET NX EX</code>）</h4>
-  <ul>
-    <li><strong>需求</strong>：用户在提交订单或发起提现页面因网络卡顿连点三次按钮，或者网关超时自动重试，后端需要保证<strong>同一个幂等令牌只真正执行一次下单逻辑</strong>。</li>
-    <li><strong>为什么选这个方案</strong>：前端打开确认页时向后端申请（或本地生成 UUID）一个唯一 <code>Idempotency-Key</code> 放在请求头里；后端收到请求先调 <code>SET idem:order:&lt;key&gt; "1" NX EX 300</code>，只有第一个到达的请求能写成功返回 <code>true</code>。</li>
-  </ul>
-
-  <div class="wb-grid-2">
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> idempotent.redis · 一行原子抢占防重键 [Redis 6.x / 7.x]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-idem-cmd', this)">复制命令</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-idem-cmd"><code><span class="c-cm"># 第 1 次请求到达：键不存在，写入成功返回 OK -&gt; 放行去创建订单</span>
-SET idem:order:req_88201 "PROCESSING" NX EX 300
-
-<span class="c-cm"># 10 毫秒后连点的第 2 次请求到达：键已存在，返回 (nil) -&gt; 直接提示「请勿重复提交」</span>
-SET idem:order:req_88201 "PROCESSING" NX EX 300</code></pre>
+  <h4 id="sc-idempotent">04.3 防重复提交与持久化幂等（Redis 防抖 + 数据库唯一约束）</h4>
+  <p><strong>需求：</strong>同一用户用同一 <code>Idempotency-Key</code> 重试下单时，只提交一笔订单，并能取得原订单结果；相同令牌携带不同请求参数时应拒绝。</p>
+  <p><strong>方案：</strong><code>SET idem:order:&lt;uid&gt;:&lt;token&gt; &lt;owner&gt; NX EX 300</code> 仅减少短期重复流量。最终保证由数据库中的 <code>(user_id, idem_key)</code> 唯一约束提供：请求摘要、订单创建、结果记录在同一个事务提交。Redis 键过期、丢失或锁失效后，数据库仍能判重。业务单号若每次重新生成，其唯一索引不能替代幂等令牌索引。</p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>idempotent.sql · 订单接口专用幂等结果表 [MySQL / InnoDB]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-idem-cmd', this)">复制代码</button>
     </div>
-
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> idempotent.go · 下单防重包装（报错回退锁允许重试）[Go · go-redis/v9]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-idem-go', this)">复制 Go</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-idem-go"><code><span class="c-kw">func</span> SubmitOrderOnce(ctx context.Context, rdb *redis.Client, idemToken <span class="c-kw">string</span>, createFn <span class="c-kw">func</span>() (<span class="c-kw">string</span>, <span class="c-kw">error</span>)) (<span class="c-kw">string</span>, <span class="c-kw">error</span>) {
-    key := <span class="c-str">"idem:order:"</span> + idemToken
-    ok, err := rdb.SetNX(ctx, key, <span class="c-str">"PROCESSING"</span>, 5*time.Minute).Result()
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> <span class="c-str">""</span>, err
-    }
-    <span class="c-kw">if</span> !ok {
-        <span class="c-kw">return</span> <span class="c-str">""</span>, errors.New(<span class="c-str">"订单正在处理或已提交，请勿重复点击"</span>)
-    }
-
-    orderNo, bizErr := createFn()
-    <span class="c-kw">if</span> bizErr != <span class="c-kw">nil</span> {
-        <span class="c-cm">// 关键细节：下游落库明确失败时删掉防重键，允许用户修复问题后重新提交</span>
-        _ = rdb.Del(ctx, key).Err()
-        <span class="c-kw">return</span> <span class="c-str">""</span>, bizErr
-    }
-    <span class="c-kw">return</span> orderNo, <span class="c-kw">nil</span>
-}</code></pre>
-    </div>
+    <pre class="plop-code-pre" id="code-sc-idem-cmd"><code>CREATE TABLE order_requests (
+    user_id BIGINT NOT NULL,
+    idem_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    request_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    order_no VARCHAR(64) NULL,
+    PRIMARY KEY (user_id, idem_key)
+) ENGINE=InnoDB;
+-- request_hash 是规范化业务参数的 SHA-256 摘要。
+-- 幂等记录的保留期必须覆盖约定的重试期，不能跟随 Redis 的 5 分钟 TTL 删除。</code></pre>
   </div>
-  <p style="font-size:13px; color:var(--plop-ink-soft); margin:8px 0 18px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① 如果后续写 MySQL 明确报错回滚了，记得删掉幂等键允许用户正常重试；② Redis 防重挡的是 99.9% 的并发连点，数据库订单表仍应给业务单号建<strong>唯一索引（<code>UNIQUE KEY</code>）</strong>做最终兜底。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>单线程 Reactor 串行保证无竞态见 <a href="principles.html#single-thread">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 01.1》</a>。
-  </p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>idempotent.go · 原子提交业务与结果，重复请求返回原结果 [Go · database/sql]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-idem-go', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-idem-go"><code>// 导入 github.com/go-sql-driver/mysql，使用 *mysql.MySQLError 判断重复键。
+// Redis 防抖可放在函数外；未抢到锁时先查已提交结果，否则返回“处理中”。
+// createInTx 的全部数据库副作用都必须使用传入的 tx；外部调用用事务 Outbox。
+func SubmitOrderOnce(ctx context.Context, db *sql.DB, uid int64, idemToken, requestHash string,
+    createInTx func(context.Context, *sql.Tx) (string, error)) (string, error) {
+    tx, err := db.BeginTx(ctx, nil)
+    if err != nil { return "", err }
+    defer tx.Rollback()
+
+    _, err = tx.ExecContext(ctx,
+        "INSERT INTO order_requests(user_id, idem_key, request_hash) VALUES(?,?,?)",
+        uid, idemToken, requestHash)
+    if err != nil {
+        var duplicate *mysql.MySQLError
+        if !errors.As(err, &amp;duplicate) || duplicate.Number != 1062 {
+            return "", err
+        }
+        // 用新查询读取已提交结果，避开当前事务的旧快照。
+        if err := tx.Rollback(); err != nil { return "", err }
+        var savedHash, orderNo string
+        err := db.QueryRowContext(ctx,
+            "SELECT request_hash, order_no FROM order_requests WHERE user_id=? AND idem_key=?",
+            uid, idemToken).Scan(&amp;savedHash, &amp;orderNo)
+        if err != nil { return "", err }
+        if savedHash != requestHash { return "", errors.New("幂等令牌对应的参数已改变") }
+        return orderNo, nil
+    }
+
+    orderNo, err := createInTx(ctx, tx)
+    if err != nil { return "", err }
+    _, err = tx.ExecContext(ctx,
+        "UPDATE order_requests SET order_no=? WHERE user_id=? AND idem_key=?",
+        orderNo, uid, idemToken)
+    if err != nil { return "", err }
+    if err := tx.Commit(); err != nil {
+        // 提交结果可能未知；调用方必须保留原令牌重试或查结果。
+        return "", err
+    }
+    return orderNo, nil
+}</code></pre>
+  </div>
+<p style="font-size:13px; color:var(--plop-ink-soft);"><strong>错误处理：</strong>普通错误或网络超时不能直接推断业务已回滚，也不能让前端换新令牌重试。已明确回滚时可以释放 Redis 防抖键，但要用“比对 owner + DEL”的 Lua，避免旧请求误删后来者的键；结果未知时保留状态，使用原令牌查询/重试。只有订单与幂等结果在同一数据库事务内，以上实现才成立；支付、短信等外部副作用还需要对方的幂等键或可靠事件机制。</p>
 
   <!-- 04.4 计数器 -->
   <hr style="border:none; border-top:1.5px dashed rgba(45,49,66,0.15); margin:16px 0;" />
-  <h4 id="sc-counter">04.4 高并发计数器（<code>INCR / HINCRBY</code> + 定时无损回写数据库）</h4>
-  <ul>
-    <li><strong>需求</strong>：帖子阅读量、文章点赞数每秒几万次增加，不能每次浏览都直接 <code>UPDATE posts SET views = views + 1</code> 锁数据库行；改为在 Redis 实时累加增量，后台每分钟批量刷回 MySQL。</li>
-    <li><strong>为什么选这个方案</strong>：用一个 <code>Hash</code>（<code>post:views:delta</code>）存各帖子的<strong>待落盘增量</strong>，配合一个 <code>Set</code>（<code>post:views:dirty</code>）记录本轮有哪些帖子被看过，定时任务只需扫变脏的那几百个帖子增量落库，并用负向 <code>HINCRBY -delta</code> 扣减已落盘数，绝不漏计刷盘瞬间新进来的阅读。</li>
-  </ul>
-
-  <div class="wb-grid-2">
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> counter_flush.redis · 内存记增量与安全扣减已落盘值 [Redis 6.x / 7.x]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-cnt-cmd', this)">复制命令</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-cnt-cmd"><code><span class="c-cm"># 1. 用户每次点开帖子 5001：增量 +1，并把 5001 记入待刷盘脏集合</span>
-HINCRBY post:views:delta 5001 1
-SADD post:views:dirty 5001
-
-<span class="c-cm"># 2. 定时任务刷盘：弹出脏 ID，读出当前累计增量（假设读出 120）</span>
-SPOP post:views:dirty 50
-HGET post:views:delta 5001
-
-<span class="c-cm"># 3. 执行 SQL: UPDATE posts SET views = views + 120 WHERE id = 5001 成功后，扣掉这 120</span>
-HINCRBY post:views:delta 5001 -120</code></pre>
+  <h4 id="sc-counter">04.4 高并发计数器（冻结批次 + 可重试回写 + 数据库去重）</h4>
+  <p><strong>需求：</strong>阅读量先在 Redis 累加，再批量回写 MySQL；工作进程崩溃后可继续处理，不因重试重复累计。此方案适用于允许 Redis 故障损失部分统计的阅读量，点赞关系等权威数据应另行持久化。</p>
+  <p><strong>方案：</strong>按帖子 ID 分桶，每桶一个 active Hash。Lua 原子把 active 重命名为不可变批次，并加入 pending 索引；新浏览继续写新的 active。消费者遍历 pending，按 <code>(batch_id, post_id)</code> 在数据库去重后累计，整批成功才删除 Redis 批次。临时错误延后重试，永久失败整批移入隔离区并保留数据和原因，其余批次继续处理；修复后可按原批次 ID 重放，由数据库去重防止重复累计。这样无需先 SPOP 再读增量，也无需跨库更新后做负向扣减。</p>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>view_batches.sql · 去重记录与阅读量更新必须在同一事务 [MySQL / InnoDB]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-cnt-cmd', this)">复制代码</button>
     </div>
+    <pre class="plop-code-pre" id="code-sc-cnt-cmd"><code>CREATE TABLE view_flush_items (
+    batch_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    post_id BIGINT NOT NULL,
+    PRIMARY KEY (batch_id, post_id)
+) ENGINE=InnoDB;
+-- 每条批次明细的数据库事务：
+-- 1. INSERT INTO view_flush_items(batch_id, post_id) VALUES(?, ?);
+-- 2. UPDATE posts SET views=views+? WHERE id=?; 必须确认命中一行
+-- 3. COMMIT;
+-- 第 1 步若是该主键重复，回滚并视为已应用。
+-- 确认帖子已删除等无法自动恢复的业务错误，应先回滚，再包装 ErrPermanentViewItem。
+-- 网络异常、提交结果未知、死锁等不能标成永久失败，保留原批次重试。
+-- 已提交明细可能被再次投递，去重记录的保留期必须覆盖全部重试/备份恢复窗口。</code></pre>
+  </div>
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span>view_batches.go · 冻结批次、延迟重试与永久失败隔离 [Go · go-redis/v9]</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-cnt-go', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-cnt-go"><code>var ErrPermanentViewItem = errors.New("统计明细需要人工处理")
 
-    <div class="plop-code-box" style="margin:0;">
-      <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> view_counter.go · 埋点累加与定时合并回写数据库 [Go · go-redis/v9]</span>
-        <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-cnt-go', this)">复制 Go</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-cnt-go"><code><span class="c-kw">func</span> AddPostView(ctx context.Context, rdb *redis.Client, postID <span class="c-kw">string</span>) {
-    pipe := rdb.Pipeline()
-    pipe.HIncrBy(ctx, <span class="c-str">"post:views:delta"</span>, postID, 1)
-    pipe.SAdd(ctx, <span class="c-str">"post:views:dirty"</span>, postID)
-    _, _ = pipe.Exec(ctx)
+var freezeViewsLua = redis.NewScript(`
+-- KEYS: active Hash、新批次 Hash、pending ZSet；三键必须同槽
+if redis.call('EXISTS', KEYS[2]) == 1 then return redis.error_reply('batch exists') end
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+-- pending 的 score 表示最早可重试时间；这些键由本模块独占维护。
+redis.call('ZADD', KEYS[3], ARGV[1], KEYS[2])
+redis.call('RENAME', KEYS[1], KEYS[2])
+return 1
+`)
+var ackViewsLua = redis.NewScript(`
+-- 已被其他消费者隔离的批次不能再由旧消费者删除。
+if not redis.call('ZSCORE', KEYS[2], KEYS[1]) then return 0 end
+redis.call('DEL', KEYS[1])
+return redis.call('ZREM', KEYS[2], KEYS[1])
+`)
+var failViewsLua = redis.NewScript(`
+-- KEYS: 批次 Hash、pending ZSet、failed ZSet、failed_errors Hash
+-- ARGV: permanent/retry、下一次重试或隔离时间、错误原因
+-- 已 ACK 或已隔离则不再迁移，避免并发工作者把旧批次重新入队。
+if not redis.call('ZSCORE', KEYS[2], KEYS[1]) then return 0 end
+if ARGV[1] == 'permanent' then
+    redis.call('HSET', KEYS[4], KEYS[1], ARGV[3])
+    redis.call('ZADD', KEYS[3], ARGV[2], KEYS[1])
+    redis.call('ZREM', KEYS[2], KEYS[1])
+else
+    redis.call('ZADD', KEYS[2], ARGV[2], KEYS[1])
+end
+return 1
+`)
+
+// 上游按 postID % 256 路由 bucket；编号校验后拼入 Hash Tag。
+func AddPostView(ctx context.Context, rdb *redis.Client, bucket, postID string) error {
+    return rdb.HIncrBy(ctx, "views:{"+bucket+"}:active", postID, 1).Err()
 }
 
-<span class="c-kw">func</span> FlushViewsBatch(ctx context.Context, rdb *redis.Client) <span class="c-kw">error</span> {
-    ids, err := rdb.SPopN(ctx, <span class="c-str">"post:views:dirty"</span>, 100).Result()
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> || len(ids) == 0 {
-        <span class="c-kw">return</span> err
-    }
-    <span class="c-kw">for</span> _, id := <span class="c-kw">range</span> ids {
-        delta, _ := rdb.HGet(ctx, <span class="c-str">"post:views:delta"</span>, id).Int64()
-        <span class="c-kw">if</span> delta &lt;= 0 {
-            <span class="c-kw">continue</span>
+// apply 必须在同一数据库事务内去重并累计。
+// 仅明确的永久业务错误包装 ErrPermanentViewItem；结果未知时仍按临时错误重试。
+func flushViewItems(ctx context.Context, rdb *redis.Client, batchKey string,
+    apply func(context.Context, string, string, int64) error) error {
+    var cursor uint64
+    for {
+        fields, next, err := rdb.HScan(ctx, batchKey, cursor, "*", 100).Result()
+        if err != nil { return err }
+        for i := 0; i &lt; len(fields); i += 2 {
+            delta, err := strconv.ParseInt(fields[i+1], 10, 64)
+            if err != nil || delta &lt;= 0 {
+                return fmt.Errorf("%w: post=%s 增量非法", ErrPermanentViewItem, fields[i])
+            }
+            if err := apply(ctx, batchKey, fields[i], delta); err != nil {
+                return fmt.Errorf("post=%s: %w", fields[i], err)
+            }
         }
-        <span class="c-kw">if</span> err := addViewsInMySQL(ctx, id, delta); err == <span class="c-kw">nil</span> {
-            <span class="c-cm">// 扣减已落盘的 delta，保留刷盘期间新进来的阅读增量</span>
-            _ = rdb.HIncrBy(ctx, <span class="c-str">"post:views:delta"</span>, id, -delta).Err()
-        } <span class="c-kw">else</span> {
-            _ = rdb.SAdd(ctx, <span class="c-str">"post:views:dirty"</span>, id).Err() <span class="c-cm">// 失败放回下轮重试</span>
+        cursor = next
+        if cursor == 0 { return nil }
+    }
+}
+
+// 调度器持续轮询所有 bucket；返回错误需告警，下一轮仍须继续调度。
+func FlushViewsBatch(ctx context.Context, rdb *redis.Client, bucket string,
+    apply func(context.Context, string, string, int64) error) error {
+    prefix := "views:{" + bucket + "}:"
+    batch := prefix + "batch:" + uuid.NewString()
+    pending := prefix + "pending"
+    if _, err := freezeViewsLua.Run(ctx, rdb,
+        []string{prefix + "active", batch, pending}, time.Now().UnixMilli()).Result(); err != nil {
+        return err
+    }
+    batches, err := rdb.ZRangeByScore(ctx, pending, &amp;redis.ZRangeBy{
+        Min: "-inf", Max: strconv.FormatInt(time.Now().UnixMilli(), 10), Count: 10,
+    }).Result()
+    if err != nil { return err }
+    var failures []error
+    for _, batchKey := range batches {
+        if err := flushViewItems(ctx, rdb, batchKey, apply); err != nil {
+            if ctx.Err() != nil { return ctx.Err() }
+            mode, due := "retry", time.Now().Add(5*time.Second).UnixMilli()
+            if errors.Is(err, ErrPermanentViewItem) {
+                mode, due = "permanent", time.Now().UnixMilli()
+            }
+            _, moveErr := failViewsLua.Run(ctx, rdb,
+                []string{batchKey, pending, prefix + "failed", prefix + "failed_errors"},
+                mode, due, err.Error()).Result()
+            if moveErr != nil { return errors.Join(err, moveErr) }
+            failures = append(failures, fmt.Errorf("batch=%s: %w", batchKey, err))
+            continue // 当前批次失败不阻塞本轮其他批次
+        }
+        if _, err := ackViewsLua.Run(ctx, rdb, []string{batchKey, pending}).Result(); err != nil {
+            return err // 已落库但未 ACK，下次重投仍由数据库去重
         }
     }
-    <span class="c-kw">return nil</span>
+    return errors.Join(failures...)
 }</code></pre>
-    </div>
   </div>
-  <p style="font-size:13px; color:var(--plop-ink-soft); margin:8px 0 0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>刷盘时切忌直接 <code>HDEL</code> 把字段删掉，否则读取到删掉这几毫秒内新产生的阅读量就凭空消失了；用 <code>HINCRBY -delta</code> 差额扣减才是并发安全的。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>小 Hash 的紧凑编码与扩容原理见 <a href="principles.html#listpack-kernel">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 02.2 / 02.3》</a>。
-  </p>
+<p style="font-size:13px; color:var(--plop-ink-soft);"><strong>隔离与恢复：</strong><code>failed</code> 保存隔离批次索引，<code>failed_errors</code> 保存失败原因，原批次 Hash 保持不变；整批隔离可能包含已经落库的明细，重放仍使用原 batch_id，由数据库去重。确认帖子已删除时，必须由业务策略决定忽略该统计、归档或恢复帖子，不能把 SQL 超时直接当成“已删除”。修复后，暂停该桶并等待在途工作结束，核验批次仍存在，再用 <code>MULTI/EXEC</code> 将原批次以到期 score 加回 pending，并从 failed / failed_errors 移除，最后恢复调度。不可生成新批次 ID 重放，否则会绕过去重。</p>
+<p style="font-size:13px; color:var(--plop-ink-soft);"><strong>故障边界：</strong>多消费者、HSCAN 重复返回、数据库提交后 ACK 前崩溃，都可能重复投递，因此数据库唯一约束和事务不可省略。批次冻结后禁止再写入；active、批次、pending 以及隔离索引/错误记录不能随意设 TTL 或被内存淘汰；积压和隔离数必须监控并做背压。示例临时错误延后 5 秒再重试，生产应配置有上限的指数退避与抖动，并单独告警长期失败；不能仅因重试次数用尽就当作永久业务失败或直接丢弃数据。<code>HINCRBY</code> 响应超时时，客户端重试也可能重复计数；若需要事件级精确统计，应从持久化事件流按事件 ID 去重。Redis 本身断电或异步切主仍可能丢失未可靠持久化的数据，不能称为“无损回写”。</p>
 </div>
 
 <!-- ==================== 第二组：限流、排行榜与延迟任务 ==================== -->
@@ -332,10 +422,11 @@ HINCRBY post:views:delta 5001 -120</code></pre>
       <pre class="plop-code-pre" id="code-sc-rl-slide"><code><span class="c-cm">// 适合中小配额精准限流（如每分钟最多 10 次）：先清理窗口外旧记录，未超限才写入本次请求</span>
 <span class="c-kw">var</span> slidingLua = redis.NewScript(<span class="c-str">`
 local key = KEYS[1]
-local now_ms = tonumber(ARGV[1])
-local window_ms = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
-local req_id = ARGV[4]
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local window_ms = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local req_id = ARGV[3]
 
 redis.call('ZREMRANGEBYSCORE', key, 0, now_ms - window_ms)
 if redis.call('ZCARD', key) &gt;= limit then
@@ -347,9 +438,8 @@ return 1
 `</span>)
 
 <span class="c-kw">func</span> AllowSlidingWindow(ctx context.Context, rdb *redis.Client, uid <span class="c-kw">string</span>, limit <span class="c-kw">int</span>) (<span class="c-kw">bool</span>, <span class="c-kw">error</span>) {
-    now := time.Now().UnixMilli()
-    reqID := fmt.Sprintf(<span class="c-str">"%d-%d"</span>, now, rand.IntN(100000))
-    res, err := slidingLua.Run(ctx, rdb, []<span class="c-kw">string</span>{<span class="c-str">"rl:sw:"</span> + uid}, now, 60000, limit, reqID).Int()
+    reqID := uuid.NewString() <span class="c-cm">// 避免同毫秒随机数碰撞，覆盖 ZSet 成员</span>
+    res, err := slidingLua.Run(ctx, rdb, []<span class="c-kw">string</span>{<span class="c-str">"rl:sw:"</span> + uid}, 60000, limit, reqID).Int()
     <span class="c-kw">return</span> res == 1, err
 }</code></pre>
     </div>
@@ -390,8 +480,8 @@ return 1
   <hr style="border:none; border-top:1.5px dashed rgba(45,49,66,0.15); margin:16px 0;" />
   <h4 id="sc-rank">04.6 实时排行榜：前 N 名列表与「我的排名」（含同分先后处理）</h4>
   <ul>
-    <li><strong>需求</strong>：活动积分榜实时更新，页面上半部分展示全站前 10 名及分数，底部悬浮条展示「我当前排第几名、差上一名多少分」，且<strong>积分相同时先达到该分数的人排在前面</strong>。</li>
-    <li><strong>为什么选这个方案</strong>：<code>ZSet</code> 的加分、取 Top N 和查单人排名全部是 <code>O(log N)</code>；为了解决“同分按先后排序”且避开小数浮点舍入误差，把分数设计成纯整数拼接 <code>score = 积分 × 10<sup>10</sup> + (10<sup>10</sup> - 秒级时间戳)</code>，越早拿到该积分的人低 10 位越大，倒序时自然排在前面，读取真实积分时执行 <code>floor(score / 10<sup>10</sup>)</code> 即可。</li>
+    <li><strong>需求</strong>：活动积分榜实时更新，页面上半部分展示全站前 10 名及分数，底部悬浮条展示「我当前排第几名、差上一名多少分」，且按达到分数的时间排序（本例精确到秒，同秒按成员字典序决胜）。</li>
+    <li><strong>为什么选这个方案</strong>：<code>ZSet</code> 的加分和查单人排名平均为 <code>O(log N)</code>，取前 M 名为 <code>O(log N + M)</code>（N 是总人数）；为了解决“同分按先后排序”且避开小数浮点舍入误差，把分数设计成纯整数拼接 <code>score = 积分 × 10<sup>10</sup> + (10<sup>10</sup> - 秒级时间戳)</code>，越早拿到该积分的人低 10 位越大，倒序时自然排在前面，读取真实积分时执行 <code>floor(score / 10<sup>10</sup>)</code> 即可。此示例仅精确到秒，同一秒同分仍按成员字典序决胜；要求严格先后时，应使用服务端序号或另行维护排序字段，并重新计算整数精度预算。</li>
   </ul>
 
   <div class="wb-grid-2">
@@ -413,34 +503,45 @@ ZSCORE rank:act "u_1001"</code></pre>
 
     <div class="plop-code-box" style="margin:0;">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> leaderboard.go · 纯整数拼接同分决胜与一次拉取榜单+我的名次 [Go · go-redis/v9]</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> leaderboard.go · 组合分值与事务读取榜单、名次和分数 [Go · go-redis/v9]</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-rank-go', this)">复制 Go</button>
       </div>
-      <pre class="plop-code-pre" id="code-sc-rank-go"><code><span class="c-kw">const</span> timeScale <span class="c-kw">int64</span> = 10_000_000_000 <span class="c-cm">// 10^10 秒级基准</span>
+      <pre class="plop-code-pre" id="code-sc-rank-go"><code>const timeScale int64 = 10_000_000_000 // 10^10 秒级基准
 
-<span class="c-cm">// CalcTieBreakScore 纯整数拼接分值（2^53 ≈ 9×10^15 内精确无损，适用原始积分 ≤ 90 万）</span>
-<span class="c-kw">func</span> CalcTieBreakScore(points <span class="c-kw">int64</span>, nowSec <span class="c-kw">int64</span>) <span class="c-kw">float64</span> {
-    <span class="c-kw">return</span> <span class="c-kw">float64</span>(points*timeScale + (timeScale - nowSec))
+// CalcTieBreakScore 纯整数拼接分值（2^53 ≈ 9×10^15 内精确无损，适用原始积分 ≤ 90 万）
+func CalcTieBreakScore(points int64, nowSec int64) float64 {
+    return float64(points*timeScale + (timeScale - nowSec))
 }
 
-<span class="c-kw">func</span> GetTop10AndMyRank(ctx context.Context, rdb *redis.Client, key, myUID <span class="c-kw">string</span>) ([]redis.Z, <span class="c-kw">int64</span>, <span class="c-kw">int64</span>, <span class="c-kw">error</span>) {
-    pipe := rdb.Pipeline()
-    topCmd := pipe.ZRangeArgsWithScores(ctx, redis.ZRangeArgs{Key: key, Start: 0, Stop: 9, Rev: <span class="c-kw">true</span>})
+
+
+// 只读事务使榜单、个人名次与分数来自同一段无其他命令插入的执行序列。
+func GetTop10AndMyRank(ctx context.Context, rdb *redis.Client, key, myUID string) ([]redis.Z, int64, int64, error) {
+    pipe := rdb.TxPipeline()
+    topCmd := pipe.ZRangeArgsWithScores(ctx, redis.ZRangeArgs{Key: key, Start: 0, Stop: 9, Rev: true})
     rankCmd := pipe.ZRevRank(ctx, key, myUID)
     scoreCmd := pipe.ZScore(ctx, key, myUID)
-    _, _ = pipe.Exec(ctx)
-
-    myRank := <span class="c-kw">int64</span>(-1) <span class="c-cm">// -1 表示尚未上榜</span>
-    <span class="c-kw">if</span> r, err := rankCmd.Result(); err == <span class="c-kw">nil</span> {
-        myRank = r + 1 <span class="c-cm">// 转为从 1 开始的自然名次</span>
+    if _, err := pipe.Exec(ctx); err != nil &amp;&amp; !errors.Is(err, redis.Nil) {
+        return nil, -1, 0, err
     }
-    myPoints := <span class="c-kw">int64</span>(math.Floor(scoreCmd.Val() / <span class="c-kw">float64</span>(timeScale)))
-    <span class="c-kw">return</span> topCmd.Val(), myRank, myPoints, <span class="c-kw">nil</span>
+    top, err := topCmd.Result()
+    if err != nil { return nil, -1, 0, err }
+    rank, rankErr := rankCmd.Result()
+    score, scoreErr := scoreCmd.Result()
+    if rankErr != nil &amp;&amp; !errors.Is(rankErr, redis.Nil) { return nil, -1, 0, rankErr }
+    if scoreErr != nil &amp;&amp; !errors.Is(scoreErr, redis.Nil) { return nil, -1, 0, scoreErr }
+    if errors.Is(rankErr, redis.Nil) &amp;&amp; errors.Is(scoreErr, redis.Nil) {
+        return top, -1, 0, nil // 未上榜是有效结果，与 Redis 故障分开
+    }
+    if rankErr != nil || scoreErr != nil {
+        return nil, -1, 0, errors.New("排行榜返回的名次与分数不一致")
+    }
+    return top, rank + 1, int64(math.Floor(score / float64(timeScale))), nil
 }</code></pre>
     </div>
   </div>
   <p style="font-size:13px; color:var(--plop-ink-soft); margin:8px 0 18px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① <code>ZREVRANK</code> 从 <code>0</code> 起算，返回给前端前记得 <code>+ 1</code>，且用户未上榜时会返回 <code>redis.Nil</code>；② ZSet 的 <code>score</code> 是 IEEE 754 双精度浮点数，能精确表示无损整数的上限是 <code>2<sup>53</sup></code>（约 <code>9 × 10<sup>15</sup></code>）——按 <code>× 10<sup>10</sup></code> 拼 10 位秒级时间戳时，<strong>原始积分精确上限约为 90 万</strong>（若改用活动开始后的相对秒数 <code>× 10<sup>7</sup></code>，积分上限即可扩至约 9000 万 × 10 = 9 亿）。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>跳表如何靠 <code>span</code> 跨度瞬间算出第几名，见 <a href="principles.html#rehash">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 02.3 跳表 zskiplist》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① <code>TxPipeline</code> 在服务端用 <code>MULTI/EXEC</code> 连续执行这组读取；只读事务不涉及写回滚。必须检查事务及各命令错误，不能把连接故障当作未上榜。② <code>ZREVRANK</code> 从 <code>0</code> 起算，返回给前端前记得 <code>+ 1</code>，且用户未上榜时会返回 <code>redis.Nil</code>；③ ZSet 的 <code>score</code> 是 IEEE 754 双精度浮点数，能精确表示无损整数的上限是 <code>2<sup>53</sup></code>（约 <code>9 × 10<sup>15</sup></code>）——按 <code>× 10<sup>10</sup></code> 拼 10 位秒级时间戳时，<strong>在本示例时间范围内，原始积分保守限制为 90 万</strong>（若以 <code>10<sup>7</sup></code> 为拼接基准、并把活动相对秒数限制在 <code>[0, 10<sup>7</sup>)</code>，积分上限可保守设为 9 亿）。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>跳表如何靠 <code>span</code> 跨度瞬间算出第几名，见 <a href="principles.html#rehash">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 02.3 跳表 zskiplist》</a>。
   </p>
 
   <!-- 04.7 延迟任务 -->
@@ -543,6 +644,9 @@ return items
 )
 
 <span class="c-kw">func</span> WithDistLock(ctx context.Context, rdb *redis.Client, key <span class="c-kw">string</span>, ttl time.Duration, fn <span class="c-kw">func</span>(context.Context) <span class="c-kw">error</span>) <span class="c-kw">error</span> {
+    <span class="c-kw">if</span> ttl &lt; time.Second {
+        <span class="c-kw">return</span> errors.New(<span class="c-str">"锁 TTL 至少为 1 秒"</span>)
+    }
     token := uuid.NewString()
     ok, err := rdb.SetNX(ctx, key, token, ttl).Result()
     <span class="c-kw">if</span> err != <span class="c-kw">nil</span> || !ok {
@@ -557,11 +661,15 @@ return items
         <span class="c-kw">for</span> {
             <span class="c-kw">select</span> {
             <span class="c-kw">case</span> &lt;-ticker.C:
-                res, err := renewLua.Run(context.Background(), rdb, []<span class="c-kw">string</span>{key}, token, ttl.Milliseconds()).Int()
+                renewCtx, cancel := context.WithTimeout(bizCtx, ttl/6)
+                res, err := renewLua.Run(renewCtx, rdb, []<span class="c-kw">string</span>{key}, token, ttl.Milliseconds()).Int()
+                cancel()
                 <span class="c-kw">if</span> err != <span class="c-kw">nil</span> || res == 0 {
                     cancelBiz() <span class="c-cm">// 续期失败或返回 0（锁已丢失），主动取消业务 Context</span>
                     <span class="c-kw">return</span>
                 }
+            <span class="c-kw">case</span> &lt;-bizCtx.Done():
+                <span class="c-kw">return</span>
             <span class="c-kw">case</span> &lt;-stopWatchdog:
                 <span class="c-kw">return</span>
             }
@@ -571,7 +679,11 @@ return items
     <span class="c-kw">defer func</span>() {
         close(stopWatchdog)
         cancelBiz()
-        _, _ = unlockLua.Run(context.Background(), rdb, []<span class="c-kw">string</span>{key}, token).Result()
+        releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+        <span class="c-kw">defer</span> cancel()
+        <span class="c-kw">if</span> err := unlockLua.Run(releaseCtx, rdb, []<span class="c-kw">string</span>{key}, token).Err(); err != <span class="c-kw">nil</span> {
+            log.Printf(<span class="c-str">"释放锁失败，等待 TTL 回收: %v"</span>, err)
+        }
     }()
     <span class="c-kw">return</span> fn(bizCtx)
 }</code></pre>
@@ -586,7 +698,7 @@ return items
   <h4 id="mq"><span id="sc-mq">04.9 消息队列：从 <code>List</code> 到 <code>Stream</code> 消费组，以及何时该换 Kafka / RabbitMQ</span></h4>
   <ul>
     <li><strong>需求</strong>：用户注册或支付成功后，异步解耦触发「发新人优惠券 + 发欢迎邮件」，要求支持多台机器分摊消费，且消费者处理中途崩溃不会丢任务。</li>
-    <li><strong>为什么从 <code>List</code> 演进到 <code>Stream</code></strong>：<code>List (LPUSH + BRPOP)</code> 一旦弹出元素就从 Redis 消失了，消费者没跑完重启就丢消息，且一条消息只能被一个业务拿走（没法让发券服务和邮件服务各自独立消费一份）；Redis 5.0+ 的 <strong><code>Stream</code></strong> 补齐了<strong>多消费者组独立广播、组内竞争分摊、PEL（Pending Entries List，已投递待确认列表）+ <code>XACK</code> 确认、以及崩溃超时自动转交（<code>XAUTOCLAIM</code>）</strong>。</li>
+    <li><strong>为什么从 <code>List</code> 演进到 <code>Stream</code></strong>：<code>List (LPUSH + BRPOP)</code> 一旦弹出元素就从 Redis 消失了，消费者没跑完重启就丢消息，且一条消息只能被一个业务拿走（没法让发券服务和邮件服务各自独立消费一份）；Redis 5.0+ 的 <strong><code>Stream</code></strong> 补齐了<strong>多消费者组独立广播、组内竞争分摊、PEL（Pending Entries List，已投递待确认列表）+ <code>XACK</code> 确认、以及由应用巡检并调用 <code>XAUTOCLAIM</code> 的超时接管（该命令从 Redis 6.2 起提供）</strong>。</li>
   </ul>
 
   <!-- Editorial SVG: Redis Stream Consumer Group & PEL ACK Lifecycle -->
@@ -594,7 +706,7 @@ return items
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
       <svg viewBox="0 0 880 232" style="width:100%; min-width:880px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="rd-stm-title rd-stm-desc">
         <title id="rd-stm-title">Redis Stream 消费者组消息分发、PEL 待确认池与 XACK 闭环架构</title>
-        <desc id="rd-stm-desc">生产者通过 XADD MAXLEN 向 Stream 追加有序消息；消费者组通过 XREADGROUP 将消息投递给消费者并同步登记到 PEL 待确认列表；消费成功后发送 XACK 将记录从 PEL 移除，若消费者崩溃超时则由存活节点通过 XAUTOCLAIM 接管重试。</desc>
+        <desc id="rd-stm-desc">生产者通过 XADD 向 Stream 追加有序消息；消费者组通过 XREADGROUP 将消息投递给消费者并同步登记到 PEL 待确认列表；消费成功后发送 XACK 将记录从 PEL 移除，若消费者崩溃超时则由存活节点通过 XAUTOCLAIM 接管重试。</desc>
         <defs>
           <marker id="rd-stm-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -619,13 +731,13 @@ return items
 
         <path d="M 640,80 H 748 Q 756,80 756,88 V 156 Q 756,164 748,164 H 700" fill="none" stroke="#bf4520" stroke-width="1.5" marker-end="url(#rd-stm-arr-accent)"/>
         <rect x="764" y="112" width="84" height="28" rx="2" fill="#FFFDF7"/>
-        <text x="806" y="124" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="8.5" font-weight="600" fill="#bf4520">XACK 确认移除</text>
-        <text x="806" y="136" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="8" fill="#5a6580">超时则 XAUTOCLAIM</text>
+        <text x="806" y="124" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="8.5" font-weight="600" fill="#bf4520">XACK 移除引用</text>
+        <text x="806" y="136" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="8" fill="#5a6580">应用调用接管</text>
 
         <!-- Nodes -->
         <rect x="28" y="88" width="128" height="56" rx="6" fill="#FFFFFF" stroke="#1F1F23" stroke-width="1.2"/>
         <text x="92" y="113" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#1F1F23">业务生产者</text>
-        <text x="92" y="131" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="9" fill="#4f5d75">MAXLEN ~ 10000</text>
+        <text x="92" y="131" text-anchor="middle" font-family="'Geist Mono','SFMono-Regular',Menlo,monospace" font-size="9" fill="#4f5d75">确认后安全回收</text>
 
         <rect x="224" y="76" width="168" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.6"/>
         <text x="308" y="104" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC','PingFang SC',sans-serif" font-size="13" font-weight="800" fill="#bf4520">Stream 消息流</text>
@@ -646,58 +758,82 @@ return items
   <div class="wb-grid-2">
     <div class="plop-code-box" style="margin:0;">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> stream_mq.redis · 限长生产、消费组拉取、ACK 与故障接管 [Redis 6.2+ / 7.x]</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> stream_mq.redis · 保留消息、消费组拉取、ACK 与故障接管 [Redis 6.2+ / 7.x]</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('redis-stream-cmd', this)">复制命令</button>
       </div>
-      <pre class="plop-code-pre" id="redis-stream-cmd"><code><span class="c-cm"># 1. 生产消息：MAXLEN ~ 10000 近似裁剪防内存撑爆，* 自动生成递增 ID</span>
-XADD mq:orders MAXLEN ~ 10000 * order_id 9001 user_id 1001
-
-<span class="c-cm"># 2. 创建消费组 g1（MKSTREAM 在流不存在时自动建空流）</span>
+      <pre class="plop-code-pre" id="redis-stream-cmd"><code># 1. 生产：不按固定 MAXLEN 裁掉尚未安全处理的消息
+XADD mq:orders * order_id 9001 user_id 1001
+# 2. 发券、邮件分别使用独立组；组内多个消费者分摊
 XGROUP CREATE mq:orders g1 0 MKSTREAM
-
-<span class="c-cm"># 3. 消费者 c1 阻塞最多 2 秒拉取未分配过的新消息（&gt;）</span>
+# 3. 新消息进入 PEL；必须保留 XADD 实际返回的 ID
 XREADGROUP GROUP g1 c1 COUNT 5 BLOCK 2000 STREAMS mq:orders &gt;
-
-<span class="c-cm"># 4. 消费落库成功后发送 XACK 从 PEL 待确认池移除</span>
-XACK mq:orders g1 1732676001000-0
-
-<span class="c-cm"># 5. 故障巡检（6.2+）：超时 60 秒未 ACK 的死信由 c2 自动认领重试</span>
-XAUTOCLAIM mq:orders g1 c2 60000 0-0 COUNT 10</code></pre>
+# 4. 业务幂等提交成功后，使用实际收到的 msgID 确认
+# XACK mq:orders g1 &lt;实际 msgID&gt;
+# 5. 应用主动巡检超过 60 秒未确认的消息，并处理返回的消息
+XAUTOCLAIM mq:orders g1 c2 60000 0-0 COUNT 10
+# 继续以上次返回的 next-start-id 扫描，直到 0-0；以后再次从 0-0 巡检</code></pre>
     </div>
 
     <div class="plop-code-box" style="margin:0;">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> stream_worker.go · Go 消费者组循环拉取与 ACK 确认 [Go · go-redis/v9]</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> stream_worker.go · 新消息与 PEL 恢复交替处理 [Go · go-redis/v9]</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-stm-go', this)">复制 Go</button>
       </div>
-      <pre class="plop-code-pre" id="code-sc-stm-go"><code><span class="c-kw">func</span> ConsumeOrderStream(ctx context.Context, rdb *redis.Client, consumerName <span class="c-kw">string</span>) {
-    _ = rdb.XGroupCreateMkStream(ctx, <span class="c-str">"mq:orders"</span>, <span class="c-str">"g1"</span>, <span class="c-str">"0"</span>).Err()
-    <span class="c-kw">for</span> {
-        streams, err := rdb.XReadGroup(ctx, &amp;redis.XReadGroupArgs{
-            Group:    <span class="c-str">"g1"</span>,
-            Consumer: consumerName,
-            Streams:  []<span class="c-kw">string</span>{<span class="c-str">"mq:orders"</span>, <span class="c-str">"&gt;"</span>},
-            Count:    10,
-            Block:    2 * time.Second,
-        }).Result()
-        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-            <span class="c-kw">continue</span>
-        }
-        <span class="c-kw">for</span> _, msg := <span class="c-kw">range</span> streams[0].Messages {
-            <span class="c-cm">// 消费逻辑务必幂等（按 order_id 判重），成功后再 XAck</span>
-            <span class="c-kw">if</span> err := grantCouponIdempotent(ctx, msg.Values); err == <span class="c-kw">nil</span> {
-                _ = rdb.XAck(ctx, <span class="c-str">"mq:orders"</span>, <span class="c-str">"g1"</span>, msg.ID).Err()
+      <pre class="plop-code-pre" id="code-sc-stm-go"><code>// 需导入 strings；调用方监督退出，Redis 故障后带退避重新启动。
+func ConsumeOrderStream(ctx context.Context, rdb *redis.Client, consumerName string) error {
+    err := rdb.XGroupCreateMkStream(ctx, "mq:orders", "g1", "0").Err()
+    if err != nil &amp;&amp; !strings.HasPrefix(err.Error(), "BUSYGROUP ") { return err }
+
+    process := func(messages []redis.XMessage) error {
+        for _, msg := range messages {
+            if ctx.Err() != nil { return ctx.Err() }
+            // 必须是数据库事务中的业务去重；函数应遵守 Context 超时。
+            workCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+            err := grantCouponIdempotent(workCtx, msg.Values)
+            cancel()
+            if err != nil {
+                log.Printf("消息 %s 处理失败，保留 PEL 待重试: %v", msg.ID, err)
+                continue
+            }
+            if err := rdb.XAck(ctx, "mq:orders", "g1", msg.ID).Err(); err != nil {
+                return err // 业务可能已成功，下次重投仍需按业务键去重
             }
         }
+        return nil
     }
+
+    cursor := "0-0"
+    for ctx.Err() == nil {
+        // 每轮扫描一页 pending，与读取新消息交替，避免大 PEL 饿死新消息。
+        messages, next, err := rdb.XAutoClaim(ctx, &amp;redis.XAutoClaimArgs{
+            Stream: "mq:orders", Group: "g1", Consumer: consumerName,
+            MinIdle: 60 * time.Second, Start: cursor, Count: 10,
+        }).Result()
+        if err != nil { return err }
+        cursor = next // 回到 0-0 后，下轮重新巡检
+        if err := process(messages); err != nil { return err }
+
+        streams, err := rdb.XReadGroup(ctx, &amp;redis.XReadGroupArgs{
+            Group: "g1", Consumer: consumerName,
+            Streams: []string{"mq:orders", "&gt;"}, Count: 10,
+            Block: time.Second,
+        }).Result()
+        if errors.Is(err, redis.Nil) { continue } // 阻塞等待超时
+        if err != nil { return err }
+        for _, stream := range streams {
+            if err := process(stream.Messages); err != nil { return err }
+        }
+    }
+    return ctx.Err()
 }</code></pre>
     </div>
   </div>
 
   <div class="plop-callout warn" style="margin:12px 0 8px;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 选型边界：什么时候 Redis <code>Stream</code> 够用，什么时候必须换 Kafka / RabbitMQ？</strong><br>
-    • <strong>用 Redis Stream 就够了</strong>：中小型项目不想额外维护一套消息队列组件、日消息量在百万级以内、下游正常实时消费无大规模积压、能容忍极端宿主机断电丢失最后 1 秒非账务消息。<br>
-    • <strong>必须换 Kafka / RabbitMQ / RocketMQ</strong>：① <strong>消息积压可能达几十 GB 甚至 TB 级</strong>（Redis 全存内存，设了 <code>MAXLEN</code> 积压超限就会把老消息裁掉，不设又会直接把 Redis 内存撑爆宕机；而 Kafka 存廉价磁盘不怕堆积）；② <strong>资金账务级零丢失要求</strong>（需同步刷盘 + 多副本确认才向生产者返回成功）；③ 需要复杂的路由交换机、原生多级延迟队列或死信队列（选 RabbitMQ / RocketMQ）。
+    <strong>恢复与保留边界：</strong><code>&gt;</code> 只读从未投递的新消息，处理失败及崩溃遗留消息要靠 PEL 巡检恢复；<code>XAUTOCLAIM</code> 不会自动定时运行。<code>MinIdle</code> 应大于一整批消息的最长处理时间并留出余量，活跃消费者也可能被接管，业务必须幂等。持续失败的消息要监控投递次数，达到阈值后可靠转存死信再 ACK，避免无限重试。<br>
+    <strong>容量与裁剪：</strong><code>XACK</code> 只删除 PEL 引用，不删除消息正文。Redis 6.2/7.x 的 <code>MAXLEN</code> 裁剪可能删除未消费或 pending 消息；PEL 只有引用，无法恢复被裁掉的正文。应监控所有必需消费组的进度，仅回收各组都已确认的安全前缀，或先可靠归档；在此之前保留消息并对生产者背压。关键队列使用 <code>noeviction</code>，处理 OOM 和写入失败。<br>
+    <strong>选型：</strong>可容忍 Redis 持久化/异步故障切换的数据损失、积压规模可控且团队能维护恢复与保留流程时，可以采用 Stream。大积压、长期回放、复杂路由或更强持久性需求应评估 Kafka / RabbitMQ / RocketMQ，并配置副本确认、持久化及业务 Outbox；更换组件本身不等于资金业务“零丢失”。
+    <a href="https://redis.io/docs/latest/commands/xautoclaim/" target="_blank" rel="noopener">官方：XAUTOCLAIM</a> · <a href="https://redis.io/docs/latest/commands/xtrim/" target="_blank" rel="noopener">官方：XTRIM</a>
   </div>
   <p style="font-size:13px; color:var(--plop-ink-soft); margin:0;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>Stream 如何用前缀压缩基数树 <code>rax + listpack</code> 压缩同构消息字段，详见 <a href="principles.html#mq">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 原理篇 · 06.2 Stream 底层存储模型》</a>。

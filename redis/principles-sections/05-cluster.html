@@ -104,7 +104,7 @@
   <ol>
     <li><strong><code>SDOWN</code> 到 <code>ODOWN</code> 仅看 <code>quorum</code></strong>：单个哨兵连续 <code>down-after-milliseconds</code> 未收到主库有效 PING 回复时标记为主观下线（<code>SDOWN</code>），随即向其他哨兵发送 <code>SENTINEL is-master-down-by-addr</code> 询问；只要赞成下线的票数达到配置的 <code>quorum</code>（例如 5 台哨兵配了 <code>quorum = 2</code>），即升级为客观下线（<code>ODOWN</code>）。</li>
     <li><strong>真正执行切换的 Sentinel Leader 选举必须同时满足 <code>max(quorum, N/2 + 1)</code></strong>：进入 Raft 变体选举后，每个哨兵把配置纪元 <code>current_epoch</code> 自增 1，遵循<strong>同一纪元内先到先得（每台哨兵在同一 <code>epoch</code> 只能投出一张赞成票）</strong>原则拉票。候选哨兵必须同时拿到<strong>严格过半数（<code>majority = ⌊N/2⌋ + 1</code>，如 5 台需 ≥ 3 票）且 <code>≥ quorum</code></strong> 的选票才能当选 Leader——这保证了即便网络分区，同一纪元绝不可能同时选出两个哨兵 Leader 并发乱切主。</li>
-    <li><strong>Leader 从存活 Replica 中挑选新 Master 的三轮比较顺序</strong>：先剔除断连超过 <code>(down-after-milliseconds × 10)</code> 的慢从库，随后依次比较：① <code>replica-priority</code> 配置值更小者胜出（配为 <code>0</code> 表示永不参选主库）；② 若优先级相同，比较 <code>slave_repl_offset</code> <strong>复制偏移量更大者胜出</strong>（数据离原主库最近，丢数据最少）；③ 若偏移量也完全相等，按实例 <code>runid</code> 字典序最小者兜底决出唯一新主。</li>
+    <li><strong>先筛选合格副本，再按三项排序</strong>：Redis 7.2 会排除已被标记 SDOWN/ODOWN、哨兵连接断开、最近可用响应超时、<code>replica-priority = 0</code>、INFO 信息过旧等副本。还会检查<strong>副本与原主库的断连时长</strong>，上限为 <code>10 × down-after-milliseconds + 主库已处于 SDOWN 的持续时间</code>（主库未处于 SDOWN 时，后一项为 0）；不能仅写成前面的 10 倍。INFO 的有效期也随主库状态变化：主库 SDOWN 时按 <code>5 × sentinel_ping_period</code> 检查，否则按 <code>3 × sentinel_info_period</code> 检查。对剩余候选者，依次选择：① priority 更小者；② 优先级相同则复制偏移量更大者；③ 偏移量相同则 runid 字典序更小者。参见 <a href="https://raw.githubusercontent.com/redis/redis/7.2/src/sentinel.c" target="_blank" rel="noopener">源码：sentinelSelectSlave / compareSlavesForPromotion</a>。</li>
   </ol>
 </div>
 

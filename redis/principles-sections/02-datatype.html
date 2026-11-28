@@ -104,8 +104,8 @@
 
   <h4>为什么 <code>SDS</code>（Simple Dynamic String）能同时省内存并消除 C 原生字符串缺陷</h4>
   <ol>
-    <li><strong><code>__attribute__((__packed__))</code> 取消结构体对齐填充</strong>：从 Redis 3.2 起，<code>SDS</code> 按字符串长度细分出 <code>sdshdr5</code>（已弃用）、<strong><code>sdshdr8</code>（长 ≤ 255B）</strong>、<code>sdshdr16</code>、<code>sdshdr32</code>、<code>sdshdr64</code> 五档头部，并加上编译器紧凑修饰符禁止按 4/8 字节补齐空洞。因此 <code>sdshdr8</code> 精确只占 <code>uint8_t len (1B) + uint8_t alloc (1B) + unsigned char flags (1B) = 3 Bytes</code>；再配合默认内存分配器 <code>jemalloc</code> 按 <code>8B, 16B, 32B, 64B...</code> 阶梯切分内存单元的机制，为了不突破 <code>64 Bytes</code> 这一档分配规格，留给字符串有效字节的最大长度恰好是 <code>64 - 16 - 3 - 1 = 44 Bytes</code>（在 Redis 3.0 时代因统一使用未压缩的 8B <code>sdshdr</code>，该分界线曾是 <code>39 Bytes</code>）。</li>
-    <li><strong>常数级长度查询、二进制安全与空间预分配</strong>：直接读取 <code>len</code> 字段使 <code>STRLEN</code> 从 <code>O(N)</code> 降为 <code>O(1)</code>，且以 <code>len</code> 而非空字符 <code>'\0'</code> 判定边界，中间包含任意二进制 <code>0x00</code> 字节均不会被截断（末尾额外保留的 1 字节 <code>'\0'</code> 仅为了直接兼容少量 C 标准库打印函数）。当执行 <code>APPEND</code> 扩容时，若新长度 <code>&lt; 1 MiB</code> 则<strong>成倍预分配</strong>（<code>alloc = 2 × newlen</code>），若 <code>≥ 1 MiB</code> 则每次额外多分配 <code>1 MiB</code>，将连续 <code>N</code> 次拼接的 <code>realloc</code> 次数从 <code>N</code> 次均摊降至对数级。</li>
+    <li><strong><code>__attribute__((__packed__))</code> 取消结构体对齐填充</strong>：从 Redis 3.2 起，<code>SDS</code> 按字符串长度细分出 <code>sdshdr5</code>（短字符串仍会使用 type 5，通过 flags 字节直接取长度）、<strong><code>sdshdr8</code>（长 ≤ 255B）</strong>、<code>sdshdr16</code>、<code>sdshdr32</code>、<code>sdshdr64</code> 五档头部（参见 <a href="https://raw.githubusercontent.com/redis/redis/7.2/src/sds.c" target="_blank" rel="noopener">SDS 源码</a>），并加上编译器紧凑修饰符禁止按 4/8 字节补齐空洞。因此 <code>sdshdr8</code> 精确只占 <code>uint8_t len (1B) + uint8_t alloc (1B) + unsigned char flags (1B) = 3 Bytes</code>；再配合默认内存分配器 <code>jemalloc</code> 按 <code>8B, 16B, 32B, 64B...</code> 阶梯切分内存单元的机制，为了不突破 <code>64 Bytes</code> 这一档分配规格，留给字符串有效字节的最大长度恰好是 <code>64 - 16 - 3 - 1 = 44 Bytes</code>（在 Redis 3.0 时代因统一使用未压缩的 8B <code>sdshdr</code>，该分界线曾是 <code>39 Bytes</code>）。</li>
+    <li><strong>常数级长度查询、二进制安全与空间预分配</strong>：直接读取 <code>len</code> 字段使 <code>STRLEN</code> 从 <code>O(N)</code> 降为 <code>O(1)</code>，且以 <code>len</code> 而非空字符 <code>'\0'</code> 判定边界，中间包含任意二进制 <code>0x00</code> 字节均不会被截断（末尾额外保留的 1 字节 <code>'\0'</code> 仅为了直接兼容少量 C 标准库打印函数）。当执行 <code>APPEND</code> 扩容时，若新长度 <code>&lt; 1 MiB</code> 则<strong>成倍预分配</strong>（<code>alloc = 2 × newlen</code>），若 <code>≥ 1 MiB</code> 则每次额外多分配 <code>1 MiB</code>，减少反复扩容；小字符串的倍增策略具有摊销优势，超过 1 MiB 后改为额外预留固定空间，不能把所有长度范围的重分配次数都概括为对数级。</li>
     <li><strong><code>int</code> 内联整数编码</strong>：若写入的字符串能解析为 64 位有符号长整型（<code>long</code>），Redis 直接把上面的 8 字节指针字段 <code>void *ptr</code> 强转为数值本身存储，连 <code>SDS</code> 都不必分配。</li>
   </ol>
 </div>
@@ -194,7 +194,7 @@
           <th style="width:14%">逻辑类型</th>
           <th style="width:30%">紧凑编码（小规模数据）</th>
           <th style="width:32%">标准编码（大规模数据）</th>
-          <th>单向升级配置阈值（Redis 7.2 默认）</th>
+          <th>编码转换条件（Redis 7.2 默认）</th>
         </tr>
       </thead>
       <tbody>
@@ -202,7 +202,7 @@
           <td><strong>String</strong></td>
           <td><code>int</code>（8B 长整型内联）<br><code>embstr</code>（单次 <code>malloc ≤ 64B</code>）</td>
           <td><code>raw</code>（<code>robj</code> 与 <code>SDS</code> 分两次独立分配）</td>
-          <td>字节长度 <code>&gt; 44 Bytes</code>，或对 <code>int / embstr</code> 执行任意修改指令后单向转为 <code>raw</code>。</td>
+          <td>普通短字符串可用 embstr，超过 44B 使用 raw；APPEND 等字节修改会先转为可修改的 raw，但 INCR 可保持 int，SET 也会重新选择编码，不能概括为任意修改都单向升级。</td>
         </tr>
         <tr>
           <td><strong>Hash</strong></td>
@@ -212,9 +212,9 @@
         </tr>
         <tr>
           <td><strong>List</strong></td>
-          <td><code>listpack</code>（7.0+ 单节点少元素时直接用单块 <code>listpack</code>）</td>
+          <td><code>listpack</code>（7.2+ 少元素时可直接用单块 <code>listpack</code>）</td>
           <td><code>quicklist</code>（宏观双向链表 + 每个节点挂载一块容量可控且支持 LZF 压缩的 <code>listpack</code>）</td>
-          <td>单块超过 <code>list-max-listpack-size (-2 即 8 KiB)</code> 时分裂为包含多个节点的 <code>quicklist</code>。</td>
+          <td>超过 <code>list-max-listpack-size (-2 即 8 KiB)</code> 等限制时转为 quicklist；收缩后满足单 packed 节点及更低阈值时可转回 listpack，避免临界点反复转换。</td>
         </tr>
         <tr>
           <td><strong>Set</strong></td>
@@ -233,7 +233,7 @@
   </div>
 
   <p style="margin-top:10px; font-size:13.3px;">
-    <strong>为什么 <code>intset</code>（整数集合）升级位宽时必须重分配整块数组且只升不降</strong>：<code>intset</code> 通过 <code>encoding</code>（<code>INTSET_ENC_INT16 / INT32 / INT64</code>）保证数组内所有整数严格等宽，从而直接按 <code>contents + idx × width</code> 执行 <code>O(log N)</code> 二分查找。一旦插入一个超出当前位宽的大整数（如向 <code>int16_t</code> 数组中插入 <code>65535</code>），若不把已有元素全部扩宽为 <code>int32_t</code>，等宽寻址公式即告失效；而删除该大数后若要判断是否可降级，每次删除都需 <code>O(N)</code> 遍历全表求最大值，得不偿失，因此 Redis 所有紧凑编码升级均为<strong>单向不可逆</strong>。
+    <strong>为什么 <code>intset</code>（整数集合）升级位宽时必须重分配整块数组且只升不降</strong>：<code>intset</code> 通过 <code>encoding</code>（<code>INTSET_ENC_INT16 / INT32 / INT64</code>）保证数组内所有整数严格等宽，从而直接按 <code>contents + idx × width</code> 执行 <code>O(log N)</code> 二分查找。一旦插入一个超出当前位宽的大整数（如向 <code>int16_t</code> 数组中插入 <code>65535</code>），若不把已有元素全部扩宽为 <code>int32_t</code>，等宽寻址公式即告失效；而删除该大数后若要判断是否可降级，每次删除都需 <code>O(N)</code> 遍历全表求最大值，得不偿失，这里的“不降级”仅指 intset 的整数位宽；不能推广到全部类型。例如 Redis 7.2 的 List 支持 quicklist 收缩回 listpack。<a href="https://raw.githubusercontent.com/redis/redis/7.2/src/t_list.c" target="_blank" rel="noopener">源码：List 编码转换</a>。
   </p>
 </div>
 
@@ -244,12 +244,12 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 02.3 跳表 <code>zskiplist</code> 源码结构与哈希表渐进式 Rehash <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#dt-zset">实战篇 02.5 ZSet</a> 与 <a href="index.html#sc-rank">04.6 实时排行榜</a> —— 为什么排行榜既能 <code>O(1)</code> 查某人分数，又能 <code>O(log N)</code> 取前 N 名和算出「我排第几名」？千万级大字典扩容时为什么不会卡顿？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#dt-zset">实战篇 02.5 ZSet</a> 与 <a href="index.html#sc-rank">04.6 实时排行榜</a> —— 为什么排行榜既能 <code>O(1)</code> 查某人分数，取前 M 名需 <code>O(log N + M)</code>、计算个人名次需 <code>O(log N)</code>？千万级大字典扩容时为什么不会卡顿？
   </p>
 
   <h4>1. <code>ZSet</code> 复合结构与跳表节点 <code>span</code> 跨度字段的关键作用</h4>
   <p>
-    当元素突破阈值后，<code>ZSet</code> 在底层结构体 <code>struct zset</code> 中同时持有一个哈希字典 <code>dict *dict</code> 和一张跳跃表 <code>zskiplist *zsl</code>（两者通过指针共享同一份成员 <code>SDS</code> 对象，不重复拷贝字符串内存）：<strong><code>dict</code> 负责以 <code>O(1)</code> 实现 <code>ZSCORE key member</code> 单点查分，<code>zskiplist</code> 负责以平均 <code>O(log N)</code> 维护有序性与区间扫描</strong>。
+    当元素突破阈值后，<code>ZSet</code> 在底层结构体 <code>struct zset</code> 中同时持有一个哈希字典 <code>dict *dict</code> 和一张跳跃表 <code>zskiplist *zsl</code>（两者通过指针共享同一份成员 <code>SDS</code> 对象，不重复拷贝字符串内存）：<strong><code>dict</code> 负责以 <code>O(1)</code> 实现 <code>ZSCORE key member</code> 单点查分，<code>zskiplist</code> 负责以平均 <code>O(log N)</code> 定位区间起点，返回 M 个元素还需 <code>O(M)</code> 扫描</strong>。
   </p>
   <p>
     许多资料只提到跳表每层有前进指针 <code>forward</code>，却忽略了 <code>zskiplistLevel</code> 中另一个至关重要的无符号整数字段 <strong><code>unsigned long span</code>（跨度，记录沿着当前层这一跳跨越了多少个底层节点）</strong>：正因为维护了 <code>span</code>，执行 <code>ZRANK</code> 查询某成员是第几名时，无需从表头逐个遍历数节点 <code>O(N)</code>，只需在从高层向底层折线下探的查找路径上，<strong>把沿途经过的所有前进指针的 <code>span</code> 累加起来，即可在 <code>O(log N)</code> 时间内直接算出精确排名</strong>。
