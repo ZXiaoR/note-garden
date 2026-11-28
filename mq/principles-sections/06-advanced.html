@@ -28,40 +28,76 @@
   </p>
 </div>
 
-<!-- 06.2 · KRaft 去 ZooKeeper 与存算分离演进 -->
+<!-- 06.2 · Controller 职责对照、KRaft 去 ZooKeeper 与存算分离演进 -->
 <div class="wb-card" id="kraft" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cloud"></use></svg> 06.2 · 现代架构演进：Kafka KRaft 元数据事件流与 Pulsar / AutoMQ 存算分离</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cloud"></use></svg> 06.2 为什么抛弃 ZooKeeper 改用 KRaft，以及存算分离趋势 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cloud"></use></svg> 06.2 · 控制平面与架构演进：四大管理角色对照、ZooKeeper vs KRaft 选举与存算分离</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cloud"></use></svg> 06.2 集群四大控制角色对照、KRaft 选举与存算分离演进 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#qs-docker">实战篇 02.1 KRaft 启动配置</a> 与 <a href="index.html#three">06.1 架构基因</a> —— 为什么 Kafka 4.0 彻底移除了陪伴十年的 ZooKeeper？传统 Broker 扩容慢又是如何被新一代存算分离架构解决的？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#qs-docker">实战篇 02.1 KRaft 启动配置</a> 与 <a href="index.html#three">06.1 架构基因</a> —— <code>Controller</code>、<code>Partition Leader</code> 与 <code>GroupCoordinator</code> 各自管什么？旧版 ZooKeeper 与现代 KRaft 是怎么选出 Controller 的，为什么 Kafka 4.0 彻底移除了 ZooKeeper？
   </p>
+
+  <h4 style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 一、先厘清边界：集群里带“Leader / Coordinator / Controller”的四个角色分别管什么？</h4>
+  <div class="table-wrap" style="margin-bottom:14px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:23%">服务端角色</th>
+          <th style="width:27%">数量与驻留位置</th>
+          <th>核心职责边界（面试高频区分点）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>Controller</code></strong><br>（集群控制器）</td>
+          <td>全集群同一时刻<strong>仅 1 台 Active</strong>（KRaft 下由 3 或 5 台控制器节点选出）</td>
+          <td><strong>集群级元数据总管</strong>：监控 Broker 上下线、当某台 Broker 宕机时负责为受影响分区<strong>选出新 <code>Partition Leader</code></strong>、处理建/改 Topic 与扩分区，<strong>不经手任何业务消息读写</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong><code>Partition Leader</code></strong><br>（分区主副本）</td>
+          <td><strong>每个 Partition 各有 1 个</strong>，均匀打散在各台 Broker 上</td>
+          <td><strong>数据面读写负责人</strong>：直接承接该分区全部 Producer 追加写入与 Consumer 拉取请求，维护本分区的同步集合 <code>ISR</code> 并推进高水位 <code>HW</code>（见 <a href="#isr-hw">04.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong><code>GroupCoordinator</code></strong><br>（消费组协调者）</td>
+          <td>按 <code>abs(hash(group.id)) % 50</code> 落在 <code>__consumer_offsets</code> 对应分区 Leader 上</td>
+          <td><strong>消费组状态总管</strong>：接收组员心跳检测存活、主持 <code>JoinGroup / SyncGroup</code> 重平衡握手，并将消费组提交的 Offset 持久化进 <code>__consumer_offsets</code>（见 <a href="#rebalance-proto">05.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong><code>TransactionCoordinator</code></strong><br>（事务协调者）</td>
+          <td>按 <code>abs(hash(transactional.id)) % 50</code> 落在 <code>__transaction_state</code> 对应分区 Leader 上</td>
+          <td><strong>跨分区事务总管</strong>：为幂等/事务生产者分配 <code>PID</code>，维护事务状态日志并在二阶段向各业务分区写入 <code>COMMIT / ABORT</code> 控制标记（见 <a href="#eos">01.2</a>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 
   <div class="wb-grid-2">
     <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:11px; padding:13px 15px; font-size:13.1px; line-height:1.6;">
-      <div style="font-weight:900; color:var(--plop-ink); margin-bottom:6px;">① KRaft：把集群元数据自身也变成一条事件日志</div>
+      <div style="font-weight:900; color:var(--plop-ink); margin-bottom:6px;">二、Controller 选举对比：ZooKeeper 抢节点 vs KRaft 共识</div>
       <ul style="margin:0; padding-left:18px;">
-        <li><strong>旧版 ZooKeeper 的性能天花板</strong>：不仅需要双组件运维，更棘手的是当旧版 Controller 节点宕机切换时，新当选的 Controller 必须从 ZooKeeper 同步拉取全量几万个分区的状态，再通过 RPC 逐台全量推送给所有 Broker——大集群切主会卡顿数十秒甚至数分钟。</li>
-        <li><strong>KRaft 的本质突破</strong>：挑选 3 或 5 台节点组成内置 Raft 控制器组，将所有 Topic/分区/ISR 变更作为有序事件写入内部日志 <strong><code>__cluster_metadata</code></strong>。备用 Controller 平时就像普通 Follower 一样实时重放该日志在内存中保持热备状态——<strong>切主耗时从分钟级直接降到毫秒级</strong>，单集群可支撑百万级分区。</li>
+        <li><strong>旧版 ZooKeeper 模式（争抢临时节点 + 全量冷加载）</strong>：所有 Broker 启动时向 ZooKeeper 争抢创建临时节点 <code>/controller</code>，先成功者当选唯一 Controller，其余节点对 <code>/controller</code> 注册 Watch 监听以便会话断开时重抢。短板在于新 Controller 当选时内存无状态，必须从 ZK 同步拉取几万个分区的全量元数据，再逐台向所有 Broker 发 RPC 推送——大集群切主卡顿可达数十秒至数分钟。</li>
+        <li><strong>现代 KRaft 模式（Raft 多数派投票 + 事件流内存热备）</strong>：由 3 或 5 台 <code>controller</code> 角色节点组成内置 Raft 仲裁组（<code>controller.quorum.voters</code>），按任期与日志完整度经<strong>多数派投票</strong>选出 <code>Active Controller</code>，并将所有 Topic/分区/ISR 变更作为有序事件写入内部日志 <strong><code>__cluster_metadata</code></strong>。备选节点平时实时重放该日志保持内存热备——<strong>切主耗时从分钟级降至毫秒级</strong>，单集群可支撑百万级分区。</li>
       </ul>
     </div>
 
     <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:11px; padding:13px 15px; font-size:13.1px; line-height:1.6;">
-      <div style="font-weight:900; color:#2e5aa8; margin-bottom:6px;">② 存算分离：告别扩容时几百 GB 的历史数据搬迁</div>
+      <div style="font-weight:900; color:#2e5aa8; margin-bottom:6px;">三、分层存储与存算分离：应对扩容时的大规模数据搬迁</div>
       <ul style="margin:0; padding-left:18px;">
-        <li><strong>传统存算一体痛点</strong>：经典 Kafka 的 Broker 同时承担网络收发计算与本地磁盘存储。大促临时新加 2 台空 Broker 时，它们上面没有任何分区，必须执行 <code>kafka-reassign-partitions</code> 跨网卡复制几百 GB 文件才能分担流量，耗时极长且抢占业务带宽。</li>
-        <li><strong>存算分离架构（Pulsar + BookKeeper / Kafka Tiered Storage 分层存储 / AutoMQ 基于 S3）</strong>：将上层 Broker 变为<strong>完全无状态的计算代理节点</strong>（秒级扩缩容、挂机零数据迁移），把持久化的日志段切碎下沉到分布式存储池或云对象存储中。</li>
+        <li><strong>传统存算一体痛点</strong>：经典 Kafka 的 Broker 同时绑定收发计算与全量本地磁盘存储。大促临时新加空 Broker 时，必须执行 <code>kafka-reassign-partitions</code> 跨网络复制大量历史分区文件才能分担流量。</li>
+        <li><strong>冷热分层存储（Kafka Tiered Storage，KIP-405）</strong>：采用「本地热盘 + 远程对象存储」两级分层——当前活跃写入的 <code>Active Segment</code> 仍保存在 Broker 本地磁盘并走 <code>ISR</code> 复制，仅将已封存的历史冷段异步卸载至 S3/HDFS。<strong>此时 Broker 并非完全无状态</strong>，但扩容或替换节点只需同步少量本地热数据，显著降低了搬迁开销。</li>
+        <li><strong>彻底存算分离（Pulsar + BookKeeper / AutoMQ 基于共享对象存储）</strong>：将持久化状态整体下沉至独立分布式日志存储池或对象存储，才真正使上层 Broker 演进为<strong>无状态计算代理节点</strong>，支持秒级扩缩容而无需搬迁分区数据。</li>
       </ul>
     </div>
   </div>
 </div>
 
-<!-- 06.3 · 核心原理深度自测 6 题（从原 08.3b 拆分归位） -->
+<!-- 06.3 · 核心原理深度自测 7 题 -->
 <div class="wb-card" id="kernel-quiz" style="background:var(--plop-paper);">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 06.3 · 内核深度自测：6 道高频底层机制追问题（点击题目展开解析）</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 06.3 核心原理深度自测 6 题</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 06.3 · 内核深度自测：7 道高频底层机制追问题（点击题目展开解析）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 06.3 核心原理深度自测 7 题</h3>
 
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">1. 为什么 Kafka 消费读取选 <code>sendfile</code>，而 RocketMQ 选 <code>mmap</code>？如果 Kafka 开启了 SSL/TLS 加密传输，零拷贝还生效吗？</span></summary>
@@ -103,6 +139,13 @@
     <summary><span class="plop-drawer-title">6. RocketMQ 5.0 的分层时间轮相比 4.x 的 18 个固定延迟队列解决了什么问题？时间复杂度是多少？</span></summary>
     <div class="drawer-body">
       <p>4.x 只能选预设好的 18 个固定时长（无法自定义任意秒级触发时刻）；5.0 引入环形槽位数组 <code>TimerWheel</code> 配合顺序追加文件 <code>TimerLog</code>，任意到期时刻的消息直接按取模 <code>O(1)</code> 定位槽位并顺序写盘，秒针逐格推进捞出链表投递，在无需全局排序的前提下实现了任意秒/毫秒级高精度定时消息。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">7. Kafka 里的 <code>Controller</code>、<code>Partition Leader</code> 和 <code>GroupCoordinator</code> 有什么区别？当某台 Broker 宕机时，分区新主是由 Follower 自己投票选出来的吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不是由普通分区 Follower 自己发起 Raft 投票选出来的。</strong>普通业务分区的副本复制走的是 <code>ISR</code> 主备拉取协议而非 Raft：当某台 Broker 宕机时，是由全集群唯一的元数据总管 <strong><code>Active Controller</code></strong> 感知节点下线，直接从该分区的存活 <code>ISR</code> 集合中指定新任 <strong><code>Partition Leader</code></strong> 并通过元数据日志广播给集群（在 KRaft 模式下，只有 3/5 台 Controller 节点自身选 <code>Active Controller</code> 时才走 Raft 多数派投票）；而 <strong><code>GroupCoordinator</code></strong> 则按 <code>hash(group.id) % 50</code> 分散在各 Broker 上，专门负责各自消费组的心跳、重平衡与 Offset 提交。</p>
     </div>
   </details>
 </div>

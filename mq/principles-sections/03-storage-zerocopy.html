@@ -7,24 +7,24 @@
   <span class="plop-tag tomato">SEQUENTIAL I/O · PAGE CACHE · SENDFILE VS MMAP · COMMITLOG</span>
 </div>
 
-<!-- 03.1 · Kafka 百万吞吐五大引擎 + 零拷贝图解与 sendfile vs mmap -->
+<!-- 03.1 · Kafka 高吞吐五大引擎 + 零拷贝图解与 sendfile vs mmap -->
 <div class="wb-card" id="fast" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 · 百万吞吐内核：顺序追加写、OS PageCache 与 sendfile / mmap 零拷贝机制</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 为什么消息全写进磁盘，单机还能扛百万级 TPS <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 · 高吞吐内核：顺序追加写、OS PageCache、批量压缩与 sendfile / mmap 零拷贝</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 为什么消息全写进磁盘，小消息攒批下单机仍可达数十万至百万级 TPS <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#sc-log">实战篇 03.3 日志与埋点高吞吐采集</a> 与 <a href="index.html#sc-fanout">03.1 多消费组读取</a> —— 为什么写磁盘的 Kafka 比很多纯内存队列吞吐还要高？<code>sendfile</code> 零拷贝到底省掉了哪几次拷贝？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#sc-log">实战篇 03.3 日志与埋点高吞吐采集</a> 与 <a href="index.html#sc-fanout">03.1 多消费组读取</a> —— 为什么写磁盘的 Kafka 在小消息批量场景下比很多内存队列吞吐还高？<code>sendfile</code> 零拷贝到底省掉了哪几次拷贝？
   </p>
 
   <p>
-    机械硬盘或固态硬盘真正慢的是<strong>随机寻道读写</strong>；一旦改成<strong>纯文件末尾顺序追加写（Sequential Append-Only）</strong>，现代磁盘顺序吞吐可达数百 MB/s 至数 GB/s。Kafka 围绕操作系统内核构建了五环相扣的加速链路：
+    机械硬盘或固态硬盘真正慢的是<strong>随机寻道读写</strong>；一旦改成<strong>纯文件末尾顺序追加写（Sequential Append-Only）</strong>，现代 NVMe / SSD 磁盘顺序吞吐可达数百 MB/s 至数 GB/s。在 <code>100B ~ 1 KB</code> 小消息配合客户端攒批的典型负载下，Kafka 围绕操作系统内核构建了五环相扣的加速链路：
   </p>
 
   <ol style="font-size:13.2px; line-height:1.6;">
-    <li><strong>磁盘顺序追加写</strong>：每个分区文件只允许在末尾追加，绝不原地修改已写入字节，将随机 I/O 彻底转化为 <code>O(1)</code> 顺序追加。</li>
-    <li><strong>借力操作系统 <code>PageCache（内核页缓存）</code></strong>：不在 JVM（Java Virtual Machine，Java 虚拟机）堆内存里自建大对象缓存，避免对象头内存膨胀与 Full GC（Garbage Collection，垃圾回收）长停顿；写入直接进内核页缓存由操作系统后台刷盘，实时追尾的消费者读取时接近 100% 直接命中内存页缓存，且 Broker 进程重启页缓存不丢失。</li>
-    <li><strong>端到端整批压缩透传</strong>：Producer 将几百条消息打包成一个压缩的 <code>RecordBatch</code>，Broker <strong>无需解压</strong>原样校验落盘，Consumer 整批拉回后再在客户端解压，单次系统调用与网络开销摊薄上百倍。</li>
+    <li><strong>磁盘顺序追加写</strong>：每个分区文件只允许在末尾追加，不原地修改已写入字节，将随机 I/O 转化为 <code>O(1)</code> 顺序追加。</li>
+    <li><strong>借力操作系统 <code>PageCache（内核页缓存）</code></strong>：不在 JVM（Java Virtual Machine，Java 虚拟机）堆内存里自建大对象缓存，避免对象头内存膨胀与 Full GC（Garbage Collection，垃圾回收）长停顿；写入直接进内核页缓存由操作系统后台刷盘，实时追尾的消费者读取时绝大部分请求直接命中内存页缓存，且 Broker 进程重启页缓存不丢失。</li>
+    <li><strong>端到端批量压缩与免二次重压缩落盘</strong>：Producer 将几百条消息打包成一个压缩的 <code>RecordBatch</code> 发送；Broker 收到后虽会在内存中解压校验记录偏移量与时间戳合法性，但只要保持默认 <code>compression.type=producer</code> 且消息格式版本一致，<strong>无需二次重新压缩</strong>即可将原始压缩字节块直接追加落盘；后续 Consumer 拉取时 Broker <strong>无需解压</strong>，原样将压缩块发回客户端解压，大幅降低网络与磁盘 I/O 开销。</li>
     <li><strong>多分区水平并行</strong>：不同分区的 Leader 分布在不同 Broker 节点与磁盘上并行读写。</li>
     <li><strong><code>sendfile</code> 零拷贝（Zero-Copy）网络发送</strong>：消除内核态与用户态之间无意义的来回搬运。</li>
   </ol>

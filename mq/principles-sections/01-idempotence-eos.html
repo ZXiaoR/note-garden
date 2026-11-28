@@ -23,21 +23,21 @@
 
   <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:12px; padding:14px 16px; margin:12px 0;">
     <ol style="margin:0; font-size:13.2px; line-height:1.62;">
-      <li><strong>初始化分配 <code>PID（Producer ID，生产者唯一标识）</code></strong>：每个开启幂等的 Producer 实例启动连接时，向 Broker 申请一个全局唯一递增的 64 位整数 <code>PID</code>（对业务代码完全透明）。</li>
-      <li><strong>按分区维护单调递增 <code>Sequence Number（批次序列号）</code></strong>：Producer 在内存中为发往每一个 <code>(Topic, Partition)</code> 的消息批次（<code>RecordBatch</code>）附带一个从 <code>0</code> 开始严格加 1 递增的 32 位整数 <code>Seq</code>。</li>
-      <li><strong>Broker 端 5 槽位滑动窗口校验</strong>：Leader 副本在内存（并随快照持久化）为每个 <code>(PID, Partition)</code> 缓存<strong>最近收到的 5 个批次序列号状态</strong>，设上一批成功写入的最大序号为 <code>LastSeq</code>：
+      <li><strong>初始化分配 <code>PID（Producer ID，生产者唯一标识）</code></strong>：每个开启幂等的 Producer 实例启动连接时，向 Broker 申请一个全局唯一递增的 64 位整数 <code>PID</code>（对业务代码透明）。</li>
+      <li><strong>按分区与记录条数递增 <code>Sequence Number（消息序列号）</code></strong>：Producer 在内存中为发往每个 <code>(Topic, Partition)</code> 的<strong>每条记录</strong>从 <code>0</code> 起顺序编号；每个消息批次（<code>RecordBatch</code>）头部携带首条序号 <code>baseSeq</code> 与批内偏移跨度 <code>lastOffsetDelta</code>（覆盖序号区间 <code>[baseSeq, lastSeq]</code>，其中 <code>lastSeq = baseSeq + 批内记录数 - 1</code>；例如首批含 <code>10</code> 条记录占 <code>0~9</code>，则下一批起始 <code>baseSeq = 10</code>）。</li>
+      <li><strong>Broker 端 5 批次滑动窗口校验</strong>：Leader 副本在内存（并随快照持久化）为每个 <code>(PID, Partition)</code> 缓存<strong>最近成功写入的 5 个批次序号区间</strong>，设上一批末尾最大序号为 <code>prevLastSeq</code>：
         <ul>
-          <li>当新到达批次的 <code>Seq == LastSeq + 1</code> <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 严格连续，<strong>正常追加写入日志并更新 <code>LastSeq</code></strong>；</li>
-          <li>当新到达批次的 <code>Seq &lt;= LastSeq</code>（且命中最近 5 个批次窗口） <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 说明这是因 ACK 丢包触发的<strong>网络重发旧包，Broker 直接静默丢弃数据，但向 Producer 返回写入成功响应</strong>，从而消除重复落盘；</li>
-          <li>当新到达批次的 <code>Seq &gt; LastSeq + 1</code> <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 说明前序批次尚未到达（发生了管道超车乱序），Broker 直接拒绝并返回 <code>OutOfOrderSequenceException</code> 触发客户端按序重排重发——这就解释了为什么只要满足 <strong><code>max.in.flight.requests.per.connection &lt;= 5</code></strong>，即使开启异步管道并发也能保证分区内严格有序。</li>
+          <li>当新到达批次的 <code>baseSeq == prevLastSeq + 1</code> <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 与前一批严格衔接，<strong>正常追加写入日志并将最新水位更新为本批的 <code>lastSeq</code></strong>；</li>
+          <li>当新到达批次的 <code>[baseSeq, lastSeq]</code> 完全匹配窗口内已写入的某个批次 <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 说明是因 ACK 丢包触发的<strong>网络重发旧批次，Broker 丢弃重复数据并直接返回原写入成功响应</strong>，避免重复落盘；</li>
+          <li>当新到达批次的 <code>baseSeq &gt; prevLastSeq + 1</code>（或区间错位） <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 说明前序批次尚未到达（发生管道超车乱序），Broker 拒绝并返回 <code>OutOfOrderSequenceException</code> 触发客户端按序重发——因此只要满足 <strong><code>max.in.flight.requests.per.connection &lt;= 5</code></strong>，开启异步管道并发时仍能保证单分区内批次严格按序落盘。</li>
         </ul>
       </li>
     </ol>
   </div>
 
   <div class="plop-callout warn" style="margin-bottom:0;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 再次明确它的物理边界（面试高频追问点）：</strong><br>
-    由于 <code>PID</code> 是进程级临时身份且没有跨会话持久化绑定业务数据：① Producer 容器重启后会领到全新的 <code>PID</code>，旧会话未决重发无法跨重启去重；② 同一条消息发往不同分区各自独立编号，不防跨分区重复；③ 上游代码逻辑 Bug 调用两次 <code>send()</code> 会被分配 <code>Seq=1</code> 和 <code>Seq=2</code> 视为两条合法新消息。因此消费端修改外部数据库时，实战篇 <a href="index.html#idempotent">04.2 的业务幂等</a> 永远不可省略。
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 再次明确它的适用边界（面试高频追问点）：</strong><br>
+    由于 <code>PID</code> 是进程级临时身份且没有跨会话绑定业务主键：① Producer 容器重启后会领到全新的 <code>PID</code>，旧会话未决重发无法跨重启去重；② 同一条消息发往不同分区各自独立编号，不防跨分区重复；③ 上游业务代码因 Bug 调用两次 <code>send()</code> 会被分配连续的新序号视为两条合法新消息。因此消费端修改外部数据库时，实战篇 <a href="index.html#idempotent">04.2 的业务幂等</a> 不可省略。
   </div>
 </div>
 

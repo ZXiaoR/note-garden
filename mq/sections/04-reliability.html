@@ -4,11 +4,11 @@
 <div class="wb-sec-header pink" id="reliable">
   <span class="wb-sec-num">04</span>
   <span class="wb-sec-title">不丢与不重：三段防丢配置、手动提交与消费端幂等代码</span>
-  <span class="plop-tag tomato">ZERO-LOSS · MANUAL COMMIT · IDEMPOTENCY · EOS</span>
+  <span class="plop-tag tomato">NO-LOSS CONFIG · MANUAL COMMIT · IDEMPOTENCY · EOS</span>
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>配齐生产端、Broker、消费端三段「零丢失」参数与手动提交 Offset 代码，并用数据库唯一索引、状态机条件更新或 Redis 状态机写出防重复消费的幂等逻辑。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>配齐生产端、Broker、消费端三段高可靠防丢参数与手动提交 Offset 代码，并用数据库唯一索引、状态机条件更新或 Redis 状态机写出防重复消费的幂等逻辑。
 </div>
 
 <!-- 04.1 · 生产端、Broker、消费端三段防丢：配置与代码 -->
@@ -43,28 +43,30 @@
       <div style="font-size:13.2px; line-height:1.6;">
         Kafka 收到消息后先写入操作系统内存页缓存（PageCache）再异步刷盘，单机掉电会丢未刷盘内存，因此生产集群靠<strong>多副本冗余三件套</strong>保障：<br>
         1. <strong><code>replication.factor = 3</code></strong>：每个分区在 3 台不同机器上各存一份副本；<br>
-        2. <strong><code>min.insync.replicas = 2</code></strong>：配合生产端 <code>acks=all</code>，强制要求每条消息至少同时写入 <strong>Leader + 至少 1 台同步 Follower（共 2 台机器内存）</strong>才算成功——否则当 Follower 全掉线导致同步副本集合 <code>ISR（In-Sync Replicas，同步副本集合）</code> 只剩 Leader 1 台时，<code>acks=all</code> 会悄悄退化成单机写入；<br>
-        3. <strong><code>unclean.leader.election.enable = false</code></strong>（Kafka 1.0+ 默认值）：禁止落后掉队的非同步副本被选为新 Leader 覆盖丢数据。
+        2. <strong><code>min.insync.replicas = 2</code></strong>：配合生产端 <code>acks=all</code> 使用的<strong>最低存活同步副本门槛</strong>——当同步副本集合 <code>ISR（In-Sync Replicas，同步副本集合）</code> 里的副本数少于 <code>2</code> 台时 Broker 直接拒写报错（防止 Follower 全掉线只剩 Leader 1 台时 <code>acks=all</code> 悄悄退化成单机写入）；而只要满足 <code>|ISR| &gt;= 2</code>，<code>acks=all</code> 仍会等待<strong>当前 <code>ISR</code> 全体成员</strong>（例如 3 台副本都在位就等满 3 台）写入各自内存后才返回成功；<br>
+        3. <strong><code>unclean.leader.election.enable = false</code></strong>（Kafka 1.0+ 默认值）：禁止落后掉队的非同步副本被选为新 Leader 覆盖丢数据。<br>
+        <span style="color:var(--plop-ink-soft); font-size:12.5px;">（边界说明：Kafka 默认依赖操作系统内存异步刷盘以保证吞吐，上述多副本配置可抵御常规单机宕机或断电；若需防范极端全机房同时掉电丢失多机未刷盘内存，还需跨机房部署副本或评估同步刷盘策略。）</span>
       </div>
     </div>
 
     <!-- 第三段：消费端 -->
     <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-        <span style="font-weight:900; font-size:14.5px; color:var(--plop-tomato);">③ Broker → 消费端（线上 80% 的丢消息事故都发生在这里）</span>
-        <span class="plop-tag mint" style="font-size:11px;">关自动提交 · 先完成业务再手动 Commit</span>
+        <span style="font-weight:900; font-size:14.5px; color:var(--plop-tomato);">③ Broker → 消费端（线上多数丢消息事故都发生在这里）</span>
+        <span class="plop-tag mint" style="font-size:11px;">关自动提交 · 原地重试或转 DLQ 后再手动 Commit</span>
       </div>
       <div style="font-size:13.2px; line-height:1.6;">
-        • <strong>误区 A（开启自动提交 / 先提交后处理）</strong>：拉出消息就提交了 Offset，结果写数据库报错或容器 OOM（Out Of Memory，内存溢出）重启，Broker 以为你处理完了，永远不再重投。<br>
-        • <strong>误区 B（拉出消息丢进内存异步协程池就立刻提交）</strong>：主循环刚把消息塞进 <code>go func()</code> 就调了 <code>CommitMessages</code>，一旦容器发版重启，还在内存协程里没跑完的消息瞬间蒸发。<br>
-        • <strong>正确做法</strong>：关闭自动提交（<code>enable.auto.commit=false</code>），在当前消费流程<strong>同步执行完业务落库后，最后一步才手动提交 Offset</strong>。
+        • <strong>误区 A（开启自动提交 / 先提交后处理）</strong>：拉出消息就提交了 Offset，结果写数据库报错或容器 OOM（Out Of Memory，内存溢出）重启，Broker 以为你处理完了，不再重投。<br>
+        • <strong>误区 B（拉出消息丢进内存异步协程池就立刻提交）</strong>：主循环刚把消息塞进 <code>go func()</code> 就调了 <code>CommitMessages</code>，一旦容器发版重启，还在内存协程里没跑完的消息直接丢失。<br>
+        • <strong>误区 C（单条处理失败仅跳过 <code>Commit</code> 就直接 <code>continue</code> 拉下一条）</strong>：Kafka 提交的不是单条消息 ACK，而是<strong>分区累计水位（代表该 Offset 及之前全部完成）</strong>，且 <code>kafka-go</code> 的 <code>FetchMessage</code> 每次调用都会把内存游标推进到下一条——若 <code>offset=10</code> 失败后直接 <code>continue</code>，下一轮拉出同分区的 <code>offset=11</code> 处理成功并提交，位点就会直接推进到 <code>12</code>，前面失败的 <code>offset=10</code> 会被永久跨过。<br>
+        • <strong>正确做法</strong>：关闭自动提交，对当前消息先做<strong>原地有限次退避重试</strong>；若仍失败则先可靠写入死信队列（<code>.dlq</code>）后再提交（若连 <code>.dlq</code> 都写不进则直接报错退出重建 Reader，从上次已提交位点重新拉取）。
       </div>
     </div>
   </div>
 
   <div class="plop-code-box">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> reliable_pipeline.go · Broker 建 Topic 命令 + Go 零丢失生产与手动提交消费模板 [Kafka 3.x / 4.0]</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> reliable_pipeline.go · Broker 建 Topic 命令 + Go 可靠生产与防跳过手动提交消费模板 [Kafka 3.x / 4.0]</span>
       <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-rel-consumer', this)">复制代码</button>
     </div>
     <pre class="plop-code-pre" id="code-rel-consumer"><code><span class="c-cm">/* 1. 生产集群建 Topic 命令（3 副本 + 至少 2 个同步副本在位才允许 acks=all 写入）：
@@ -78,34 +80,47 @@ kafka-topics.sh --bootstrap-server broker1:9092 --create --topic trade.order.pai
         Addr:         kafka.TCP(brokers...),
         Topic:        <span class="c-str">"trade.order.paid"</span>,
         Balancer:     &amp;kafka.Hash{},
-        RequiredAcks: kafka.RequireAll, <span class="c-cm">// 核心！显式要求所有 ISR 同步副本写入成功</span>
+        RequiredAcks: kafka.RequireAll, <span class="c-cm">// 显式要求当前 ISR 全部同步副本写入成功</span>
         MaxAttempts:  5,                <span class="c-cm">// 网络闪断自动重试最多 5 次</span>
         Async:        <span class="c-kw">false</span>,            <span class="c-cm">// 同步阻塞等待 Broker 确认</span>
     }
 }
 
-<span class="c-cm">// 3. Go 消费端：FetchMessage 拉取（不自动提交） -> 业务落库成功 -> CommitMessages 手动提交</span>
-<span class="c-kw">func</span> RunReliableConsumer(ctx context.Context, brokers []<span class="c-kw">string</span>, handleBiz <span class="c-kw">func</span>(context.Context, kafka.Message) <span class="c-kw">error</span>) {
+<span class="c-cm">// 3. Go 消费端：FetchMessage -> 原地有限退避重试 -> 耗尽则转存 DLQ -> 最后手动 Commit 累计位点</span>
+<span class="c-kw">func</span> RunReliableConsumer(ctx context.Context, brokers []<span class="c-kw">string</span>, dlqWriter *kafka.Writer, handleBiz <span class="c-kw">func</span>(context.Context, kafka.Message) <span class="c-kw">error</span>) <span class="c-kw">error</span> {
     r := kafka.NewReader(kafka.ReaderConfig{
         Brokers:        brokers,
         Topic:          <span class="c-str">"trade.order.paid"</span>,
         GroupID:        <span class="c-str">"points-service-grp"</span>,
-        CommitInterval: 0, <span class="c-cm">// 0 表示禁用后台定时自动刷盘提交，完全由代码手动控制</span>
+        CommitInterval: 0, <span class="c-cm">// 0 表示禁用后台定时自动提交，完全由代码手动控制</span>
     })
     <span class="c-kw">defer</span> r.Close()
 
     <span class="c-kw">for</span> {
         msg, err := r.FetchMessage(ctx)
         <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-            <span class="c-kw">return</span>
+            <span class="c-kw">return</span> err
         }
-        <span class="c-cm">// 必须先在当前协程把业务逻辑和数据库事务彻底跑成功</span>
-        <span class="c-kw">if</span> err := handleBiz(ctx, msg); err != <span class="c-kw">nil</span> {
-            <span class="c-cm">// 处理失败切勿 Commit！走退避重试或转入 DLQ（见 03.7）</span>
-            <span class="c-kw">continue</span>
+        <span class="c-cm">// 对当前消息原地退避重试最多 3 次（切勿失败直接 continue，否则下一条 Commit 会越过本条）</span>
+        <span class="c-kw">var</span> bizErr <span class="c-kw">error</span>
+        <span class="c-kw">for</span> attempt := 1; attempt &lt;= 3; attempt++ {
+            <span class="c-kw">if</span> bizErr = handleBiz(ctx, msg); bizErr == <span class="c-kw">nil</span> {
+                <span class="c-kw">break</span>
+            }
+            time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
         }
-        <span class="c-cm">// 业务落库成功后再签字提交 Offset（即使这一步崩溃，重启也只是重投一次，由 04.2 幂等兜底）</span>
-        _ = r.CommitMessages(ctx, msg)
+        <span class="c-kw">if</span> bizErr != <span class="c-kw">nil</span> {
+            <span class="c-cm">// 重试耗尽：先持久化写入 DLQ；若连 DLQ 都写失败则直接返回错误重连，保证从上次已提交位点重拉</span>
+            <span class="c-kw">if</span> dlqErr := dlqWriter.WriteMessages(ctx, kafka.Message{
+                Topic: <span class="c-str">"trade.order.paid.dlq"</span>, Key: msg.Key, Value: msg.Value,
+            }); dlqErr != <span class="c-kw">nil</span> {
+                <span class="c-kw">return</span> dlqErr
+            }
+        }
+        <span class="c-cm">// 业务落库成功（或已安全转入 DLQ）后再提交 Offset；若此步网络报错重启重投，由 04.2 幂等兜底</span>
+        <span class="c-kw">if</span> err := r.CommitMessages(ctx, msg); err != <span class="c-kw">nil</span> {
+            log.Printf(<span class="c-str">"commit offset=%d err: %v"</span>, msg.Offset, err)
+        }
     }
 }</code></pre>
   </div>
@@ -129,7 +144,7 @@ kafka-topics.sh --bootstrap-server broker1:9092 --create --topic trade.order.pai
   </p>
 
   <!-- 写法 1：唯一索引 / 同事务防重表 -->
-  <h4>写法 ①：数据库唯一索引 / 同事务防重表（账务与加积分首选，100% 物理兜底）</h4>
+  <h4>写法 ①：数据库唯一索引 / 同事务防重表（账务与加积分首选，数据库级唯一约束兜底）</h4>
   <p style="font-size:13.3px; margin:4px 0 8px;">
     插入订单用表本身的 <code>UNIQUE KEY (order_no)</code>；如果是 <code>UPDATE user_points SET balance = balance + 100</code> 这种累加操作，就在同一个数据库建一张 <code>mq_consume_log (event_id PRIMARY KEY)</code>，把<strong>「插防重表 + 加积分」包在同一个本地事务里</strong>——重复消息进来时第一句主键冲突报错回滚，积分绝不会多加：
   </p>
@@ -196,40 +211,55 @@ kafka-topics.sh --bootstrap-server broker1:9092 --create --topic trade.order.pai
   </div>
 
   <!-- 写法 3：Redis SET NX 状态机 -->
-  <h4>写法 ③：Redis <code>SET NX</code> 三态状态机（调第三方发短信等无本地 DB 事务场景）</h4>
+  <h4>写法 ③：外部幂等流水号 + Redis <code>SET NX</code> 租约状态机（调第三方发短信等无本地 DB 事务场景）</h4>
   <p style="font-size:13.3px; margin:4px 0 8px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>避坑重点</strong>：千万不能简单写成「一上来 <code>SETNX</code>，发现 Key 已存在就直接跳过并提交 Offset」——因为万一上次刚执行完 <code>SETNX</code> 还没发出短信进程就崩溃了，重启重投时看到 Key 存在直接跳过，<strong>这条短信就永远漏发了</strong>！正确写法是区分 <code>PROCESSING</code>（处理中租约）与 <code>DONE</code>（已完成）：
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>三点工程注意事项</strong>：① 不能简单写成「一上来 <code>SETNX</code>，发现 Key 存在就直接跳过并提交 Offset」——若上次刚抢到锁还没发出短信就崩溃，重启看到 Key 存在直接跳过会导致<strong>漏发</strong>，因此须区分 <code>PROCESSING:&lt;ownerToken&gt;</code>（带持有者标识的处理租约）与 <code>DONE</code>（已完成），并在释放或升级状态时通过 Lua 校验持有者，防止慢请求超时后误删或覆盖新实例的锁；② <strong>优先将 <code>eventID</code> 作为第三方网关支持的幂等键（如短信 <code>OutId</code> / 支付外部单号）一并透传</strong>；③ <strong>诚实边界</strong>：若第三方供应商不支持幂等键，因 Redis 与外部 HTTP 无法组成原子事务，一旦「短信已成功发出、但进程在写入 <code>DONE</code> 前瞬间崩溃」，租约过期后重试仍存在极窄的重复发送窗口（Redis 租约仅能拦截绝大多数并发重投与崩溃前重试，无法替代供应商侧幂等）。
   </p>
   <div class="plop-code-box">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> idem_redis_nx.go · 写法三：Redis PROCESSING / DONE 状态机防崩溃漏处理 [Go · go-redis/v9]</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> idem_redis_nx.go · 写法三：透传外部幂等键 + 带持有者校验的 Redis 租约状态机 [Go · go-redis/v9]</span>
       <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-idem-redis', this)">复制 Go</button>
     </div>
-    <pre class="plop-code-pre" id="code-idem-redis"><code><span class="c-kw">func</span> SendSMSIdempotent(ctx context.Context, rdb *redis.Client, eventID, phone <span class="c-kw">string</span>) <span class="c-kw">error</span> {
-    key := <span class="c-str">"idem:sms:"</span> + eventID
+    <pre class="plop-code-pre" id="code-idem-redis"><code><span class="c-cm">// Lua 1：失败释放租约时校验持有者，防止自身超时后误删其他 Worker 新抢到的租约或 DONE 状态</span>
+<span class="c-kw">var</span> releaseLeaseLua = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0`)
 
-    <span class="c-cm">// 1. 原子抢占 30 秒处理租约：SET idem:sms:&lt;id&gt; "PROCESSING" NX EX 30</span>
-    ok, err := rdb.SetNX(ctx, key, <span class="c-str">"PROCESSING"</span>, 30*time.Second).Result()
+<span class="c-cm">// Lua 2：发送成功后仅当仍持有本轮租约（或租约刚自然过期且未被他人改写）时升级为 DONE</span>
+<span class="c-kw">var</span> markDoneLua = redis.NewScript(`
+local cur = redis.call("GET", KEYS[1])
+if (not cur) or cur == ARGV[1] then
+    return redis.call("SET", KEYS[1], "DONE", "EX", ARGV[2])
+end
+return cur`)
+
+<span class="c-kw">func</span> SendSMSIdempotent(ctx context.Context, rdb *redis.Client, workerID, eventID, phone <span class="c-kw">string</span>) <span class="c-kw">error</span> {
+    key := <span class="c-str">"idem:sms:"</span> + eventID
+    leaseVal := <span class="c-str">"PROCESSING:"</span> + workerID + <span class="c-str">":"</span> + strconv.FormatInt(time.Now().UnixNano(), 36)
+
+    <span class="c-cm">// 1. 原子抢占 30 秒处理租约：SET idem:sms:&lt;id&gt; "PROCESSING:&lt;token&gt;" NX EX 30</span>
+    ok, err := rdb.SetNX(ctx, key, leaseVal, 30*time.Second).Result()
     <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
         <span class="c-kw">return</span> err
     }
     <span class="c-kw">if</span> !ok {
-        <span class="c-cm">// 抢占失败：查一下究竟是已经彻底成功了，还是别的协程正在跑</span>
-        state, _ := rdb.Get(ctx, key).Result()
-        <span class="c-kw">if</span> state == <span class="c-str">"DONE"</span> {
-            <span class="c-kw">return nil</span> <span class="c-cm">// 已确认发过短信，安全跳过并提交 Offset</span>
+        state, err := rdb.Get(ctx, key).Result()
+        <span class="c-kw">if</span> err == <span class="c-kw">nil</span> &amp;&amp; state == <span class="c-str">"DONE"</span> {
+            <span class="c-kw">return nil</span> <span class="c-cm">// 已确认完成，安全跳过并允许外层提交 Offset</span>
         }
-        <span class="c-kw">return</span> errors.New(<span class="c-str">"任务正在处理中，稍后重试（切勿直接提交 Offset）"</span>)
+        <span class="c-kw">return</span> errors.New(<span class="c-str">"任务正在处理中或状态未决，稍后重试（切勿直接提交 Offset）"</span>)
     }
 
-    <span class="c-cm">// 2. 调用外部短信网关；若失败则主动删掉 PROCESSING 锁，让下次重试能正常进来</span>
-    <span class="c-kw">if</span> err := callSMSProvider(ctx, phone); err != <span class="c-kw">nil</span> {
-        _ = rdb.Del(ctx, key).Err()
+    <span class="c-cm">// 2. 调用外部短信网关（务必把 eventID 作为供应商侧幂等流水号 outId 透传防重）</span>
+    <span class="c-kw">if</span> err := callSMSProviderWithOutID(ctx, phone, eventID); err != <span class="c-kw">nil</span> {
+        _, _ = releaseLeaseLua.Run(ctx, rdb, []<span class="c-kw">string</span>{key}, leaseVal).Result()
         <span class="c-kw">return</span> err
     }
 
-    <span class="c-cm">// 3. 真正发送成功，将标记升级为 DONE 并保留 24 小时防重</span>
-    _ = rdb.Set(ctx, key, <span class="c-str">"DONE"</span>, 24*time.Hour).Err()
+    <span class="c-cm">// 3. 校验持有者并将状态升级为 DONE 保留 24 小时</span>
+    _, _ = markDoneLua.Run(ctx, rdb, []<span class="c-kw">string</span>{key}, leaseVal, 86400).Result()
     <span class="c-kw">return nil</span>
 }</code></pre>
   </div>

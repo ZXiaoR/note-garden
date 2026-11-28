@@ -11,11 +11,11 @@
   <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>新需求提测上线前，按工程规范一次性定好 Topic 命名、初始分区数、消息 Key 与向后兼容格式，避开消费超时被踢出组的重平衡陷阱，并配齐防御三件套与核心监控告警。
 </div>
 
-<!-- 07.1 · Topic 命名、分区数怎么定、消息 Key 怎么选 -->
+<!-- 07.1 · Topic 命名、分区数怎么定、保留策略、消息 Key 怎么选 -->
 <div class="wb-card" id="prod-topic" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 07.1 · 容量与路由规划：Topic 命名规范、初始分区数估算与消息 Key 选择准则</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 07.1 Topic 命名、分区数与消息 Key 规范</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 07.1 · 容量与路由规划：Topic 命名、初始分区数、时间/容量保留策略与消息 Key 准则</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 07.1 Topic 命名、分区数、保留策略与消息 Key 规范</h3>
 
   <div class="table-wrap">
     <table class="plop-table">
@@ -41,6 +41,11 @@
           <td><strong>③ 消息 Key 怎么选</strong></td>
           <td>• <strong>需要局部保序</strong>：用高基数业务唯一标识（<code>order_no</code>、<code>user_id</code>、<code>sku_id</code>）；<br>• <strong>无需保序（纯吞吐）</strong>：Key 留空走轮询均衡。</td>
           <td><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 用低基数枚举值当 Key（如按 <code>platform="iOS"</code> 或 <code>status="PAID"</code> 做 Key），会导致 80% 流量全砸进某一个分区造成严重热点积压。</td>
+        </tr>
+        <tr>
+          <td><strong>④ 消息保留策略</strong><br><code>retention.ms</code><br><code>retention.bytes</code></td>
+          <td>时间与容量<strong>双阈值兜底（两者为 OR 或关系，任一先到达即按整段最老已关闭 <code>Segment</code> 清理）</strong>：<br>• <strong>按时间</strong>：<code>retention.ms</code>（默认 <code>7 天</code>；高频埋点日志常设 <code>24~72h</code>）；<br>• <strong>按单分区容量</strong>：<code>retention.bytes</code>（默认 <code>-1</code> 不限容量，生产建议按磁盘预算显式设上限，如 <code>10~50 GiB</code>）。</td>
+          <td><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 两个常见误区：① 只设 <code>7 天</code> 没设 <code>retention.bytes</code>，突发十倍洪峰直接把 Broker 磁盘写满宕机；② <strong>误把 <code>retention.bytes</code> 当成整个 Topic 的总容量</strong>——它限制的是<strong>单个 Partition</strong> 的上限，若设 <code>10 GiB</code>、<code>12</code> 分区、<code>3</code> 副本，全集群最高会占 <code>10 × 12 × 3 = 360 GiB</code>。</td>
         </tr>
       </tbody>
     </table>
@@ -136,7 +141,7 @@
 <!-- 07.4 · 上线核查清单与监控告警 -->
 <div class="wb-card" id="prod-checklist" style="background:var(--plop-paper);">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 07.4 · 上线核对与可观测性：防御三件套自查与 5 项必配监控告警</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 07.4 · 上线核对与可观测性：防御三件套自查与 6 项必配监控告警</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 07.4 防御三件套核查与核心监控告警</h3>
 
   <div class="wb-grid-2" style="margin-bottom:14px;">
@@ -150,13 +155,14 @@
     </div>
 
     <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:11px; padding:12px 14px; font-size:13.2px; line-height:1.6;">
-      <div style="font-weight:900; color:var(--plop-tomato); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 生产必配的 5 项监控告警指标</div>
+      <div style="font-weight:900; color:var(--plop-tomato); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 生产必配的 6 项监控告警指标</div>
       <ol style="margin:0; padding-left:18px;">
         <li><strong><code>Consumer Lag</code>（消费积压量与持续时长）</strong>：不仅看绝对条数，更要看「连续 5 分钟只涨不降」告警。</li>
         <li><strong><code>Producer Error Rate</code>（生产发送失败率）</strong>：大于 <code>0</code> 立即告警，排查网络、磁盘满或 <code>min.isr</code> 不足。</li>
         <li><strong><code>Consume Latency P99</code>（单条消费耗时）</strong>：识别下游慢 SQL/慢接口，提前防超时踢出组。</li>
         <li><strong><code>Rebalance Rate</code>（消费组重平衡次数）</strong>：非发版期间重平衡次数突增，说明存在慢消费被踢或容器反复重启。</li>
         <li><strong><code>DLQ Message Count</code>（死信队列新增条数）</strong>：<strong>只要 <code>&gt; 0</code> 立即发即时通讯告警</strong>，当天人工介入排查修复。</li>
+        <li><strong><code>ISR</code> 扩缩抖动与副本同步状态</strong>：盯紧 Broker 侧 <code>UnderReplicatedPartitions</code>（未同步分区数 <code>&gt; 0</code>）、<code>OfflinePartitionsCount</code>（离线无主分区 <code>&gt; 0</code>）及 <code>IsrShrinksPerSec</code> / <code>IsrExpandsPerSec</code>（<code>ISR</code> 频繁缩扩说明磁盘 I/O、GC 或网络异常，一旦跌破 <code>min.insync.replicas</code> 会直接阻断 <code>acks=all</code> 写入）。</li>
       </ol>
     </div>
   </div>

@@ -97,7 +97,7 @@
         <tr>
           <td><strong><code>ISR</code></strong></td>
           <td><strong>In-Sync Replicas（同步副本集合）</strong><br>包含 Leader 本身 + 未掉队的活跃 Follower</td>
-          <td>现代 Kafka 仅凭时间参数 <strong><code>replica.lag.time.max.ms</code>（默认 <code>30s</code>）</strong>判定进出（早已废弃易引发大批量抖动的落后条数阈值）：只要 Follower 超过 30 秒没发拉取请求或没追上 Leader 最新进度，就被移出 ISR；追平后自动重新加回。</td>
+          <td>现代 Kafka 仅凭时间参数 <strong><code>replica.lag.time.max.ms</code>（默认 <code>30s</code>）</strong>判定进出（早已废弃易引发大批量抖动的落后条数阈值）：只要 Follower 超过 30 秒没发拉取请求或没追上 Leader 最新进度，就被移出 ISR；追平后自动重新加回。运维监控对应 Broker 侧 <code>IsrShrinksPerSec</code>（每秒缩减）与 <code>IsrExpandsPerSec</code>（每秒扩张）指标（详见 <a href="index.html#prod-checklist">实战篇 07.4</a>）。</td>
         </tr>
         <tr>
           <td><strong><code>LEO</code></strong></td>
@@ -107,7 +107,7 @@
         <tr>
           <td><strong><code>HW</code></strong></td>
           <td><strong>High Watermark（高水位线）</strong><br>等于 <code>HW = min(ISR 中所有副本的 LEO)</code></td>
-          <td>① <strong>定义消费者可见边界</strong>：消费者只能读到 <code>offset &lt; HW</code> 的消息，防止读到万一切主就会消失的未同步脏数据；② <strong>驱动 <code>acks=all</code> 返回</strong>：只有当 <code>HW</code> 越过某条消息时，Leader 才向 <code>acks=all</code> 的生产者返回写入成功。</td>
+          <td>① <strong>定义消费者可见边界</strong>：消费者只能读到 <code>offset &lt; HW</code> 的消息，防止读到万一切主就会消失的未同步脏数据；② <strong>驱动 <code>acks=all</code> 返回（注意区分于 Raft 多数派）</strong>：<code>min.insync.replicas=2</code> 只是写入前的最低存活门槛（<code>|ISR| &lt; 2</code> 直接拒写）；若当前 <code>ISR</code> 有 3 台副本，<code>acks=all</code> 仍须等<strong>当前 <code>ISR</code> 全体 3 台</strong>全部追上使 <code>HW</code> 越过该消息后才返回成功，而非凑够 2 台就提前返回。</td>
         </tr>
       </tbody>
     </table>
@@ -141,7 +141,7 @@
       Kafka 0.11+ 为每一次 Leader 换届分配单调递增的任期号 <code>Epoch</code>，并在每个副本本地持久化一张 <code>leader-epoch-checkpoint</code> 表（记录第几任 Leader 从哪个 Offset 开始写入）：<br>
       1. <strong>禁止盲目按本地旧 HW 截断</strong>：Follower B 重启恢复后不再自顾自删日志。<br>
       2. <strong>先发协议问当前 Leader</strong>：B 向 Leader A 发送 <code>OffsetsForLeaderEpochRequest(epoch=0)</code> 查询第 0 任期的真实末端进度。<br>
-      3. <strong>精准对齐不误删</strong>：Leader A 返回 <code>endOffset = 2</code>；B 发现自己本地的 <code>LEO=2</code> 并未超过 <code>2</code>，于是<strong>一字节都不截断，完整保住了 <code>m1</code></strong>，即使下一毫秒 A 宕机切主也零丢失。
+      3. <strong>精准对齐不误删</strong>：Leader A 返回 <code>endOffset = 2</code>；B 发现自己本地的 <code>LEO=2</code> 并未超过 <code>2</code>，于是<strong>不截断本地日志，完整保住了 <code>m1</code></strong>，即使紧接着 A 宕机切主也不会丢失该条已提交消息。
     </div>
   </div>
 </div>

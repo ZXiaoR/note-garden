@@ -25,7 +25,7 @@
       <strong>Step 2 · Broker 幂等判重与顺序写页缓存（<a href="principles.html#eos">原理篇 01</a> / <a href="principles.html#fast">03.1</a>）：</strong><code>Partition-2</code> 的 Leader 副本校验序列号无重复后，将消息批次顺序追加写入当前活跃日志段对应的操作系统 <code>PageCache</code>，并更新稀疏偏移量索引。
     </div>
     <div style="background:var(--plop-periwinkle); border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
-      <strong>Step 3 · 多副本同步与高水位推进（<a href="#lost">04.1</a> / <a href="principles.html#isr">原理篇 04</a>）：</strong><code>ISR</code> 同步副本集合中的 Follower 拉取该消息落入各自内存；满足 <code>min.insync.replicas &gt;= 2</code> 后 Leader 推进高水位 <code>HW</code> 并向 Producer 返回确认成功，消息正式对消费者可见。
+      <strong>Step 3 · 多副本同步与高水位推进（<a href="#lost">04.1</a> / <a href="principles.html#isr">原理篇 04</a>）：</strong>Leader 先校验当前 <code>ISR</code> 同步副本数满足最低门槛 <code>min.insync.replicas &gt;= 2</code>（否则直接拒写抛错），随后等待<strong>当前 <code>ISR</code> 全体成员</strong>拉取该消息落入各自内存后，推进高水位 <code>HW</code> 并向 <code>acks=all</code> 的 Producer 返回确认成功，消息正式对消费者可见。
     </div>
     <div style="background:var(--plop-mint); border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
       <strong>Step 4 · 长轮询拉取与零拷贝传输（<a href="#sc-fanout">03.1</a> / <a href="principles.html#push-pull">原理篇 00</a> / <a href="principles.html#fast">03.1</a>）：</strong>发券组与短信组各自负责 <code>Partition-2</code> 的消费者实例通过长轮询拉取；Broker 调用 <code>sendfile</code> 零拷贝将页缓存字节流直推网卡。
@@ -37,7 +37,7 @@
       <strong>Step 6 · 手动提交 Offset 与异常死信兜底（<a href="#sc-dlq">03.7</a> / <a href="#lost">04.1</a>）：</strong>业务落库成功后手动提交 Offset 到内部 <code>__consumer_offsets</code>；若连续退避重试超限仍报错，则转入 <code>.dlq</code> 死信队列触发告警并放行后续消息。
     </div>
     <div style="background:#F8FAFC; border:1.8px dashed var(--plop-ink); border-radius:9px; padding:9px 13px;">
-      <strong>Step 7 · 历史回溯与分段过期回收（<a href="#backlog">05.2</a> / <a href="principles.html#store">原理篇 03.2</a>）：</strong>保留期内（默认 7 天）随时支持按时间重置 Offset 回溯重跑；到期后按整段旧 <code>Segment</code> 文件 <code>O(1)</code> 物理删除回收磁盘。
+      <strong>Step 7 · 历史回溯与分段过期回收（<a href="#backlog">05.2</a> / <a href="#prod-topic">07.1</a> / <a href="principles.html#store">原理篇 03.2</a>）：</strong>保留期内随时支持按时间重置 Offset 回溯重跑；触发时间阈值 <code>retention.ms</code>（默认 7 天）或单分区容量阈值 <code>retention.bytes</code> 任一上限后，按整段旧 <code>Segment</code> 文件 <code>O(1)</code> 物理删除回收磁盘。
     </div>
   </div>
 </div>
@@ -161,63 +161,63 @@
       <tbody>
         <tr>
           <td><strong>1. 为什么要用 MQ？</strong></td>
-          <td><strong>解耦</strong>（上游发事件不绑定下游代码）、<strong>异步</strong>（剥离非核心支线降低接口耗时）、<strong>削峰填谷</strong>（队列蓄水把瞬时洪峰变匀速流保护数据库）（<a href="#why">00.1</a>）。</td>
+          <td><strong>解耦</strong>上下游代码依赖、<strong>异步</strong>剥离非核心支线降延迟、<strong>削峰填谷</strong>缓冲突发流量（<a href="#why">00.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>2. 引入 MQ 有什么代价？</strong></td>
-          <td><strong>可用性依赖增加</strong>（多一层故障点）、<strong>工程复杂度上升</strong>（需处理丢/重/乱序/积压）、<strong>跨系统最终一致性挑战</strong>（<a href="#tradeoffs">00.3</a>）。</td>
+          <td>多一层基础设施可用性依赖、需处理丢/重/乱序/积压问题、仅保证跨系统最终一致（<a href="#tradeoffs">00.3</a>）。</td>
         </tr>
         <tr>
           <td><strong>3. 消费者组如何兼顾两种模型？</strong></td>
-          <td><strong>组内竞争分摊</strong>（1 个分区同一时刻只分给组内 1 台消费者，<code>有效消费者数 &lt;= 分区数</code>）；<strong>组间独立广播</strong>（不同 <code>GroupID</code> 各自消费一份全量）（<a href="#consumer-group">01.2</a>）。</td>
+          <td><strong>组内竞争分摊</strong>（<code>有效消费者数 &lt;= 分区数</code>），<strong>组间独立广播</strong>（不同 <code>GroupID</code> 各读一份）（<a href="#consumer-group">01.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>4. 三大 MQ 与 Redis Stream 怎么选？</strong></td>
-          <td>百万吞吐日志/流管道选 <strong>Kafka</strong>；核心交易/原生事务定时选 <strong>RocketMQ</strong>；微秒低延迟/复杂路由选 <strong>RabbitMQ</strong>；日百万级以内轻量项目用 <strong><a href="../redis/index.html#sc-mq">Redis Stream</a></strong> 就够（<a href="#choose">06.3</a>）。</td>
+          <td>大吞吐日志流选 <strong>Kafka</strong>；核心交易事务/定时选 <strong>RocketMQ</strong>；复杂路由低延迟选 <strong>RabbitMQ</strong>；轻量项目复用 <strong><a href="../redis/index.html#sc-mq">Redis Stream</a></strong>（<a href="#choose">06.3</a>）。</td>
         </tr>
         <tr>
           <td><strong>5. 如何保证消息不丢？</strong></td>
-          <td><strong>生产端</strong> <code>acks=all</code> + 重试捕获；<strong>Broker 端</strong> <code>replication.factor=3</code> + <code>min.insync.replicas=2</code> + 禁脏选主；<strong>消费端</strong>关自动提交，业务落库后再手动提交 Offset（<a href="#lost">04.1</a>）。</td>
+          <td>生产 <code>acks=all</code> + 重试；Broker <code>3</code> 副本 + <code>min.insync.replicas=2</code> + 禁脏选主；消费关自动提交，原地重试或转 DLQ 后再手动 Commit（<a href="#lost">04.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>6. 如何解决重复消费？</strong></td>
-          <td>遵循 <strong><code>At-least-once + 消费端业务幂等</code></strong>：按业务唯一单号用<strong>数据库唯一索引 / 状态机条件更新 / Redis <code>PROCESSING+DONE</code> 状态机</strong>兜底（<a href="#idempotent">04.2</a>）。</td>
+          <td><code>At-least-once + 消费端业务幂等</code>：数据库唯一索引、条件状态更新或 Redis <code>PROCESSING/DONE</code> 状态机（<a href="#idempotent">04.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>7. 如何保证消息顺序性？</strong></td>
-          <td>放弃单分区全局有序，用<strong>局部有序</strong>：生产端把 <code>orderNo</code> 作 <code>Key</code> 哈希进同一分区 + 防重试超车 + 消费端单分区串行或按 Key 固定通道处理（<a href="#partition-order">05.1</a>）。</td>
+          <td>局部有序：生产以 <code>orderNo</code> 作 <code>Key</code> 路由同分区 + 同步/幂等防重试超车 + 消费端单分区串行处理（<a href="#partition-order">05.1</a>）。</td>
         </tr>
         <tr>
-          <td><strong>8. 线上百万/千万级积压怎么处理？</strong></td>
-          <td>先敲 <code>--describe</code> 排除消费全挂或慢超时重平衡；消费者数未满直接扩满实例；<strong>老分区不够则将原消费者改为纯内存转发器，打入 10 倍分区的临时 Topic 起 10 倍机器泄洪</strong>（<a href="#backlog">05.2</a>）。</td>
+          <td><strong>8. 线上大规模积压怎么处理？</strong></td>
+          <td><code>--describe</code> 先判死活与倾斜；消费者未满先扩满，老分区受限则转发至 10 倍分区的临时 Topic 并行泄洪（<a href="#backlog">05.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>9. 为什么选 Pull + 长轮询？</strong></td>
-          <td>Push 易压垮慢消费者；Pull 让消费端自主控速，配合<strong>长轮询（无消息时 Broker 挂起请求，来新消息立即唤醒返回）</strong>兼顾控速与毫秒级实时性（<a href="principles.html#push-pull">原理篇 00</a>）。</td>
+          <td>Pull 由消费端自主控速防压垮，无消息时 Broker 挂起请求、来新消息立即唤醒以兼顾实时性（<a href="principles.html#long-polling">原理篇 00.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>10. 写库与发消息怎么保证一致？</strong></td>
-          <td>Kafka 用<strong>本地消息表（同库单事务写业务表与 <code>outbox</code> 表 + 后台轮询投递）</strong>；RocketMQ 用<strong>半消息暂存 + 本地事务 + Broker 定时状态反查</strong>（<a href="#sc-tx">03.5</a> / <a href="principles.html#tx-msg">原理篇 02.1</a>）。</td>
+          <td>Kafka 用<strong>同库事务写本地消息表 + 后台轮询投递</strong>；RocketMQ 用<strong>半消息 + 本地事务 + Broker 状态反查</strong>（<a href="#sc-tx">03.5</a> / <a href="principles.html#tx-msg">原理篇 02.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>11. 延迟关单怎么实现？</strong></td>
-          <td>Kafka 无原生任意延迟，常用 <strong>Redis ZSet 到期弹出 + Kafka</strong>；RocketMQ 5.0 用<strong>分层时间轮</strong>原生支持任意定时；RabbitMQ 用延迟插件或同档位 <code>TTL+DLX</code>（避开队头阻塞）（<a href="#sc-delay">03.6</a> / <a href="principles.html#timing-wheel">原理篇 02.2</a>）。</td>
+          <td>Kafka 常配 <strong>Redis ZSet 到期弹出</strong>；RocketMQ 5.0 用<strong>分层时间轮</strong>；RabbitMQ 用延迟插件或同档位 <code>TTL+DLX</code>（<a href="#sc-delay">03.6</a> / <a href="principles.html#timing-wheel">原理篇 02.2</a>）。</td>
         </tr>
         <tr>
-          <td><strong>12. Kafka 凭什么单机百万吞吐？</strong></td>
-          <td><strong>磁盘顺序追加写 + 操作系统 PageCache（避开 JVM GC）+ <code>sendfile</code> 零拷贝（0 次 CPU 拷贝）+ 端到端批量压缩 + 多分区水平并行</strong>（<a href="principles.html#fast">原理篇 03.1</a>）。</td>
+          <td><strong>12. Kafka 高吞吐靠哪五项机制？</strong></td>
+          <td>磁盘顺序追加写 + OS <code>PageCache</code> + <code>sendfile</code> 零拷贝 + 端到端攒批压缩 + 多分区并行（<a href="principles.html#fast">原理篇 03.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>13. Kafka 与 RocketMQ 存储差在哪？</strong></td>
-          <td>Kafka 每个分区独立 <code>Segment (.log + .index 稀疏索引)</code>，少量大流极快；RocketMQ 全机共写 <strong>1 个 <code>CommitLog</code> + 20B 定长 <code>ConsumeQueue</code></strong>，几千个 Topic 不退化为随机写（<a href="principles.html#store">原理篇 03.2</a>）。</td>
+          <td>Kafka 每分区独立 <code>Segment + 稀疏索引</code>；RocketMQ 单一 <code>CommitLog + 20B ConsumeQueue</code>，多 Topic 下仍保持顺序写（<a href="principles.html#store">原理篇 03.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>14. ISR、HW、LEO 与 Leader Epoch？</strong></td>
-          <td><code>ISR</code> 是同步副本集（按 30s 时间判定）；<code>LEO</code> 是下一待写偏移量；<code>HW</code> 是 ISR 最小 LEO（消费者可见边界）；<code>Leader Epoch</code> 修复 Follower 重启按滞后 HW 盲目截断丢数据漏洞（<a href="principles.html#isr">原理篇 04</a>）。</td>
+          <td><code>HW</code> 取 <code>ISR</code> 最小 <code>LEO</code> 界定可见上限；<code>Leader Epoch</code> 消除重启按滞后 <code>HW</code> 截断引发的丢数漏洞（<a href="principles.html#isr">原理篇 04</a>）。</td>
         </tr>
         <tr>
           <td><strong>15. 怎么避免频繁 Rebalance 停顿？</strong></td>
-          <td>调小单批拉取条数防止超 <code>max.poll.interval.ms</code>（5 分钟）被踢，配置 <code>group.instance.id</code> 静态成员与 <code>CooperativeStickyAssignor</code> 增量协作重平衡（<a href="#rebalance-tuning">07.3</a> / <a href="principles.html#rebalance">原理篇 05</a>）。</td>
+          <td>控小单批条数防超 <code>max.poll.interval.ms</code>，开启 <code>group.instance.id</code> 静态成员与 <code>CooperativeStickyAssignor</code>（<a href="#rebalance-tuning">07.3</a> / <a href="principles.html#rebalance">原理篇 05</a>）。</td>
         </tr>
       </tbody>
     </table>
