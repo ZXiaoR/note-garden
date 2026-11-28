@@ -242,10 +242,12 @@ console.<span class="c-fn">log</span>(safeBuf.buffer.byteLength);     <span clas
   globalCache.<span class="c-fn">push</span>(packetBuf.<span class="c-fn">subarray</span>(0, 16));
 }
 
-<span class="c-cm">// ✅ 正确写法：需要长期缓存小片段时，用 Uint8Array.prototype.slice 拷贝出独立的 16B 内存</span>
+<span class="c-cm">// ✅ 正确写法：用永不走 8KB 共享池的 Buffer.alloc(16) 申请独立内存并拷贝</span>
+<span class="c-cm">// （注：切勿写 Buffer.from(uint8Slice)，因为传入 TypedArray 且 &lt;4KB 时仍会从 8KB 共享池分配！）</span>
 <span class="c-kw">function</span> <span class="c-fn">cacheHeaderGood</span>(packetBuf) {
-  <span class="c-kw">const</span> independentCopy = Buffer.<span class="c-fn">from</span>(Uint8Array.prototype.slice.<span class="c-fn">call</span>(packetBuf, 0, 16));
-  globalCache.<span class="c-fn">push</span>(independentCopy); <span class="c-cm">// 仅占 16B 独立内存，原 8KB 池可正常释放</span>
+  <span class="c-kw">const</span> independentCopy = Buffer.<span class="c-fn">alloc</span>(16);
+  packetBuf.<span class="c-fn">copy</span>(independentCopy, 0, 0, 16);
+  globalCache.<span class="c-fn">push</span>(independentCopy); <span class="c-cm">// independentCopy.buffer.byteLength === 16，原 8KB 池可正常释放</span>
 }</code></pre>
     </div>
   </div>
@@ -337,8 +339,8 @@ console.<span class="c-fn">log</span>(safeBuf.buffer.byteLength);     <span clas
         </tr>
         <tr>
           <td><strong><code>_writableState.highWaterMark</code></strong></td>
-          <td>普通流 <code>16KB</code> / 文件流 <code>64KB</code> / 对象流 <code>16</code></td>
-          <td>可写流缓冲区的安全水位线上限。当写入后满足 <strong><code>state.length &gt;= state.highWaterMark</code></strong> 时，<code>write()</code> 立即返回 <code>false</code> 并设置 <code>needDrain = true</code>；待队列排空至 <code>0</code> 时触发 <code>'drain'</code> 事件。</td>
+          <td>字节流 <code>64KB</code>（Node 22+ 默认；Node ≤20 普通流为 <code>16KB</code>）/ 对象流 <code>16</code></td>
+          <td>可写流缓冲区的安全水位线上限（可通过 <code>stream.getDefaultHighWaterMark()</code> 查询）。当写入后满足 <strong><code>state.length &gt;= state.highWaterMark</code></strong> 时，<code>write()</code> 立即返回 <code>false</code> 并设置 <code>needDrain = true</code>；待队列排空至 <code>0</code> 时触发 <code>'drain'</code> 事件。</td>
         </tr>
       </tbody>
     </table>
@@ -415,7 +417,7 @@ writable.<span class="c-fn">on</span>(<span class="c-str">'drain'</span>, () =&g
       <path d="M 10 30 L 320 30" stroke="#15803D" stroke-width="2.5" marker-end="url(#arr-bp-green)"/>
 
       <rect x="25" y="48" width="280" height="28" rx="6" fill="#FFE8E5" stroke="#D2381E" stroke-width="1.6"/>
-      <text x="165" y="66" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="10.4" font-weight="900">② 缓冲 &gt;= 16KB ➔ 返回 false</text>
+      <text x="165" y="66" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="10.2" font-weight="900">② 缓冲 &gt;= highWaterMark ➔ 返回 false</text>
       <path d="M 320 84 L 10 84" stroke="#D2381E" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#arr-bp-red)"/>
 
       <text x="165" y="108" text-anchor="middle" fill="#15803D" font-family="var(--font-mono)" font-size="10.4" font-weight="900">③ 缓冲排空 ➔ 触发 'drain' 事件</text>
@@ -429,7 +431,7 @@ writable.<span class="c-fn">on</span>(<span class="c-str">'drain'</span>, () =&g
       <rect x="18" y="36" width="262" height="40" rx="6" fill="#FFFFFF" stroke="#D2381E" stroke-width="1.8"/>
       <rect x="20" y="38" width="205" height="36" rx="4" fill="#FFE8E5"/>
       <line x1="225" y1="36" x2="225" y2="76" stroke="#D2381E" stroke-width="2.5" stroke-dasharray="3 2"/>
-      <text x="122" y="60" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="10.4" font-weight="900">内部写缓冲队列 (水位线 16KB)</text>
+      <text x="122" y="60" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="9.8" font-weight="900">写缓冲队列 (Node 22+ 默认 64KB)</text>
       <text x="149" y="96" text-anchor="middle" fill="var(--plop-ink-text)" font-size="10.4" font-weight="700">网卡向外发送数据，当队列排空降回 0 时</text>
       <text x="149" y="112" text-anchor="middle" fill="#15803D" font-family="var(--font-mono)" font-size="10.4" font-weight="900">emit('drain') 通知上游恢复生产</text>
     </g>

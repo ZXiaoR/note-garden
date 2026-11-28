@@ -282,12 +282,12 @@ app.<span class="c-fn">get</span>(<span class="c-str">'/api/download/:fileId'</s
 
   <ul style="margin:0 0 12px; padding-left:20px; font-size:13.5px; line-height:1.68;">
     <li><strong>业务需求</strong>：AI 对话接口调用上游大模型需要 15 秒才能生成完整回答，要求每生成几个字就立刻推给前端渲染；同时如果用户看两句就关掉了网页或点了“停止生成”，后端必须<strong>立刻中断向上游大模型的请求</strong>，停止继续计费。</li>
-    <li><strong>技术方案</strong>：相比双向的 WebSocket，「客户端发一次提问 → 服务端单向持续吐数据」最轻量的标准方案是 <strong>SSE（Server-Sent Events，服务器推送事件）</strong>——本质就是一个不急着调 <code>res.end()</code> 的普通 HTTP 响应，设置 <code>Content-Type: text/event-stream</code> 后按 <code>data: JSON字符串\n\n</code>（注意结尾<strong>两个换行符</strong>标志一条消息结束）逐块写出；并把 <code>req.on('close')</code> 绑定到上游 <code>fetch</code> 的 <code>AbortController</code> 上。</li>
+    <li><strong>技术方案</strong>：相比双向的 WebSocket，「客户端发一次提问 → 服务端单向持续吐数据」最轻量的标准方案是 <strong>SSE（Server-Sent Events，服务器推送事件）</strong>——本质就是一个不急着调 <code>res.end()</code> 的普通 HTTP 响应，设置 <code>Content-Type: text/event-stream</code> 后按 <code>data: JSON字符串\n\n</code>（注意结尾<strong>两个换行符</strong>标志一条消息结束）逐块写出；并监听<strong>响应流 <code>res.on('close')</code>（配合 <code>!res.writableEnded</code> 判断非正常提前断连）</strong>联动触发上游 <code>fetch</code> 的 <code>AbortController</code>。</li>
   </ul>
 
   <div class="plop-code-box" style="margin-bottom:12px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> sse_llm_proxy.mjs · SSE 流式转发上游大模型 + 客户端断连自动 abort 上游 [Node.js 20+]</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> sse_llm_proxy.mjs · POST SSE 流式转发上游大模型 + 客户端断连自动 abort 上游 [Node.js 20+]</span>
       <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-sse', this)">复制代码</button>
     </div>
     <pre class="plop-code-pre" id="code-sc-sse"><code><span class="c-kw">import</span> http <span class="c-kw">from</span> <span class="c-str">'node:http'</span>;
@@ -306,7 +306,7 @@ app.<span class="c-fn">get</span>(<span class="c-str">'/api/download/:fileId'</s
   for await (const chunk of upstream.body) {
     yield decoder.decode(chunk, { stream: true }); // { stream: true } 防止跨块多字节中文乱码
   } */</span>
-  <span class="c-kw">const</span> tokens = [<span class="c-str">'你好，'</span>, <span class="c-str">'这是一段'</span>, <span class="c-str">'通过 SSE '</span>, <span class="c-str">'实时推送的流式回答。'</span>];
+  <span class="c-kw">const</span> tokens = [<span class="c-str">'你好，'</span>, <span class="c-str">`收到提问「${prompt}」，`</span>, <span class="c-str">'这是通过 SSE '</span>, <span class="c-str">'实时推送的回答。'</span>];
   <span class="c-kw">for</span> (<span class="c-kw">const</span> token <span class="c-kw">of</span> tokens) {
     <span class="c-cm">// sleep 传入 signal：一旦客户端断开触发 abort，立即抛出 AbortError 结束生成器</span>
     <span class="c-kw">await</span> <span class="c-fn">sleep</span>(400, <span class="c-kw">undefined</span>, { signal });
@@ -317,6 +317,11 @@ app.<span class="c-fn">get</span>(<span class="c-str">'/api/download/:fileId'</s
 <span class="c-kw">const</span> server = http.<span class="c-fn">createServer</span>(<span class="c-kw">async</span> (req, res) =&gt; {
   <span class="c-kw">if</span> (req.url !== <span class="c-str">'/api/chat/stream'</span>) <span class="c-kw">return</span> res.<span class="c-fn">writeHead</span>(404).<span class="c-fn">end</span>();
 
+  <span class="c-cm">// 0. 读取客户端请求体（注意：现代 Node 中 req 读完请求体后就会立即触发 req 的 'close' 事件！）</span>
+  <span class="c-kw">const</span> chunks = [];
+  <span class="c-kw">for await</span> (<span class="c-kw">const</span> c <span class="c-kw">of</span> req) chunks.<span class="c-fn">push</span>(c);
+  <span class="c-kw">const</span> { prompt = <span class="c-str">'hi'</span> } = chunks.length ? JSON.<span class="c-fn">parse</span>(Buffer.<span class="c-fn">concat</span>(chunks).<span class="c-fn">toString</span>()) : {};
+
   <span class="c-cm">// 1. 设置标准 SSE 响应头（X-Accel-Buffering: no 告诉反向代理 Nginx 不要攒包缓冲，立即透传）</span>
   res.<span class="c-fn">writeHead</span>(200, {
     <span class="c-str">'Content-Type'</span>: <span class="c-str">'text/event-stream; charset=utf-8'</span>,
@@ -326,33 +331,34 @@ app.<span class="c-fn">get</span>(<span class="c-str">'/api/download/:fileId'</s
   });
   res.<span class="c-fn">flushHeaders</span>(); <span class="c-cm">// 立即把响应头推出去建立流连接</span>
 
-  <span class="c-cm">// 2. 监听客户端连接关闭：若响应尚未正常写完就断开了，立即 abort 上游请求</span>
+  <span class="c-cm">// 2. 关键避坑：必须监听 res.on('close') 而非 req.on('close')！</span>
+  <span class="c-cm">//    若在调用 res.end() 正常结束前（!res.writableEnded）响应流就关闭了，说明客户端提前断开了连接</span>
   <span class="c-kw">const</span> upstreamCtrl = <span class="c-kw">new</span> <span class="c-fn">AbortController</span>();
-  req.<span class="c-fn">on</span>(<span class="c-str">'close'</span>, () =&gt; {
+  res.<span class="c-fn">on</span>(<span class="c-str">'close'</span>, () =&gt; {
     <span class="c-kw">if</span> (!res.writableEnded) {
-      console.<span class="c-fn">log</span>(<span class="c-str">'[SSE] 客户端提前断开，正在取消上游生成任务...'</span>);
+      console.<span class="c-fn">log</span>(<span class="c-str">'[SSE] 客户端提前断开连接，立即取消上游生成任务...'</span>);
       upstreamCtrl.<span class="c-fn">abort</span>();
     }
   });
 
   <span class="c-cm">// 3. 逐块写出 SSE 帧（每帧以 \n\n 结尾），全部完成后发送结束标记</span>
   <span class="c-kw">try</span> {
-    <span class="c-kw">for await</span> (<span class="c-kw">const</span> text <span class="c-kw">of</span> <span class="c-fn">streamFromUpstream</span>(<span class="c-str">'hi'</span>, upstreamCtrl.signal)) {
+    <span class="c-kw">for await</span> (<span class="c-kw">const</span> text <span class="c-kw">of</span> <span class="c-fn">streamFromUpstream</span>(prompt, upstreamCtrl.signal)) {
       res.<span class="c-fn">write</span>(<span class="c-str">`data: ${JSON.stringify({ delta: text })}\n\n`</span>);
     }
     res.<span class="c-fn">write</span>(<span class="c-str">'data: [DONE]\n\n'</span>);
+    res.<span class="c-fn">end</span>();
   } <span class="c-kw">catch</span> (err) {
     <span class="c-kw">if</span> (err.name !== <span class="c-str">'AbortError'</span>) console.<span class="c-fn">error</span>(<span class="c-str">'[SSE 上游异常]:'</span>, err.message);
-  } <span class="c-kw">finally</span> {
-    res.<span class="c-fn">end</span>();
+    <span class="c-kw">if</span> (!res.destroyed) res.<span class="c-fn">end</span>();
   }
 });
 
-server.<span class="c-fn">listen</span>(3000, () =&gt; console.<span class="c-fn">log</span>(<span class="c-str">'测试命令: curl -N http://localhost:3000/api/chat/stream'</span>));</code></pre>
+server.<span class="c-fn">listen</span>(3000, () =&gt; console.<span class="c-fn">log</span>(<span class="c-str">'测试命令: curl -N -X POST -d \'{"prompt":"你好"}\' http://localhost:3000/api/chat/stream'</span>));</code></pre>
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>常见坑与背后原理：</strong>① 本地直连实时逐字出，一上生产变成等 15 秒一次性蹦出来——99% 是漏了响应头 <code>X-Accel-Buffering: no</code> 被 Nginx 缓存了；② 长耗时生成期间若超过 15 秒无新字节产出，建议每 15 秒发一行注释心跳 <code>res.write(': ping\n\n')</code> 防网关空闲超时切断连接；③ 单线程高效维持数万 SSE 长连接的内核机制见 <a href="principles.html#why"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 《核心原理篇 · 00.1 非阻塞 I/O 与 epoll 多路复用》 ↗</a>（流式断连续传与幂等进阶见 <a href="../ai/sse-idempotency.html">《SSE · 幂等 · 上下文压缩》</a>）。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>常见坑与背后原理：</strong>① <strong>切忌监听 <code>req.on('close')</code> 判断断连</strong>——在现代 Node.js（v16+ <code>autoDestroy</code>）中，POST 请求体刚被服务端读完，可读流 <code>req</code> 就会立即触发 <code>'close'</code>，误把“请求体收完了”当成“客户端断网了”直接腰斩正常回答，因此<strong>一律监听响应流 <code>res.on('close')</code> 配合 <code>!res.writableEnded</code></strong>；② 线上经过 Nginx 必配 <code>X-Accel-Buffering: no</code> 防缓冲攒包，空闲超过 15 秒可发 <code>res.write(': ping\n\n')</code> 注释心跳保活；③ 单线程维持万级 SSE 长连接原理见 <a href="principles.html#why"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 《核心原理篇 · 00.1 非阻塞 I/O 与 epoll》 ↗</a>（进阶见 <a href="../ai/sse-idempotency.html">《SSE · 幂等 · 上下文压缩》</a>）。
   </p>
 </div>
 
@@ -562,7 +568,7 @@ cron.<span class="c-fn">schedule</span>(<span class="c-str">'*/5 * * * *'</span>
   <details class="plop-drawer">
     <summary>1. 用户在网页上问了 AI 一个很长的问题，看开头不对立刻关掉了网页，但后台监控显示上游 OpenAI 接口还是跑满了 20 秒才结束，钱照扣了，漏写了哪一步？</summary>
     <div class="drawer-body">
-      <p>漏了<strong>将下行客户端连接关闭事件与上游请求的 <code>AbortController</code> 绑定</strong>。客户端关掉网页只是断开了「浏览器 ⇄ 你的 Node 服务」这段连接，你的 Node 服务发给 OpenAI 的那条 <code>fetch</code> 请求默认完全不知情，会继续收完所有数据（然后往已断开的 <code>res</code> 里空写丢弃）。必须在 SSE 入口创建 <code>const ctrl = new AbortController()</code> 传给上游 <code>fetch(url, { signal: ctrl.signal })</code>，并在 <code>req.on('close', () =&gt; { if (!res.writableEnded) ctrl.abort(); })</code> 中立即中断上游。</p>
+      <p>漏了<strong>将下行响应流异常关闭事件与上游请求的 <code>AbortController</code> 绑定</strong>。客户端关掉网页断开了「浏览器 ⇄ Node 服务」这段连接，但发给 OpenAI 的上游 <code>fetch</code> 默认不知情，会继续收完所有数据。应在 SSE 入口创建 <code>const ctrl = new AbortController()</code> 传给上游 <code>fetch(url, { signal: ctrl.signal })</code>，并监听<strong>响应流 <code>res.on('close', () =&gt; { if (!res.writableEnded) ctrl.abort(); })</code></strong>（注意不要监听 <code>req.on('close')</code>，因为 POST 请求体读完时 <code>req</code> 就会立即触发 <code>close</code> 误杀正常请求）。</p>
     </div>
   </details>
 

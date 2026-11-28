@@ -138,27 +138,32 @@ fs.<span class="c-fn">readFile</span>(__filename, () =&gt; {
       <text x="24" y="249" fill="var(--plop-ink-text)" font-size="10.2" font-weight="700">• Promise.then / async await</text>
       <text x="24" y="266" fill="var(--plop-ink-text)" font-size="10.2" font-weight="700">• 由 V8 维护，紧随 nextTick 清空</text>
 
-      <text x="152" y="296" text-anchor="middle" fill="var(--plop-ink)" font-family="var(--font-mono)" font-size="10.4" font-weight="900">💡 Node v11+ 已与浏览器行为对齐：每执行</text>
-      <text x="152" y="311" text-anchor="middle" fill="var(--plop-ink)" font-family="var(--font-mono)" font-size="10.4" font-weight="900">完 1 个宏任务回调即刻清空微任务队列</text>
+      <text x="152" y="296" text-anchor="middle" fill="var(--plop-ink)" font-family="var(--font-mono)" font-size="10.1" font-weight="900">💡 CJS 与 I/O 回调内：nextTick 优先于 Promise</text>
+      <text x="152" y="311" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="10.1" font-weight="900">⚠️ ESM 模块顶层：Promise 微任务先于 nextTick</text>
     </g>
   </svg>
 
   <details class="plop-drawer">
-    <summary><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 深入 libuv C 源码：deps/uv/src/unix/core.c 中 uv_run() 主循环与 poll 阻塞超时计算实现</summary>
+    <summary><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 深入 libuv C 源码：deps/uv/src/unix/core.c 中 uv_run() 主循环（含 libuv 1.45+ 定时器移至循环末尾演进）</summary>
     <div class="drawer-body">
       <p style="margin:0 0 8px;">
-        当服务端处于空闲等待请求状态时，Node.js 进程不会退出且 CPU 占用率为 <code>0%</code>，原因在于主线程阻塞停留在第 ④ 阶段 <code>uv__io_poll</code>（底层调用 Linux <code>epoll_wait</code>）上等待内核事件唤醒：
+        当服务端处于空闲等待请求状态时，Node.js 进程不会退出且 CPU 占用率为 <code>0%</code>，原因在于主线程阻塞停留在 <code>uv__io_poll</code>（底层调用 Linux <code>epoll_wait</code>）上等待内核事件唤醒。<br>
+        <strong>📌 版本演进校准（<code>libuv 1.45.0+</code> / <code>Node.js 20.3+</code>）：</strong>在旧版 <code>libuv</code> 中，<code>uv__run_timers</code> 位于 <code>while</code> 循环最顶部；自 <code>libuv 1.45.0</code>（随 Node.js 20.3 合入）起，源码将<strong>每轮常规循环的 <code>uv__run_timers</code> 移到了 <code>uv__run_closing_handles</code> 之后的循环末尾</strong>（仅在 <code>UV_RUN_DEFAULT</code> 首次进入循环前保留一次前置定时器检查以兼容启动期立即到期的定时器），逻辑上的顺时针循环关系保持不变：
       </p>
       <div class="plop-code-box" style="margin:6px 0 0;">
         <div class="plop-code-head">
-          <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> deps/uv/src/unix/core.c · uv_run 核心主循环精简源码</span>
+          <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> deps/uv/src/unix/core.c · uv_run 核心主循环精简源码 [Node.js 20.3+ / libuv 1.45+]</span>
           <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-uv-run', this)">复制源码</button>
         </div>
         <pre class="plop-code-pre" id="code-uv-run"><code><span class="c-kw">int</span> <span class="c-fn">uv_run</span>(uv_loop_t* loop, uv_run_mode mode) {
+  <span class="c-cm">// 首次进入默认事件循环前先跑一次已到期定时器（兼容顶层 setTimeout(fn, 0) 语义）</span>
+  <span class="c-kw">if</span> (mode == UV_RUN_DEFAULT &amp;&amp; loop-&gt;stop_flag == 0) {
+    <span class="c-fn">uv__update_time</span>(loop);
+    <span class="c-fn">uv__run_timers</span>(loop);
+  }
+
   <span class="c-kw">while</span> (r != 0 &amp;&amp; loop-&gt;stop_flag == 0) {
-    <span class="c-fn">uv__update_time</span>(loop);               <span class="c-cm">// 0. 更新当前单调时钟毫秒数</span>
-    <span class="c-fn">uv__run_timers</span>(loop);                <span class="c-cm">// ① timers 阶段：在小顶堆中找出所有 &lt;= loop-&gt;time 的定时器执行</span>
-    ran_pending = <span class="c-fn">uv__run_pending</span>(loop); <span class="c-cm">// ② pending 阶段：执行上一轮推迟的 I/O 回调</span>
+    ran_pending = <span class="c-fn">uv__run_pending</span>(loop); <span class="c-cm">// ② pending 阶段：执行上一轮推迟的系统级 I/O 回调</span>
     <span class="c-fn">uv__run_idle</span>(loop);                  <span class="c-cm">// ③ idle 阶段</span>
     <span class="c-fn">uv__run_prepare</span>(loop);               <span class="c-cm">// ③ prepare 阶段</span>
 
@@ -170,6 +175,9 @@ fs.<span class="c-fn">readFile</span>(__filename, () =&gt; {
 
     <span class="c-fn">uv__run_check</span>(loop);                 <span class="c-cm">// ⑤ check 阶段：执行所有 setImmediate 回调</span>
     <span class="c-fn">uv__run_closing_handles</span>(loop);       <span class="c-cm">// ⑥ close 阶段：执行 uv_close 关闭句柄回调</span>
+
+    <span class="c-fn">uv__update_time</span>(loop);               <span class="c-cm">// 更新单调时钟毫秒数（libuv 1.45+ 移至循环尾部）</span>
+    <span class="c-fn">uv__run_timers</span>(loop);                <span class="c-cm">// ① timers 阶段：在小顶堆中找出所有 &lt;= loop-&gt;time 的到期定时器执行</span>
   }
 }</code></pre>
       </div>
@@ -180,24 +188,25 @@ fs.<span class="c-fn">readFile</span>(__filename, () =&gt; {
 <!-- 02.2 · 微任务双队列：process.nextTick vs Promise 与输出顺序推演 -->
 <div class="wb-card" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 02.2 · 微任务调度规则：process.nextTick 与 Promise 队列优先级及执行顺序推演</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 02.2 微任务队列优先级（<code>nextTick &gt; Promise</code>）及异步代码执行顺序 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 02.2 · 微任务调度规则：process.nextTick 与 Promise 优先级（含 CJS 与 ESM 顶层上下文差异）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 02.2 微任务队列优先级（<code>nextTick</code> vs <code>Promise</code>）与 CJS / ESM 上下文差异 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#async-promise">实战篇 03.1 异步编程写法</a> —— 当代码里同时出现 <code>async / await</code>、<code>Promise.then</code>、<code>process.nextTick</code> 与文件/定时器回调时，Node.js 到底按什么优先级决定谁先执行？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#async-promise">实战篇 03.1 异步编程写法</a> —— 当代码里同时出现 <code>async / await</code>、<code>Promise.then</code>、<code>process.nextTick</code> 与文件/定时器回调时，Node.js 到底按什么优先级决定谁先执行？为什么同一段顶层代码在 <code>.cjs</code> 和 <code>.mjs</code> 里顺序会反过来？
   </p>
 
   <p>
-    分析包含微任务与宏任务的异步代码输出顺序时，遵循以下三条调度规则：<br>
-    • <strong>规则 1（同步代码最先执行）</strong>：主模块顶层代码、<code>new Promise(executor)</code> 构造函数体、以及 <code>async</code> 函数中遇到第一个 <code>await</code> 之前的代码，均属于<strong>同步代码</strong>，在当前调用栈立即执行。<br>
-    • <strong>规则 2（微任务队列优先级）</strong>：每当同步代码或单个宏任务回调执行完毕，先清空 <strong><code>process.nextTick</code> 队列</strong>，再清空 <strong><code>Promise.then / await 后续代码 / queueMicrotask</code> 队列</strong>。<br>
-    • <strong>规则 3（宏任务按六大阶段推进）</strong>：微任务全部清空后，按 <code>libuv</code> 六大阶段顺序（<code>timers</code> → <code>poll</code> → <code>check</code>）依次执行宏任务回调。
+    分析包含微任务与宏任务的异步代码输出顺序时，需把握以下三条调度规则与一个<strong>关键的模块上下文边界</strong>：<br>
+    • <strong>规则 1（同步代码最先执行）</strong>：模块顶层同步语句、<code>new Promise(executor)</code> 构造函数体、以及 <code>async</code> 函数遇到第一个 <code>await</code> 之前的代码，在当前调用栈立即执行。<br>
+    • <strong>规则 2（常规回调边界：<code>nextTick &gt; Promise</code>）</strong>：在 <strong>CommonJS（<code>.cjs</code>）模块顶层</strong>以及<strong>任意阶段的宏任务回调（<code>fs.readFile</code>、<code>setTimeout</code>、<code>setImmediate</code> 等）内部</strong>，JS 执行完毕退回 Node C++ <code>CallbackScope</code> 时，总是先清空 <strong><code>process.nextTick</code> 队列</strong>，再清空 V8 的 <strong><code>Promise.then / await / queueMicrotask</code> 微任务队列</strong>。<br>
+    • <strong>⚠️ 例外边界（ES Module <code>.mjs</code> 顶层：<code>Promise &gt; nextTick</code>）</strong>：因为 ES Module 的模块求值阶段（Module Evaluation）本身在底层就是作为一个 <strong>Promise 微任务作业</strong>由 V8 启动执行的——当 <code>.mjs</code> 顶层同步代码跑完时，当前正处于 V8 微任务队列的消费过程中，因此 V8 会<strong>顺势先把同队列里新入队的 <code>Promise.then</code> 跑完</strong>，等整个 V8 微任务检查点结束后返回 Node C++ 层时，才轮到清空 <code>process.nextTick</code>（一旦进入后续 I/O 或定时器回调内，又恢复 <code>nextTick &gt; Promise</code>）。<br>
+    • <strong>规则 3（宏任务按事件循环阶段推进）</strong>：微任务全部清空后，按 <code>libuv</code> 阶段顺序（<code>poll</code> → <code>check</code> → <code>close</code> → <code>timers</code>）依次执行宏任务回调。
   </p>
 
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> eventloop_order.js · 同步代码、微任务与事件循环阶段综合执行示例</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> eventloop_order.cjs · CommonJS 顶层与 I/O 回调内的综合执行顺序</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-el-order', this)">复制代码</button>
       </div>
       <pre class="plop-code-pre" id="code-el-order"><code><span class="c-kw">const</span> fs = <span class="c-fn">require</span>(<span class="c-str">'node:fs'</span>);
