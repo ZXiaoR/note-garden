@@ -1,0 +1,267 @@
+<!-- ====================================================================
+     PART 03: DOM 事件与布局加载：节点安全操作、事件委托、盒模型与脚本加载策略
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="dom">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">DOM 事件与布局加载：节点安全操作、事件委托、盒模型与脚本加载策略</span>
+  <span class="plop-tag mint">DOM API × EVENT DELEGATION × BOX MODEL × DEFER/ASYNC</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>熟练运用现代 DOM 标准接口安全批量渲染列表，分清捕获与冒泡三阶段并写出零内存浪费的事件委托代码，彻底告别盒模型撑破排版的困扰，并为业务脚本、埋点脚本与原生模块选对 <code>defer / async / type="module"</code> 加载属性。
+</div>
+
+<!-- 03.1 · HTML 文档转 DOM 树与核心增删改查 API -->
+<div class="wb-card" id="dom-tree-crud" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 03.1 · 文档对象模型：从 HTML 标签到 DOM 节点树的映射与高频操作接口</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 03.1 DOM 树增删改查标准 API 与批量挂载优化</h3>
+
+  <p>
+    HTML 本身只是一串纯文本，JavaScript 无法直接给文本里的某个单词绑定点击逻辑。浏览器在解析 HTML 时，会把每个标签、属性和文本转换成内存中的 JavaScript 对象，并按父子嵌套关系串成一棵 DOM 树。日常操作 DOM 最核心的四组接口如下：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0; margin-bottom:0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">操作分类</th>
+          <th style="width:36%">推荐使用的标准 DOM API</th>
+          <th>行为细节与安全性能规范</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>① 查找元素</strong></td>
+          <td><code>document.querySelector('.card')</code><br><code>document.querySelectorAll('.item')</code></td>
+          <td>支持任意 CSS 选择器。前者返回匹配的<strong>第一个元素</strong>（未找到返回 <code>null</code>）；后者返回静态快照集合 <code>NodeList</code>（可直接用 <code>for...of</code> 遍历）。</td>
+        </tr>
+        <tr>
+          <td><strong>② 安全写文本与自定义属性</strong></td>
+          <td><code>el.textContent = userInput</code><br><code>el.dataset.orderId = '108'</code></td>
+          <td><strong>严禁用 <code>innerHTML</code> 拼接任何用户输入</strong>（防 XSS 攻击）；<code>el.dataset.orderId</code> 自动双向映射标签上的 <code>data-order-id="108"</code> 属性（连字符自动转驼峰）。</td>
+        </tr>
+        <tr>
+          <td><strong>③ 切换样式类名</strong></td>
+          <td><code>el.classList.add / remove('open')</code><br><code>el.classList.toggle('active', isOn)</code></td>
+          <td>优先在 CSS 中写好状态类再用 <code>classList</code> 切换，避免在 JS 里零散拼接 <code>el.style.xxx</code> 行内样式导致后续权重难以覆盖。</td>
+        </tr>
+        <tr>
+          <td><strong>④ 批量挂载与整体替换</strong></td>
+          <td><code>document.createDocumentFragment()</code><br><code>listEl.replaceChildren(fragment)</code></td>
+          <td>循环插入数百个节点时，先将节点追加到不挂在主文档上的轻量内存容器 <code>DocumentFragment</code>，最后调一次 <code>replaceChildren</code> 原子替换，避免在循环内逐条触发页面重新布局。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 03.2 · DOM 事件传播三阶段与事件委托（Event Delegation） -->
+<div class="wb-card" id="event-flow" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.2 · 事件传播与事件委托：捕获/目标/冒泡三阶段路径与 <code>closest</code> 父容器代理</div>
+  <h3 id="event-delegation"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.2 DOM 事件传播三阶段与「事件委托」实战</h3>
+
+  <p>
+    当鼠标点中最内层的 <code>&lt;button&gt;</code> 时，由于它嵌套在 <code>&lt;li&gt;</code>、<code>&lt;ul&gt;</code> 与 <code>document</code> 内部，W3C DOM 事件规范规定一次完整的事件派发依次经历<strong>捕获 → 目标 → 冒泡</strong>三个阶段：
+  </p>
+
+  <!-- DOM 事件流三阶段图解（Editorial SVG） -->
+  <figure style="margin:14px 0;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 960 320" style="width:100%; min-width:860px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="event-flow-title event-flow-desc">
+        <title id="event-flow-title">DOM 事件传播三阶段示意图：捕获、目标与冒泡</title>
+        <desc id="event-flow-desc">展示点击事件从 window 自顶向下经过捕获阶段到达目标元素 button，再自底向上经过冒泡阶段返回 window 的完整路径。</desc>
+        <defs>
+          <marker id="ev-arrow-down" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="ev-arrow-up" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Zone containers drawn first -->
+        <rect x="32" y="24" width="248" height="272" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.16)" stroke-width="1"/>
+        <rect x="44" y="28" width="148" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="118" y="38" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9" font-weight="600" letter-spacing="0.08em">PHASE 1 · CAPTURING</text>
+
+        <rect x="304" y="24" width="352" height="272" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.16)" stroke-width="1"/>
+        <rect x="316" y="28" width="136" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="384" y="38" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9" font-weight="600" letter-spacing="0.08em">DOM HIERARCHY</text>
+
+        <rect x="680" y="24" width="248" height="272" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.16)" stroke-width="1"/>
+        <rect x="692" y="28" width="148" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="766" y="38" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9" font-weight="600" letter-spacing="0.08em">PHASE 3 · BUBBLING</text>
+
+        <!-- Arrows drawn BEFORE node boxes -->
+        <line x1="480" y1="92" x2="480" y2="112" stroke="#4f5d75" stroke-width="1.4"/>
+        <line x1="480" y1="156" x2="480" y2="176" stroke="#4f5d75" stroke-width="1.4"/>
+        <line x1="480" y1="220" x2="480" y2="240" stroke="#4f5d75" stroke-width="1.4"/>
+
+        <!-- Phase 1 Capture downward path -->
+        <path d="M 380,70 H 236 Q 228,70 228,78 V 254 Q 228,262 236,262 H 372" fill="none" stroke="#2e5aa8" stroke-width="1.8" marker-end="url(#ev-arrow-down)"/>
+        <rect x="124" y="156" width="94" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="171" y="167" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="600">1. CAPTURE DOWN</text>
+
+        <!-- Phase 3 Bubble upward path -->
+        <path d="M 580,262 H 724 Q 732,262 732,254 V 78 Q 732,70 724,70 H 588" fill="none" stroke="#bf4520" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#ev-arrow-up)"/>
+        <rect x="742" y="156" width="94" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="789" y="167" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.5" font-weight="600">3. BUBBLE UP</text>
+
+        <!-- Central DOM Node Boxes -->
+        <rect x="380" y="52" width="200" height="40" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="480" y="76" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="13" font-weight="700">window / document</text>
+
+        <rect x="380" y="112" width="200" height="44" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="480" y="138" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="13" font-weight="700">&lt;ul id="order-list"&gt;</text>
+
+        <rect x="380" y="176" width="200" height="44" rx="6" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="480" y="202" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="13" font-weight="700">&lt;li class="order-row"&gt;</text>
+
+        <!-- Focal node: Target button -->
+        <rect x="380" y="240" width="200" height="44" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="480" y="259" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="13" font-weight="700">&lt;button class="del"&gt;</text>
+        <text x="480" y="276" text-anchor="middle" fill="#bf4520" font-size="10.5" font-weight="700">② 目标阶段 (Target)</text>
+
+        <!-- Side explanation cards -->
+        <rect x="44" y="64" width="168" height="76" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.3"/>
+        <text x="128" y="86" text-anchor="middle" fill="#2e5aa8" font-size="12" font-weight="700">① 捕获阶段（自顶向下）</text>
+        <text x="128" y="106" text-anchor="middle" fill="#4f5d75" font-size="11">从 window 依次向下传导</text>
+        <text x="128" y="124" text-anchor="middle" fill="#4f5d75" font-family="ui-monospace,monospace" font-size="10">capture: true 时触发</text>
+
+        <rect x="748" y="64" width="168" height="76" rx="6" fill="#FFFFFF" stroke="#bf4520" stroke-width="1.3"/>
+        <text x="832" y="86" text-anchor="middle" fill="#bf4520" font-size="12" font-weight="700">③ 冒泡阶段（自底向上）</text>
+        <text x="832" y="106" text-anchor="middle" fill="#4f5d75" font-size="11">从目标元素向上逐层回传</text>
+        <text x="832" y="124" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10" font-weight="700">默认监听 (capture: false)</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    理解事件流后，务必分清三组极易混淆的对象属性与控制方法：
+  </p>
+  <ul style="font-size:13.4px; line-height:1.68; margin-bottom:12px;">
+    <li><strong><code>event.target</code> vs <code>event.currentTarget</code></strong>：<code>event.target</code> 是鼠标<strong>真正点中的最内层元素</strong>（例如按钮里面的 <code>&lt;svg&gt;</code> 小图标）；而 <code>event.currentTarget</code> 始终是<strong>当前绑定了 <code>addEventListener</code> 的那个外层容器元素</strong>（如 <code>&lt;ul&gt;</code>）。</li>
+    <li><strong><code>event.preventDefault()</code> vs <code>event.stopPropagation()</code></strong>：前者<strong>阻止浏览器默认行为</strong>（如阻止点击 <code>&lt;a&gt;</code> 跳转、阻止 <code>&lt;form&gt;</code> 提交整页刷新），但<strong>事件仍会继续冒泡</strong>；后者<strong>截断事件向上传播</strong>，但<strong>不会阻止默认跳转行为</strong>（工程中慎用 <code>stopPropagation</code>，以免导致挂在 <code>document</code> 上的全局点击关闭下拉菜单或埋点统计失效）。</li>
+    <li><strong>利用冒泡实现「事件委托（Event Delegation）」</strong>：列表有 500 行且会动态加载新行时，无需循环注册 500 个监听器——只需在外层 <code>&lt;ul&gt;</code> 绑 <strong>1 个监听器</strong>，用 <code>event.target.closest('.del-btn')</code> 向上精准匹配目标按钮即可：</li>
+  </ul>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> event_delegation.js · 父容器单监听器代理所有子项（含按钮内部嵌套图标的点击兼容）</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-delegation', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-browser-delegation"><code><span class="c-kw">const</span> listEl = document.<span class="c-fn">getElementById</span>(<span class="c-str">'order-list'</span>);
+
+listEl.<span class="c-fn">addEventListener</span>(<span class="c-str">'click'</span>, (event) =&gt; {
+  <span class="c-cm">// 即使点在按钮内部的 &lt;svg&gt; 图标上，closest 也会沿父链找到 .del-btn，且不超过 listEl 边界</span>
+  <span class="c-kw">const</span> delBtn = event.target.<span class="c-fn">closest</span>(<span class="c-str">'.del-btn'</span>);
+  <span class="c-kw">if</span> (!delBtn || !listEl.<span class="c-fn">contains</span>(delBtn)) <span class="c-kw">return</span>;
+
+  <span class="c-kw">const</span> rowEl = delBtn.<span class="c-fn">closest</span>(<span class="c-str">'.order-row'</span>);
+  console.<span class="c-fn">log</span>(<span class="c-str">'取消订单 ID：'</span>, rowEl.dataset.orderId);
+  rowEl.<span class="c-fn">remove</span>();
+});</code></pre>
+  </div>
+</div>
+
+<!-- 03.3 · CSS 盒模型、隐藏方式与四种 script 脚本加载策略选型表 -->
+<div class="wb-card" id="css-box-model" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 03.3 · 几何盒模型与脚本加载：<code>border-box</code>、三种元素隐藏差异与四种 <code>&lt;script&gt;</code> 选型速查表</div>
+  <h3 id="script-loading"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 03.3 CSS 盒模型、隐藏属性与四种 <code>&lt;script&gt;</code> 加载策略</h3>
+
+  <p>
+    每个 HTML 元素在渲染引擎中都是由内向外四层组成的矩形盒：<strong>内容区（<code>content</code>）→ 内边距（<code>padding</code>）→ 边框（<code>border</code>）→ 外边距（<code>margin</code>）</strong>。工程中统一在全局样式表顶部声明 <code>*, *::before, *::after { box-sizing: border-box; }</code>，将浏览器默认的 <code>content-box</code>（<code>width</code> 只算内容区，加 <code>padding</code> 会撑大盒子挤乱布局）切换为直观的 <strong><code>border-box</code>（<code>width</code> 直接锁定含内边距与边框在内的外沿总宽度）</strong>。
+  </p>
+
+  <div class="wb-grid-2" style="margin:12px 0;">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:13.8px; color:var(--plop-ink); margin-bottom:6px;">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 三种 CSS 隐藏方式的几何与事件边界
+      </div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.65; color:var(--plop-ink-text);">
+        <li><strong><code>display: none</code></strong>：完全移出布局流，<strong>不占空间、不响应点击</strong>，切换时触发周围元素重排。</li>
+        <li><strong><code>visibility: hidden</code></strong>：保留原有空白占位，<strong>不响应点击</strong>，切换时仅触发像素重绘。</li>
+        <li><strong><code>opacity: 0</code></strong>：保留空白占位且可做淡入淡出合成动画，但<strong>默认仍能被点击触发事件</strong>（需配合 <code>pointer-events: none</code> 禁用点击）。</li>
+      </ul>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:13.8px; color:var(--plop-ink); margin-bottom:6px;">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 两大页面加载生命周期事件区别
+      </div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.65; color:var(--plop-ink-text);">
+        <li><strong><code>DOMContentLoaded</code></strong>：HTML 解析完毕且所有 <code>defer / module</code> 脚本执行完即刻触发，<strong>无需等待大图和子框架下载完成</strong>（初始化业务组件首选时机）。</li>
+        <li><strong><code>window.onload</code></strong>：必须等页面上所有图片、样式表、字体等外部资源全部下载完毕才触发。</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>
+    默认不带属性的 <code>&lt;script src="app.js"&gt;</code> 会迫使 HTML 解析器当场停工，等脚本下载并执行完才继续往下画页面——放在 <code>&lt;head&gt;</code> 里会直接造成长时间白屏。现代工程四种脚本加载属性选型速查表如下（其中 <code>ESM</code> 即 ECMAScript Modules，语言标准原生模块）：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:10px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:27%">脚本标签写法</th>
+          <th style="width:21%">下载是否阻塞解析</th>
+          <th style="width:25%">执行时机与多脚本顺序</th>
+          <th>业务需求 → 选哪种方案</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>&lt;script type="module" src="main.js"&gt;</code></td>
+          <td>否（后台并行拉模块树）</td>
+          <td><strong>默认自带 <code>defer</code> 行为</strong>：HTML 解析完、<code>DOMContentLoaded</code> 前按序执行，自动启用严格模式与独立作用域。</td>
+          <td><strong>现代 Vite / 原生 ESM 工程首选入口</strong>。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;script defer src="app.js"&gt;</code></td>
+          <td>否（后台并行下载）</td>
+          <td>HTML 完全解析完毕后、<code>DOMContentLoaded</code> 前，<strong>严格按书写先后顺序执行</strong>。</td>
+          <td><strong>传统打包脚本放在 <code>&lt;head&gt;</code> 内的标准写法</strong>，兼顾早下载、不卡解析且保证完整 DOM 已就绪。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;script async src="stat.js"&gt;</code></td>
+          <td>否（后台并行下载）</td>
+          <td><strong>谁先下载完就立刻打断解析插队执行谁</strong>，多个脚本之间不保证执行顺序。</td>
+          <td><strong>完全独立、不依赖业务 DOM 也不被别人依赖的第三方埋点分析脚本</strong>。</td>
+        </tr>
+        <tr>
+          <td><code>&lt;script&gt;...&lt;/script&gt;</code>（同步阻塞）</td>
+          <td>是（当场暂停解析立即执行）</td>
+          <td>遇到即同步跑完才继续向下解析 HTML。</td>
+          <td><strong>仅限极短的防首屏主题闪烁（深浅色读取）内联脚本</strong>，其余业务脚本一律不用。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么 CSS 选择器在引擎内部是“从右向左”匹配的？为什么外部 CSS 不会阻塞 DOM 解析，却会卡住后面的同步 <code>&lt;script&gt;</code> 执行？详见 <a href="principles.html#parsing">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.03 HTML 状态机解析、CSSOM 与阻塞模型》</a> 与 <a href="principles.html#rendering">《Ch.04 Blink 渲染流水线》</a>。
+  </p>
+</div>
+
+<!-- 章末即时场景自测（默认折叠） -->
+<div class="wb-card" id="dom-layout-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（默认折叠）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小周在列表事件委托里写了 <code>if (event.target.classList.contains('del-btn'))</code>，结果设计师往删除按钮里加了一个垃圾桶 <code>&lt;svg&gt;</code> 图标后，点在图标上删除突然失灵了，怎么修？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">点在图标中心时，<code>event.target</code> 是最里层的 <code>&lt;svg&gt;</code> 或 <code>&lt;path&gt;</code> 元素，它的 <code>classList</code> 当然没有 <code>del-btn</code>。将判断改为 <strong><code>const btn = event.target.closest('.del-btn')</code></strong>，无论点在按钮文字还是内部子图标上都能稳定向上命中按钮本身。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 页面顶部同时写了 <code>&lt;script async src="vendor-2mb.js"&gt;</code> 和 <code>&lt;script async src="app-10kb.js"&gt;</code>（<code>app</code> 依赖 <code>vendor</code> 挂载的全局变量），为什么本地测偶尔正常，线上经常报全局变量未定义？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 <code>async</code> 是“谁先下载完立刻执行谁”，不保证书写顺序！线上环境 <code>10KB</code> 的 <code>app.js</code> 远比 <code>2MB</code> 的 <code>vendor.js</code> 先下载完并抢先执行，此时 <code>vendor</code> 还没下完。存在先后依赖关系的多脚本一律把 <code>async</code> 改为 <strong><code>defer</code></strong>。</p>
+    </div>
+  </details>
+</div>

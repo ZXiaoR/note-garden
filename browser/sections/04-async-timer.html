@@ -1,121 +1,189 @@
 <!-- ====================================================================
-     PART 04: 异步任务、定时器与动画更新 · setTimeout、Promise、requestAnimationFrame 与 Web Worker
+     PART 04: 异步调度、动画与多线程：宏微任务次序、防抖节流、rAF 与 Web Worker
      ==================================================================== -->
 <div class="wb-sec-header mustard" id="event-loop">
   <span class="wb-sec-num">04</span>
-  <span class="wb-sec-title">异步任务、定时器与动画更新 · 定时器、Promise、requestAnimationFrame 与 Web Worker</span>
-  <span class="plop-tag mint">TIMERS × PROMISE × RAF × WEB WORKER</span>
+  <span class="wb-sec-title">异步调度、动画与多线程：宏微任务次序、防抖节流、rAF 与 Web Worker</span>
+  <span class="plop-tag mint">MACRO/MICRO TASKS × DEBOUNCE × RAF × WEB WORKER</span>
 </div>
 
-<!-- 04.1 · 为什么浏览器主线程不能直接同步死等 -->
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>准确推导同步脚本、<code>Promise</code> 微任务与 <code>setTimeout</code> 定时器的执行先后顺序，手写无内存泄漏的防抖与节流工具函数，用 <code>requestAnimationFrame</code> 写出与屏幕刷新率对齐的丝滑动画，并将大体积计算卸载到 <code>Web Worker</code> 后台线程保持界面零卡顿。
+</div>
+
+<!-- 04.1 · 主线程异步执行次序与高频事件防抖/节流 -->
 <div class="wb-card" id="main-thread-async" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.1 · 异步调度入门：主线程单线程执行模型与 setTimeout / Promise 的执行次序</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.1 主线程异步调度：<code>setTimeout</code> 与 <code>Promise</code> 的日常配合</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.1 · 异步调度与高频限频：主线程宏微任务执行次序，以及防抖（Debounce）与节流（Throttle）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.1 宏微任务执行次序与防抖、节流标准实现</h3>
 
   <p>
-    在浏览器的渲染进程中，负责执行页面 JavaScript 的<strong>主线程同时还要负责处理用户点击输入和更新屏幕画面</strong>。如果一段脚本在主线程里执行一个长达 3 秒的死循环，这 3 秒内整个网页将无法点击、无法滚动，动画也会完全冻结。<br>
-    因此，对于延时操作、网络请求等需要等待的任务，浏览器提供了非阻塞的异步回调机制：先把任务登记给浏览器，主线程继续向下执行；等条件满足且当前同步代码跑完后，再回来执行登记好的回调函数。
+    在渲染进程中，负责跑 JavaScript 的<strong>渲染主线程同时还要负责响应鼠标键盘输入和计算页面布局绘制</strong>。如果主线程同步死等一个 3 秒的计算，整个页面就会冻结 3 秒。<br>
+    为此，浏览器把异步回调分成了两级队列：<strong>普通任务（Task，俗称宏任务，如 <code>setTimeout</code>、网络回调）</strong>和优先级更高的<strong>微任务（Microtask，如 <code>Promise.then / catch / finally</code> 及 <code>await</code> 后面的代码）</strong>——每跑完一段同步脚本或一个宏任务，主线程必须<strong>先把当前微任务队列彻底清空</strong>，才会去取下一个宏任务：
   </p>
 
   <div class="wb-grid-2" style="margin:12px 0;">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> async_order.js · 同步代码、Promise 微任务与 setTimeout 定时器的执行顺序</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> async_order.js · 同步代码、Promise 微任务与 setTimeout 的输出次序</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-async-order', this)">复制代码</button>
       </div>
       <pre class="plop-code-pre" id="code-browser-async-order"><code>console.<span class="c-fn">log</span>(<span class="c-str">'1. 同步脚本开始'</span>);
 
-<span class="c-cm">// 登记一个 0 毫秒后执行的定时器任务（进入任务队列等待下一轮调度）</span>
+<span class="c-cm">// 登记宏任务：进入定时器队列，等本轮脚本及微任务全跑完才调度</span>
 <span class="c-fn">setTimeout</span>(() =&gt; {
-  console.<span class="c-fn">log</span>(<span class="c-str">'4. setTimeout 定时器回调执行'</span>);
+  console.<span class="c-fn">log</span>(<span class="c-str">'4. setTimeout 宏任务回调执行'</span>);
 }, <span class="c-num">0</span>);
 
-<span class="c-cm">// 登记一个已完成的 Promise 回调（进入微任务队列，本轮同步代码一结束立刻清空）</span>
+<span class="c-cm">// 登记微任务：当前同步调用栈一清空就立即优先执行</span>
 Promise.<span class="c-fn">resolve</span>().<span class="c-fn">then</span>(() =&gt; {
   console.<span class="c-fn">log</span>(<span class="c-str">'3. Promise.then 微任务回调执行'</span>);
 });
 
 console.<span class="c-fn">log</span>(<span class="c-str">'2. 同步脚本结束'</span>);
-<span class="c-cm">// 控制台实际输出顺序：1 ➔ 2 ➔ 3 ➔ 4</span></code></pre>
+<span class="c-cm">// 控制台稳定输出：1 -&gt; 2 -&gt; 3 -&gt; 4</span></code></pre>
     </div>
 
-    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
-      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 为什么 <code>Promise.then</code> 比 <code>setTimeout(..., 0)</code> 先执行？</div>
-      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
-        <li><strong>第一步（跑完当前同步脚本）</strong>：从上到下依次打印 <code>1</code>、向浏览器登记定时器、向微任务队列放入 <code>then</code> 回调、最后打印 <code>2</code>。</li>
-        <li><strong>第二步（立即清空微任务 Microtasks）</strong>：每当一段主线程脚本执行结束，浏览器在去拿下一个普通任务之前，会<strong>先把当前积累的所有 <code>Promise.then / catch / finally</code>（及 <code>await</code> 后面的代码）全部执行完</strong>，因此输出 <code>3</code>。</li>
-        <li><strong>第三步（执行下一轮普通任务 Task）</strong>：微任务清空后，事件循环才从任务队列中取出到期的 <code>setTimeout</code> 回调执行，最后输出 <code>4</code>。</li>
-      </ul>
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> debounce_throttle.js · 输入防抖（停手才发）与滚动节流（匀速触发）</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-debounce', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-browser-debounce"><code><span class="c-cm">// 1. 防抖 (Debounce)：连续打字时不断重置计时，停手满 delay 毫秒才执行最后一次</span>
+<span class="c-kw">export function</span> <span class="c-fn">debounce</span>(fn, delay = <span class="c-num">250</span>) {
+  <span class="c-kw">let</span> timerId = <span class="c-kw">null</span>;
+  <span class="c-kw">return function</span> (...args) {
+    <span class="c-fn">clearTimeout</span>(timerId);
+    timerId = <span class="c-fn">setTimeout</span>(() =&gt; fn.<span class="c-fn">apply</span>(<span class="c-kw">this</span>, args), delay);
+  };
+}
+
+<span class="c-cm">// 2. 节流 (Throttle)：持续拖拽窗口或滚动时，每满 interval 毫秒最多放行一次</span>
+<span class="c-kw">export function</span> <span class="c-fn">throttle</span>(fn, interval = <span class="c-num">100</span>) {
+  <span class="c-kw">let</span> lastRun = <span class="c-num">0</span>;
+  <span class="c-kw">return function</span> (...args) {
+    <span class="c-kw">const</span> now = Date.<span class="c-fn">now</span>();
+    <span class="c-kw">if</span> (now - lastRun &gt;= interval) {
+      lastRun = now;
+      fn.<span class="c-fn">apply</span>(<span class="c-kw">this</span>, args);
+    }
+  };
+}</code></pre>
     </div>
   </div>
 </div>
 
-<!-- 04.2 · 流畅动画更新（requestAnimationFrame）与后台计算线程（Web Worker） -->
+<!-- 04.2 · requestAnimationFrame 帧对齐、Web Worker 多线程与调度选型速查表 -->
 <div class="wb-card" id="raf-and-worker" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 04.2 · 画面更新与多线程：使用 <code>requestAnimationFrame</code> 驱动动画与使用 <code>Web Worker</code> 拆分重计算</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 04.2 <code>requestAnimationFrame</code> 动画对齐与 <code>Web Worker</code> 后台线程</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 04.2 · 帧更新与后台线程：<code>requestAnimationFrame</code> 动画、<code>Web Worker</code> 重计算与异步调度选型表</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 04.2 <code>requestAnimationFrame</code> 动画、<code>Web Worker</code> 与调度选型表</h3>
 
   <p>
-    在日常开发中，除了 <code>setTimeout</code> 和 <code>Promise</code>，还有两类非常实用的浏览器调度工具：
+    针对连续视觉动画与大体积纯计算，浏览器专门提供了两套与 <code>setTimeout</code> 职责不同的 API：
   </p>
-  <ul style="font-size:13.5px; line-height:1.7;">
-    <li><strong>视觉动画更新用 <code>requestAnimationFrame(callback)</code></strong>：普通 <code>setTimeout(fn, 16)</code> 无法与屏幕的硬件刷新时刻对齐，容易出现两帧之间执行两次或漏帧卡顿；而 <code>requestAnimationFrame</code> 会在<strong>浏览器准备绘制下一帧画面之前</strong>精确调用一次，且当用户切走标签页时会自动暂停以节省电量。</li>
-    <li><strong>纯 CPU 密集型计算用 <code>Web Worker</code></strong>：如果需要对几万条表格数据做前端排序、解析超大 JSON 或计算文件哈希，直接放在主线程会卡死页面；启动一个独立的 <code>Worker</code> 线程可以在后台并行计算，算完再通过 <code>postMessage</code> 把结果发回主线程。</li>
-  </ul>
 
   <div class="wb-grid-2" style="margin:12px 0;">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> smooth_progress.js · 用 requestAnimationFrame 实现平滑进度条动画</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> smooth_progress.js · 用 requestAnimationFrame 对齐屏幕刷新率</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-raf', this)">复制代码</button>
       </div>
       <pre class="plop-code-pre" id="code-browser-raf"><code><span class="c-kw">const</span> barEl = document.<span class="c-fn">getElementById</span>(<span class="c-str">'progress-bar'</span>);
-<span class="c-kw">let</span> progress = <span class="c-num">0</span>;
+<span class="c-kw">let</span> startTs = <span class="c-kw">null</span>;
 
-<span class="c-kw">function</span> <span class="c-fn">stepFrame</span>() {
-  progress += <span class="c-num">2</span>; <span class="c-cm">// 每一帧前进 2%</span>
-  <span class="c-cm">// 使用 transform 缩放替代直接改 width，渲染开销更低</span>
-  barEl.style.transform = <span class="c-str">`scaleX(${progress / 100})`</span>;
+<span class="c-cm">// rAF 会把高精度时间戳 timestamp 传给回调，切到后台标签页时自动暂停省电</span>
+<span class="c-kw">function</span> <span class="c-fn">stepFrame</span>(timestamp) {
+  <span class="c-kw">if</span> (!startTs) startTs = timestamp;
+  <span class="c-cm">// 按经过的毫秒数算进度（500ms 走完），兼容 60Hz 与 120Hz 高刷屏匀速动画</span>
+  <span class="c-kw">const</span> ratio = Math.<span class="c-fn">min</span>((timestamp - startTs) / <span class="c-num">500</span>, <span class="c-num">1</span>);
+  barEl.style.transform = <span class="c-str">`scaleX(${ratio})`</span>; <span class="c-cm">// 优先用 transform 走 GPU 合成</span>
 
-  <span class="c-kw">if</span> (progress &lt; <span class="c-num">100</span>) {
-    <span class="c-cm">// 还没到 100% 时，继续预约下一帧渲染前执行 stepFrame</span>
-    window.<span class="c-fn">requestAnimationFrame</span>(stepFrame);
-  }
+  <span class="c-kw">if</span> (ratio &lt; <span class="c-num">1</span>) window.<span class="c-fn">requestAnimationFrame</span>(stepFrame);
 }
-
-<span class="c-cm">// 启动第一帧动画</span>
 window.<span class="c-fn">requestAnimationFrame</span>(stepFrame);</code></pre>
     </div>
 
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> worker_demo.js · 主线程将耗时计算交给 Web Worker 后台线程</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> worker_demo.js · 用 Web Worker 将千万级循环移出主线程</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-worker', this)">复制代码</button>
       </div>
-      <pre class="plop-code-pre" id="code-browser-worker"><code><span class="c-cm">// ===== 主线程代码 (main.js) =====</span>
-<span class="c-kw">const</span> worker = <span class="c-kw">new</span> <span class="c-fn">Worker</span>(<span class="c-str">'./heavy-task.js'</span>);
-
-<span class="c-cm">// 1. 向 Worker 线程发送需要处理的数据</span>
-worker.<span class="c-fn">postMessage</span>({ count: <span class="c-num">50000000</span> });
-
-<span class="c-cm">// 2. 监听 Worker 算完后发回的消息（期间主线程依然流畅响应点击）</span>
-worker.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</span>, (event) =&gt; {
-  console.<span class="c-fn">log</span>(<span class="c-str">'收到后台计算结果：'</span>, event.data.total);
+      <pre class="plop-code-pre" id="code-browser-worker"><code><span class="c-cm">// ===== 主线程 (main.js) =====</span>
+<span class="c-kw">const</span> worker = <span class="c-kw">new</span> <span class="c-fn">Worker</span>(<span class="c-kw">new</span> <span class="c-fn">URL</span>(<span class="c-str">'./calc.worker.js'</span>, <span class="c-kw">import</span>.meta.url), { type: <span class="c-str">'module'</span> });
+worker.<span class="c-fn">postMessage</span>({ prices: [<span class="c-num">199</span>, <span class="c-num">299</span>, <span class="c-num">89</span>] });
+worker.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</span>, (e) =&gt; {
+  console.<span class="c-fn">log</span>(<span class="c-str">'后台汇总金额：'</span>, e.data.sum);
+  worker.<span class="c-fn">terminate</span>(); <span class="c-cm">// 一次性重任务用完记得销毁释放线程内存</span>
 });
 
-<span class="c-cm">// ===== Worker 线程代码 (heavy-task.js) =====</span>
-<span class="c-cm">// 注意：Worker 处于独立线程，不能访问 document / window 等 DOM 对象</span>
-self.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</span>, (event) =&gt; {
-  <span class="c-kw">let</span> total = <span class="c-num">0</span>;
-  <span class="c-kw">for</span> (<span class="c-kw">let</span> i = <span class="c-num">0</span>; i &lt; event.data.count; i++) total += i;
-  self.<span class="c-fn">postMessage</span>({ total }); <span class="c-cm">// 算完发回主线程</span>
+<span class="c-cm">// ===== 独立工作线程 (calc.worker.js，注意内部无 document / window) =====</span>
+self.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</span>, (e) =&gt; {
+  <span class="c-kw">const</span> sum = e.data.prices.<span class="c-fn">reduce</span>((acc, n) =&gt; acc + n, <span class="c-num">0</span>);
+  self.<span class="c-fn">postMessage</span>({ sum });
 });</code></pre>
     </div>
   </div>
 
-  <div class="plop-callout tip" style="margin-bottom:0;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 底层延伸：</strong>在浏览器一帧（60Hz 下约 16.7ms）的生命周期中，宏任务、微任务检查点、<code>requestAnimationFrame</code>、样式计算、布局、绘制与 <code>requestIdleCallback</code> 究竟按什么精确顺序流转？详见 <a href="principles.html#event-loop"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.05 HTML 事件循环规范与一帧生命周期 ↗</a>。
+  <div class="table-wrap" style="margin-bottom:10px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:28%">业务调度需求</th>
+          <th style="width:26%">推荐浏览器 API</th>
+          <th>执行时机与避坑要点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>搜索框停手后再发请求 / 按钮防连点</strong></td>
+          <td><code>setTimeout</code> 防抖（<code>debounce</code>）</td>
+          <td>注意单页组件卸载时务必调用 <code>clearTimeout</code> 清理残余定时器，防止闭包引用已销毁组件引发内存泄漏。</td>
+        </tr>
+        <tr>
+          <td><strong>在当前函数结束后、浏览器重绘前立刻衔接状态</strong></td>
+          <td><code>Promise.then</code> / <code>queueMicrotask</code></td>
+          <td>同一轮微任务内切勿写死循环追加微任务，否则会彻底饿死主线程导致画面永久卡死。</td>
+        </tr>
+        <tr>
+          <td><strong>连续更新进度条、拖拽跟手、Canvas 游戏帧</strong></td>
+          <td><code>requestAnimationFrame(fn)</code></td>
+          <td>在每帧样式计算与绘制前精准触发一次；动画计算务必基于回调入参 <code>timestamp</code> 时间差，不要写死每帧加固定像素。</td>
+        </tr>
+        <tr>
+          <td><strong>检测图片或列表底部是否滚入可视区域</strong></td>
+          <td><code>IntersectionObserver</code></td>
+          <td>由浏览器合成引擎异步计算交叉比例，<strong>全面替代监听 <code>scroll</code> 事件读 <code>getBoundingClientRect()</code></strong>，彻底消除滚动布局抖动。</td>
+        </tr>
+        <tr>
+          <td><strong>大表格前端排序、大文件算哈希、Markdown/Excel 解析</strong></td>
+          <td><code>Web Worker</code>（配合 <code>Transferable</code> 零拷贝传输 <code>ArrayBuffer</code>）</td>
+          <td>运行在独立操作系统线程，完全不占主线程预算；传输几十 MB 二进制块时传 <code>postMessage(buf, [buf])</code> 直接转移内存所有权避免深拷贝耗时。</td>
+        </tr>
+      </tbody>
+    </table>
   </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>在 60Hz 屏幕 <code>16.67ms</code> 一帧的垂直同步（<code>VSync</code>）窗口内，宏任务、微任务检查点、<code>rAF</code>、<code>Style/Layout/Paint</code> 与空闲回调 <code>requestIdleCallback</code> 按什么精确顺序流转？为什么嵌套超过 5 层的 <code>setTimeout(fn, 0)</code> 会被强制钳制到至少 <code>4ms</code>？详见 <a href="principles.html#event-loop">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.05 HTML 事件循环规范与一帧生命周期》</a>。
+  </p>
+</div>
+
+<!-- 章末即时场景自测（默认折叠） -->
+<div class="wb-card" id="async-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（默认折叠）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小林在 <code>Web Worker</code> 脚本里算完报表后，顺手写了一行 <code>document.getElementById('result').textContent = total</code>，为什么直接抛异常崩了？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">为了避免多线程同时读写同一棵 DOM 树引发复杂的竞态加锁灾难，浏览器设计上规定 <strong>DOM 对象（<code>document / window</code>）只能由渲染主线程独占访问</strong>。<code>Web Worker</code> 只能通过 <code>self.postMessage({ total })</code> 把计算结果发回主线程，由主线程监听 <code>message</code> 事件后更新 DOM。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 小陈用 <code>requestAnimationFrame</code> 写了个每次调用固定向右移动 <code>2px</code> 的弹幕，在 60Hz 显示器上速度刚好，为什么换到新款 MacBook Pro（120Hz ProMotion 屏幕）上弹幕速度快了一倍？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 <code>requestAnimationFrame</code> 的调用频率跟随屏幕硬件刷新率：60Hz 每秒调 60 次（移动 <code>120px/s</code>），而 120Hz 每秒调 120 次（变成 <code>240px/s</code>）。正确做法是利用回调传入的 <code>timestamp</code> 参数，按 <strong><code>位移 = 速度(px/ms) × (当前帧 timestamp - 起始 timestamp)</code></strong> 计算位置，所有刷新率屏幕上观感速度完全一致。</p>
+    </div>
+  </details>
 </div>

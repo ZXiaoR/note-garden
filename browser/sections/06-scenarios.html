@@ -1,0 +1,369 @@
+<!-- ====================================================================
+     PART 06: 常见业务场景实战：8 大电商、社区与后台核心前端工程闭环
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="scenarios">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">常见业务场景实战：8 大电商、社区与后台核心前端工程闭环</span>
+  <span class="plop-tag tomato">SEARCH RACE × AUTH COOKIE × VIRTUAL LIST × CHUNK UPLOAD × PERF SOP</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>将前五章的网络请求、DOM 事件、异步线程、存储缓存与跨域规则组合成可直接落地的工程方案——独立解决搜索框旧响应覆盖新结果、双击重复扣款与登录凭证防窃、千条动态评论渲染与草稿防丢、首屏大图防跳动、GB 级文件分片不卡界面、发版瞬间白屏兜底、跨子域单点登录与线上卡顿火焰图诊断。
+</div>
+
+<!-- 场景 1：搜索框实时联想防抖 + AbortController 取消过期请求 -->
+<div class="wb-card" id="sc-search-race" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 06.1 · 场景一：商城搜索框实时联想（防抖限频 + <code>AbortController</code> 消除竞态乱序）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 06.1 搜索实时联想：只防抖还不够，必须取消在途旧请求</h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：用户在商城顶部输入商品名（如先敲 <code>手机</code>，停顿一下又接着敲成 <code>手机壳</code>），下拉面板需实时展示匹配联想词，既不能每敲一个拼音字母就打爆后端检索库，也绝不能出现输入框里写着“手机壳”、下拉列表却闪回“手机”的乱序错位。</li>
+    <li><strong>方案设计</strong>：组合使用第 04 章的 <code>debounce</code>（停手 <code>200ms</code> 再发请求）与第 02 章的 <code>AbortController</code>——每次发起新搜索请求前，立刻调用上一个控制器的 <code>abort()</code> 中止仍在路上的旧请求。</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> search_suggest.js · 防抖 + AbortController 根治网络慢响应倒挂覆盖</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-search', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-search"><code><span class="c-kw">let</span> activeController = <span class="c-kw">null</span>;
+
+<span class="c-kw">const</span> fetchSuggestions = <span class="c-fn">debounce</span>(<span class="c-kw">async</span> (keyword) =&gt; {
+  <span class="c-cm">// 1. 若上一次搜索请求还在路上，立即取消它，防止它晚返回把新结果覆盖掉</span>
+  <span class="c-kw">if</span> (activeController) activeController.<span class="c-fn">abort</span>();
+  <span class="c-kw">if</span> (!keyword.<span class="c-fn">trim</span>()) <span class="c-kw">return</span> <span class="c-fn">renderList</span>([]);
+
+  activeController = <span class="c-kw">new</span> <span class="c-fn">AbortController</span>();
+  <span class="c-kw">try</span> {
+    <span class="c-kw">const</span> url = <span class="c-kw">new</span> <span class="c-fn">URL</span>(<span class="c-str">'/api/products/suggest'</span>, window.location.origin);
+    url.searchParams.<span class="c-fn">set</span>(<span class="c-str">'q'</span>, keyword.<span class="c-fn">trim</span>());
+
+    <span class="c-kw">const</span> res = <span class="c-kw">await</span> <span class="c-fn">fetch</span>(url, { signal: activeController.signal });
+    <span class="c-kw">if</span> (!res.ok) <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">`HTTP ${res.status}`</span>);
+    <span class="c-fn">renderList</span>(<span class="c-kw">await</span> res.<span class="c-fn">json</span>());
+  } <span class="c-kw">catch</span> (err) {
+    <span class="c-cm">// 2. 主动取消会抛出 Name 为 AbortError 的异常，属于预期行为无需弹报错提示</span>
+    <span class="c-kw">if</span> (err.name === <span class="c-str">'AbortError'</span>) <span class="c-kw">return</span>;
+    console.<span class="c-fn">error</span>(<span class="c-str">'联想词查询失败：'</span>, err);
+  }
+}, <span class="c-num">200</span>);
+
+<span class="c-cm">// 3. 中文拼音输入法兼容：在拼写选词阶段（isComposing）暂不触发搜索，选词上屏后再触发</span>
+inputEl.<span class="c-fn">addEventListener</span>(<span class="c-str">'input'</span>, (e) =&gt; {
+  <span class="c-kw">if</span> (!e.isComposing) <span class="c-fn">fetchSuggestions</span>(e.target.value);
+});
+inputEl.<span class="c-fn">addEventListener</span>(<span class="c-str">'compositionend'</span>, (e) =&gt; <span class="c-fn">fetchSuggestions</span>(e.target.value));</code></pre>
+  </div>
+
+  <p style="font-size:13px; margin:0 0 8px;">
+    <strong>关键配置与常见坑</strong>：① 为什么只加防抖还会乱序？因为第 1 次搜 <code>手机</code> 可能命中冷数据耗时 <code>600ms</code>，停顿后第 2 次搜 <code>手机壳</code> 命中热缓存仅耗时 <code>80ms</code>——若不取消旧请求，第 1 次响应会在最后到达并覆盖掉正确结果；② 中文输入法敲拼音字母时每按一下都会触发 <code>input</code> 事件，务必结合 <code>e.isComposing</code> 与 <code>compositionend</code> 过滤未上屏拼音。
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#navigation-lifecycle">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 01.1 网络服务请求生命周期》</a> 与 <a href="principles.html#whatwg-event-loop">《05.1 多任务队列异步回调》</a>。
+  </p>
+</div>
+
+<!-- 场景 2：订单提交防重与登录态安全存储 -->
+<div class="wb-card" id="sc-auth-idempotent" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 06.2 · 场景二：电商确认下单防重复提交与登录凭证防窃（<code>Idempotency-Key</code> + <code>HttpOnly Cookie</code>）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 06.2 下单防重与登录态选型：按钮态锁定 + 幂等键 + 安全 Cookie</h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：小陈在弱网地铁上点“提交订单”，因为转圈慢连点了三次，或者网关超时触发了重试，决不能创建三笔重复扣款订单；同时用户的登录凭证不能被页面里偶发的 XSS 漏洞一键打包偷走。</li>
+    <li><strong>方案设计</strong>：① <strong>登录态存储</strong>：拒绝把长效刷新令牌（Refresh Token）明文塞进 <code>localStorage</code>（一旦任何第三方包或富文本触发 XSS，一行 <code>localStorage.getItem('token')</code> 即可盗号），改由后端通过 <code>Set-Cookie: sid=...; HttpOnly; Secure; SameSite=Lax; Path=/</code> 种下前端 JS 不可读的会话凭证；② <strong>防重双保险</strong>：进入结算页时生成一个唯一幂等流水号 <code>crypto.randomUUID()</code>，点击瞬间立刻禁用按钮防连点，并在请求头带上 <code>Idempotency-Key</code> 供后端 <a href="../redis/index.html">Redis</a> 去重。</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> submit_order.js · UI 禁用锁 + 幂等键重试安全提交</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-order', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-order"><code><span class="c-cm">// 进入结算确认页时生成一次幂等键；只要没下单成功，弱网重试也复用同一个 Key</span>
+<span class="c-kw">let</span> checkoutIdempotencyKey = crypto.<span class="c-fn">randomUUID</span>();
+<span class="c-kw">let</span> submitting = <span class="c-kw">false</span>;
+
+submitBtn.<span class="c-fn">addEventListener</span>(<span class="c-str">'click'</span>, <span class="c-kw">async</span> () =&gt; {
+  <span class="c-kw">if</span> (submitting) <span class="c-kw">return</span>; <span class="c-cm">// 第一道锁：内存布尔锁 + 按钮 disabled 拦截手抖连点</span>
+  submitting = <span class="c-kw">true</span>;
+  submitBtn.disabled = <span class="c-kw">true</span>;
+
+  <span class="c-kw">try</span> {
+    <span class="c-kw">const</span> res = <span class="c-kw">await</span> <span class="c-fn">fetch</span>(<span class="c-str">'/api/orders'</span>, {
+      method: <span class="c-str">'POST'</span>,
+      credentials: <span class="c-str">'same-origin'</span>, <span class="c-cm">// 自动附带服务端种下的 HttpOnly 会话 Cookie</span>
+      headers: {
+        <span class="c-str">'Content-Type'</span>: <span class="c-str">'application/json'</span>,
+        <span class="c-str">'Idempotency-Key'</span>: checkoutIdempotencyKey <span class="c-cm">// 第二道锁：后端用 Redis SET NX 拦截重复请求</span>
+      },
+      body: JSON.<span class="c-fn">stringify</span>({ skuId: <span class="c-num">10086</span>, qty: <span class="c-num">1</span> })
+    });
+    <span class="c-kw">if</span> (!res.ok) <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">`下单失败 (${res.status})`</span>);
+    checkoutIdempotencyKey = crypto.<span class="c-fn">randomUUID</span>(); <span class="c-cm">// 成功后轮换新 Key</span>
+  } <span class="c-kw">finally</span> {
+    submitting = <span class="c-kw">false</span>;
+    submitBtn.disabled = <span class="c-kw">false</span>;
+  }
+});</code></pre>
+  </div>
+
+  <p style="font-size:13px; margin:0 0 8px;">
+    <strong>常见坑</strong>：切勿在每次点击回调内部才调用 <code>crypto.randomUUID()</code>！如果第一次请求在服务端已经落库成功、只是回包时断网超时，用户再点一次若换了新 UUID，后端就会当成第二笔全新订单再次扣款。
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么给 Cookie 加上 <code>SameSite=Lax</code> 后，外部钓鱼网站用隐藏表单发起跨站请求伪造（<code>CSRF</code>，Cross-Site Request Forgery）时浏览器会自动剥离 Cookie？详见 <a href="principles.html#xss-csrf-defense">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.2 XSS 与 CSRF 攻击原理及浏览器级防御》</a>。
+  </p>
+</div>
+
+<!-- 场景 3：长列表动态交互、本地草稿恢复与多标签页同步 -->
+<div class="wb-card" id="sc-list-draft" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 06.3 · 场景三：社区长帖评论区交互、输入草稿自动保存与跨标签页退出同步</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 06.3 社区评论与草稿：事件委托 + <code>sessionStorage</code> + <code>BroadcastChannel</code></h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：社区帖子下有上千条评论（支持点赞/删除），用户正在撰写长篇回复时不小心按了刷新不能丢字；且当用户在标签页 B 点击“退出登录”时，同时开着的标签页 A 和 C 也要立即清空敏感视图跳回登录态。</li>
+    <li><strong>方案设计</strong>：① 评论点赞/删除复用 <a href="#event-delegation">03.2 事件委托</a>（超 1000 条节点时配合定高容器仅渲染可视窗口内的 20 条虚拟列表节点）；② 当前标签页未提交的长评草稿防抖存入 <code>sessionStorage</code>（关页即销毁不污染其他帖子）；③ 同源多标签页实时广播使用原生 <code>BroadcastChannel</code> API：</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> draft_and_sync.js · 刷新不丢草稿 + 多标签页登录态秒级联动</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-draft', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-draft"><code><span class="c-cm">// 1. 草稿防丢：进入页面恢复草稿，输入停手 300ms 写入 sessionStorage，发送成功后 removeItem</span>
+<span class="c-kw">const</span> DRAFT_KEY = <span class="c-str">`reply_draft_${postId}`</span>;
+textareaEl.value = sessionStorage.<span class="c-fn">getItem</span>(DRAFT_KEY) || <span class="c-str">''</span>;
+textareaEl.<span class="c-fn">addEventListener</span>(<span class="c-str">'input'</span>, <span class="c-fn">debounce</span>(() =&gt; {
+  sessionStorage.<span class="c-fn">setItem</span>(DRAFT_KEY, textareaEl.value);
+}, <span class="c-num">300</span>));
+
+<span class="c-cm">// 2. 同源跨标签页实时通信：任意标签页点退出，其余所有已打开的同源标签页同步清空状态</span>
+<span class="c-kw">const</span> authChannel = <span class="c-kw">new</span> <span class="c-fn">BroadcastChannel</span>(<span class="c-str">'garden_auth_sync'</span>);
+logoutBtn.<span class="c-fn">addEventListener</span>(<span class="c-str">'click'</span>, <span class="c-kw">async</span> () =&gt; {
+  <span class="c-kw">await</span> <span class="c-fn">fetch</span>(<span class="c-str">'/api/logout'</span>, { method: <span class="c-str">'POST'</span> });
+  authChannel.<span class="c-fn">postMessage</span>({ type: <span class="c-str">'LOGOUT'</span> });
+  window.location.<span class="c-fn">replace</span>(<span class="c-str">'/login'</span>);
+});
+authChannel.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</span>, (e) =&gt; {
+  <span class="c-kw">if</span> (e.data?.type === <span class="c-str">'LOGOUT'</span>) window.location.<span class="c-fn">replace</span>(<span class="c-str">'/login'</span>);
+});</code></pre>
+  </div>
+
+  <p style="font-size:13px; margin:0 0 8px;">
+    <strong>常见坑</strong>：不要一次性往真实 DOM 树里挂载超过 <code>1500</code> 个复杂评论卡片节点——即便首屏渲染勉强能看，后续任意一次微小的窗口尺寸变化也会迫使渲染主线程重算上万个子节点的盒模型坐标。
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#reflow-repaint-composite">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 04.2 重排、重绘开销分级与合成器优化》</a>。
+  </p>
+</div>
+
+<!-- 场景 4：商品详情页首屏头图秒开与防布局跳动 -->
+<div class="wb-card" id="sc-img-cls" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 06.4 · 场景四：电商商品详情页多图加载（首屏头图提权 + 尺寸预留防跳动 + 屏下懒加载）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 06.4 商品大图秒开与防跳动：<code>fetchpriority</code> + <code>aspect-ratio</code> + <code>lazy</code></h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：商品详情页有 1 张首屏主图和底部 30 张长图文详情。过去要么 31 张图一拥而上抢光带宽拖慢首屏，要么用户刚准备点“立即购买”按钮的瞬间，上方主图突然加载完成把整个页面往下猛顶一截导致误点广告。</li>
+    <li><strong>方案设计</strong>：区分<strong>首屏关键图</strong>与<strong>屏下折叠图</strong>差异化声明属性，并为所有图片容器显式声明宽高比提前占住几何空间：</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> product_images.html · 首屏主图最高优先级 + 零布局跳动 + 屏下原生懒加载</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-img', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-img"><code><span class="c-cm">&lt;!-- 1. 首屏第一张主图：显式给 width/height 提前算出宽高比占位（CSS 设 width:100%; height:auto 自适应），</span>
+<span class="c-cm">        加 fetchpriority="high" 提权下载，且严禁给首屏主图加 loading="lazy" --&gt;</span>
+&lt;picture&gt;
+  &lt;source srcset=<span class="c-str">"/cdn/keyboard-hero.avif"</span> type=<span class="c-str">"image/avif"</span>&gt;
+  &lt;source srcset=<span class="c-str">"/cdn/keyboard-hero.webp"</span> type=<span class="c-str">"image/webp"</span>&gt;
+  &lt;img src=<span class="c-str">"/cdn/keyboard-hero.jpg"</span> alt=<span class="c-str">"无线机械键盘主图"</span>
+       width=<span class="c-str">"1200"</span> height=<span class="c-str">"800"</span> fetchpriority=<span class="c-str">"high"</span>
+       style=<span class="c-str">"width: 100%; height: auto; aspect-ratio: 3 / 2;"</span>&gt;
+&lt;/picture&gt;
+
+<span class="c-cm">&lt;!-- 2. 屏幕下方的 30 张详情长图：统一开启原生 loading="lazy" + 异步图像解码 decoding="async" --&gt;</span>
+&lt;img src=<span class="c-str">"/cdn/detail-01.webp"</span> alt=<span class="c-str">"轴体拆解图"</span>
+     width=<span class="c-str">"1200"</span> height=<span class="c-str">"1600"</span> loading=<span class="c-str">"lazy"</span> decoding=<span class="c-str">"async"</span>
+     style=<span class="c-str">"width: 100%; height: auto;"</span>&gt;</code></pre>
+  </div>
+
+  <p style="font-size:13px; margin:0 0 8px;">
+    <strong>常见坑</strong>：许多团队全局一刀切给页面所有 <code>&lt;img&gt;</code> 组件都默认加上了 <code>loading="lazy"</code>——这会让浏览器在首屏布局算完之前不敢提前下载首屏主图，直接导致首屏<strong>最大内容绘制（<code>LCP</code>，Largest Contentful Paint）</strong>恶化数百毫秒。
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#html-parser-preload-scanner">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 03.1 预加载扫描器（Preload Scanner）》</a> 与 <a href="principles.html#core-web-vitals">《06.3 Core Web Vitals（LCP / CLS）量化原理》</a>。
+  </p>
+</div>
+
+<!-- 场景 5：大文件分片秒传与 Worker 算哈希不卡界面 -->
+<div class="wb-card" id="sc-upload-worker" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mustard"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 06.5 · 场景五：网盘/工单大视频分片上传与秒传校验（<code>Blob.slice</code> + <code>Web Worker</code> 计算 SHA-256）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 06.5 大文件分片上传：<code>Blob.slice</code> 流式切块 + Worker 后台算指纹</h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：用户上传一个 <code>500 MB</code> 的故障录屏视频，要求计算文件内容摘要实现“已存在文件秒传”和“断网后只重传未完成分片”，且计算哈希与上传全过程页面动画、输入框不能出现任何卡死。</li>
+    <li><strong>方案设计</strong>：① <code>&lt;input type="file"&gt;</code> 拿到的 <code>File</code> 对象本质上只是指向磁盘文件的句柄，调用 <code>file.slice(start, end)</code> 切成 <code>5 MB</code> 分片时<strong>不会把 500 MB 一次性读进内存</strong>；② 将分片交给 <code>Web Worker</code> 调用原生硬件加速的 <code>crypto.subtle.digest('SHA-256', chunk)</code> 计算摘要，主线程并发控制在 3~4 路分片上传：</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> chunk_upload.js · 按 5MB 零内存暴涨切片 + 询问已传分片实现断点续传</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-upload', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-upload"><code><span class="c-kw">const</span> CHUNK_SIZE = <span class="c-num">5</span> * <span class="c-num">1024</span> * <span class="c-num">1024</span>; <span class="c-cm">// 每片 5 MB</span>
+
+<span class="c-kw">async function</span> <span class="c-fn">uploadLargeFile</span>(file) {
+  <span class="c-cm">// 1. 将 File 对象传给 Web Worker（结构化克隆仅传文件元数据引用，后台线程分块读盘算哈希）</span>
+  <span class="c-kw">const</span> fileHash = <span class="c-kw">await</span> <span class="c-fn">computeHashInWorker</span>(file);
+
+  <span class="c-cm">// 2. 秒传与断点查询：询问后端该哈希是否已存在，或已经收到了哪几号分片</span>
+  <span class="c-kw">const</span> { uploaded, doneIndices = [] } = <span class="c-kw">await</span> <span class="c-fn">requestJson</span>(<span class="c-str">`/api/uploads/check?hash=${fileHash}`</span>);
+  <span class="c-kw">if</span> (uploaded) <span class="c-kw">return</span> console.<span class="c-fn">log</span>(<span class="c-str">'命中秒传，0 字节上传完成'</span>);
+
+  <span class="c-cm">// 3. 跳过已上传分片，仅上传缺失分片（生产环境可用并发池限制同时 3 路请求）</span>
+  <span class="c-kw">const</span> totalChunks = Math.<span class="c-fn">ceil</span>(file.size / CHUNK_SIZE);
+  <span class="c-kw">for</span> (<span class="c-kw">let</span> idx = <span class="c-num">0</span>; idx &lt; totalChunks; idx++) {
+    <span class="c-kw">if</span> (doneIndices.<span class="c-fn">includes</span>(idx)) <span class="c-kw">continue</span>;
+    <span class="c-kw">const</span> chunkBlob = file.<span class="c-fn">slice</span>(idx * CHUNK_SIZE, (idx + <span class="c-num">1</span>) * CHUNK_SIZE);
+    <span class="c-kw">const</span> form = <span class="c-kw">new</span> <span class="c-fn">FormData</span>();
+    form.<span class="c-fn">append</span>(<span class="c-str">'hash'</span>, fileHash);
+    form.<span class="c-fn">append</span>(<span class="c-str">'index'</span>, String(idx));
+    form.<span class="c-fn">append</span>(<span class="c-str">'chunk'</span>, chunkBlob);
+    <span class="c-kw">await</span> <span class="c-fn">fetch</span>(<span class="c-str">'/api/uploads/chunk'</span>, { method: <span class="c-str">'POST'</span>, body: form });
+  }
+  <span class="c-kw">await</span> <span class="c-fn">requestJson</span>(<span class="c-str">'/api/uploads/merge'</span>, { method: <span class="c-str">'POST'</span>, data: { hash: fileHash, totalChunks } });
+}</code></pre>
+  </div>
+
+  <p style="font-size:13px; margin:0 0 8px;">
+    <strong>常见坑</strong>：切勿对 <code>500 MB</code> 的整个 <code>File</code> 直接调用 <code>await file.arrayBuffer()</code>！那会瞬间在渲染进程堆内存里申请半个 GB 的连续内存块，在手机端 WebView 上会直接触发渲染进程内存溢出（Out of Memory）白屏崩溃。
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#frame-lifecycle-pipeline">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 05.2 一帧 16.67ms 渲染预算与主线程防阻塞》</a>。
+  </p>
+</div>
+
+<!-- 场景 6：发版后用户报白屏 ChunkLoadError 或仍看到旧版本 -->
+<div class="wb-card" id="sc-deploy-cache" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.6 · 场景六：前端发版瞬间在线老用户点击菜单报 <code>Failed to fetch dynamically imported module</code> 白屏</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.6 发版旧页面与懒加载分包 <code>404</code> 白屏闭环治理</h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：小林下午 3 点上线了新版后台，结果已经打开着网页没刷新的运营同学点击“财务报表”子菜单时页面突然白屏，控制台报 <code>TypeError: Failed to fetch dynamically imported module: .../ReportView.a1b2c3.js (404)</code>。</li>
+    <li><strong>根因与方案设计</strong>：路由懒加载会在点击菜单时才去下载子分包。如果部署脚本在发新版时<strong>把服务器上旧版本的静态文件清空覆盖了</strong>，停留着未刷新的老标签页手里拿的还是旧版路由映射表，去请求 <code>ReportView.a1b2c3.js</code> 自然拿到 <code>404</code>。根治需前后端两步配合：① 静态资源目录采用<strong>增量追加保留最近 N 个历史版本的哈希文件</strong>（详见 <a href="#prod-rum-deploy">07.3</a>）；② 前端监听动态模块加载失败事件，带防死循环标记自动刷新一次拉取最新 <code>index.html</code>：</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin-bottom:10px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> chunk_reload_guard.js · 监听 Vite / 原生 ESM 动态分包 404 并安全单次自愈刷新</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-chunk', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-chunk"><code><span class="c-cm">// Vite 4.4+ 专门在动态 import 分包 404 时派发 vite:preloadError 事件</span>
+window.<span class="c-fn">addEventListener</span>(<span class="c-str">'vite:preloadError'</span>, (event) =&gt; {
+  event.<span class="c-fn">preventDefault</span>();
+  <span class="c-kw">const</span> RELOAD_KEY = <span class="c-str">'chunk_reload_guard'</span>;
+  <span class="c-kw">const</span> lastReload = <span class="c-fn">Number</span>(sessionStorage.<span class="c-fn">getItem</span>(RELOAD_KEY) || <span class="c-num">0</span>);
+
+  <span class="c-cm">// 防死循环保护：10 秒内最多自动重载 1 次，避免 CDN 真挂掉时页面无限疯狂刷新</span>
+  <span class="c-kw">if</span> (Date.<span class="c-fn">now</span>() - lastReload &gt; <span class="c-num">10000</span>) {
+    sessionStorage.<span class="c-fn">setItem</span>(RELOAD_KEY, String(Date.<span class="c-fn">now</span>()));
+    window.location.<span class="c-fn">reload</span>();
+  }
+});</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#cache-state-machine">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.1 强缓存与协商缓存决策状态机》</a> 与 <a href="principles.html#etag-vs-last-modified">《02.2 ETag 与 Last-Modified 对比》</a>。
+  </p>
+</div>
+
+<!-- 场景 7：跨子域单点登录（SSO）与预检请求优化 -->
+<div class="wb-card" id="sc-cors-sso" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.7 · 场景七：跨子域单点登录（<code>SSO</code>）共享 Cookie 与消除每次接口调用的 <code>OPTIONS</code> 预检延迟</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.7 跨子域单点登录与 CORS 预检缓存（<code>Max-Age</code> + <code>Vary: Origin</code>）</h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>业务需求</strong>：集团有商城 <code>shop.example.com</code> 与会员中心 <code>vip.example.com</code>，希望在一处登录后两处自动免登（单点登录 <code>SSO</code>，Single Sign-On），且两处统一请求 <code>api.example.com</code> 时不要每个 POST 接口都多花一趟网络往返发 <code>OPTIONS</code> 请求。</li>
+    <li><strong>方案设计</strong>：① 由于三者共享同一个有效根站点 <code>example.com</code>（属于<strong>跨源但同站 Same-Site</strong>），登录接口种 Cookie 时显式指定 <code>Domain=.example.com; Path=/; HttpOnly; Secure; SameSite=Lax</code>，两个子域名请求 <code>api.example.com</code>（配置 <code>credentials: 'include'</code>）即可共享同一份登录态；② 网关按白名单动态回显 <code>Access-Control-Allow-Origin</code>，加上 <strong><code>Access-Control-Max-Age: 86400</code></strong> 让浏览器将预检结果缓存 24 小时，并<strong>强制返回 <code>Vary: Origin</code></strong>。</li>
+    <li><strong>常见坑（CDN 缓存串源故障）</strong>：如果接口或静态字体挂在 CDN 后面，后端动态根据请求头返回了 <code>Access-Control-Allow-Origin: https://shop.example.com</code> 却<strong>漏写了 <code>Vary: Origin</code></strong>，CDN 会把这份响应头缓存下来直接原样返给随后访问的 <code>https://vip.example.com</code> 用户，导致后者因 <code>Allow-Origin</code> 域名不匹配大面积跨域报错！</li>
+  </ul>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#cors-preflight-internals">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.1 同源 vs 同站（eTLD+1）辨析与 CORS 预检请求时序图》</a>。
+  </p>
+</div>
+
+<!-- 场景 8：线上白屏慢与交互卡顿四步排查 SOP -->
+<div class="wb-card" id="sc-perf-sop" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.8 · 场景八：用户反馈「打开网页白屏 4 秒、点筛选按钮卡顿半秒」的标准排障闭环</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.8 线上加载慢与交互卡顿排障 SOP（<code>Navigation Timing</code> + 读写分离）</h3>
+
+  <ul style="font-size:13.3px; line-height:1.68;">
+    <li><strong>现象与排查思路</strong>：不要凭感觉盲猜代码。<strong>“首屏白屏慢”看 <code>Network</code> 瀑布流与 <code>Navigation Timing</code></strong>（先定性是 DNS/建连慢、服务端首字节到达时间 <code>TTFB</code>，Time To First Byte 慢，还是几 MB 未拆包的同步 JS 阻塞解析）；<strong>“点击输入掉帧卡顿”看 <code>Performance</code> 面板主线程火焰图</strong>（寻找标红角的长任务与紫色 <code>Layout</code> 强制同步布局块）：</li>
+  </ul>
+
+  <div class="wb-grid-2" style="margin-bottom:10px;">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> nav_timing.js · 在控制台一键定位首屏加载慢在哪一段（毫秒）</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-nav-timing', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-browser-nav-timing"><code><span class="c-kw">const</span> [nav] = performance.<span class="c-fn">getEntriesByType</span>(<span class="c-str">'navigation'</span>);
+<span class="c-kw">if</span> (nav) {
+  console.<span class="c-fn">table</span>({
+    <span class="c-str">'1. DNS 解析耗时 (ms)'</span>: Math.<span class="c-fn">round</span>(nav.domainLookupEnd - nav.domainLookupStart),
+    <span class="c-str">'2. TCP + TLS 握手 (ms)'</span>: Math.<span class="c-fn">round</span>(nav.connectEnd - nav.connectStart),
+    <span class="c-str">'3. 服务端响应等待 TTFB (ms)'</span>: Math.<span class="c-fn">round</span>(nav.responseStart - nav.requestStart),
+    <span class="c-str">'4. HTML 正文传输 (ms)'</span>: Math.<span class="c-fn">round</span>(nav.responseEnd - nav.responseStart),
+    <span class="c-str">'5. DOM 解析与 defer 执行 (ms)'</span>: Math.<span class="c-fn">round</span>(nav.domContentLoadedEventEnd - nav.responseEnd)
+  });
+}</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> fix_layout_thrashing.js · 修复循环内“先写后读”引发的百毫秒布局抖动</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-thrash', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-thrash"><code><span class="c-cm">// 反例（慢 20 倍）：每次循环写完 style 紧接着读 offsetWidth，逼迫浏览器同步重排 200 次</span>
+<span class="c-cm">// for (const box of boxes) { box.style.width = `${panel.offsetWidth / 2}px`; }</span>
+
+<span class="c-cm">// 正例（读写分离）：在循环外先集中读完一次几何宽度存入变量，循环内只做纯写入（仅触发 1 次重排）</span>
+<span class="c-kw">const</span> targetWidth = <span class="c-str">`${panelEl.offsetWidth / 2}px`</span>;
+<span class="c-kw">for</span> (<span class="c-kw">const</span> box <span class="c-kw">of</span> boxes) {
+  box.style.width = targetWidth;
+}</code></pre>
+    </div>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#blink-render-pipeline">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 04.1 Blink 六阶段渲染流水线》</a> 与 <a href="principles.html#core-web-vitals">《06.3 交互到下一次绘制（INP）调优》</a>。
+  </p>
+</div>
+
+<!-- 章末即时场景自测（默认折叠） -->
+<div class="wb-card" id="scenarios-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（默认折叠）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小吴在搜索框已经加了 <code>300ms</code> 防抖，为什么线上弱网用户依然偶尔截图反馈“输入框里是 B，底下搜出来的却是刚才输的 A”？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">防抖只控制<strong>请求发出的间隔</strong>，不控制<strong>响应回来的先后顺序</strong>。用户输完 A 停顿超过 300ms 发出了请求 1（耗时 900ms），紧接着改成 B 停顿 300ms 发出了请求 2（耗时 100ms）——请求 2 先返回渲染了 B，几百毫秒后慢吞吞的请求 1 才返回并把结果覆盖回错误的 A。必须在发请求 2 前用 <code>AbortController.abort()</code> 取消请求 1。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 静态字体文件挂在 CDN 上供 <code>a.example.com</code> 与 <code>b.example.com</code> 共用，为什么小陈访问 <code>a</code> 正常，小周紧接着访问 <code>b</code> 却报字体 CORS 错误且刷新也没用？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">源站根据请求头动态回显了单个 <code>Access-Control-Allow-Origin: https://a.example.com</code>，但漏配了响应头 <strong><code>Vary: Origin</code></strong>。CDN 节点默认只按 URL 做缓存 Key，把带 <code>a.example.com</code> 授权头的响应缓存下来直接返给了来自 <code>b.example.com</code> 的请求。补上 <code>Vary: Origin</code>（或对公开无凭证的纯静态字体直接配 <code>Access-Control-Allow-Origin: *</code>）并刷新 CDN 缓存即可修复。</p>
+    </div>
+  </details>
+</div>

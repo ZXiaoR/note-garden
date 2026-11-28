@@ -1,0 +1,306 @@
+<!-- ====================================================================
+     PART 02: 网址解析与网络请求：URL 六要素、HTTP 报文状态码与 Fetch 超时取消
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="navigation">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">网址解析与网络请求：URL 六要素、HTTP 报文状态码与 Fetch 超时取消</span>
+  <span class="plop-tag tomato">URL ANATOMY × HTTP STATUS × FETCH &amp; ABORTCONTROLLER</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>准确拆解任意 URL 的六个部分并分清哪部分不会发给服务器，使用原生 <code>URL / URLSearchParams</code> 安全拼接中文参数，看懂 HTTP 请求/响应报文与四类状态码排障方向，封装带超时与主动取消能力的 <code>fetch</code> 函数，并在轮询、SSE、WebSocket 与信标上报之间做出正确选型。
+</div>
+
+<!-- 02.1 · URL 网址的六个组成部分与浏览器解析规则 -->
+<div class="wb-card" id="url-structure" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 02.1 · 网址解剖：标准 URL 的六个组成部分与内置 <code>URL / URLSearchParams</code> 对象</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 02.1 标准 URL 的六个组成部分与参数解析方法</h3>
+
+  <p>
+    浏览器发起任何网络通信都始于解析 URL。以电商商品详情地址 <code>https://store.example.com:8443/products/detail?id=42&amp;from=nav#reviews</code> 为例，它由六个标准字段组成（其中 <code>HTTPS</code> 即 HyperText Transfer Protocol Secure，基于传输层安全协议加密的 HTTP；<code>IP</code> 即 Internet Protocol，网际协议地址）：
+  </p>
+
+  <!-- URL 组成部分视觉拆解图（Editorial SVG） -->
+  <figure style="margin:14px 0;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 960 220" style="width:100%; min-width:860px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="url-anatomy-title url-anatomy-desc">
+        <title id="url-anatomy-title">标准 URL 的六个组成部分拆解图</title>
+        <desc id="url-anatomy-desc">展示协议、主机名、端口号、路径、查询参数与片段锚点在 URL 中的位置及各自是否随 HTTP 请求发送给服务器。</desc>
+        <defs>
+          <marker id="url-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="url-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Connectors drawn BEFORE boxes -->
+        <line x1="76" y1="68" x2="76" y2="108" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#url-arrow)"/>
+        <line x1="224" y1="68" x2="224" y2="108" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#url-arrow)"/>
+        <line x1="364" y1="68" x2="364" y2="108" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#url-arrow)"/>
+        <line x1="504" y1="68" x2="504" y2="108" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#url-arrow)"/>
+        <line x1="688" y1="68" x2="688" y2="108" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#url-arrow)"/>
+        <line x1="860" y1="68" x2="860" y2="108" stroke="#bf4520" stroke-width="1.5" marker-end="url(#url-arrow-accent)"/>
+
+        <!-- Top URL segment boxes -->
+        <rect x="24" y="24" width="104" height="44" rx="6" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="76" y="51" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="14" font-weight="700">https://</text>
+
+        <rect x="136" y="24" width="176" height="44" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="224" y="51" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="14" font-weight="700">store.example.com</text>
+
+        <rect x="320" y="24" width="88" height="44" rx="6" fill="#FFF6E5" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="364" y="51" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="14" font-weight="700">:8443</text>
+
+        <rect x="416" y="24" width="176" height="44" rx="6" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="504" y="51" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="14" font-weight="700">/products/detail</text>
+
+        <rect x="600" y="24" width="176" height="44" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="688" y="51" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="14" font-weight="700">?id=42&amp;from=nav</text>
+
+        <rect x="784" y="24" width="152" height="44" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="860" y="51" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="14" font-weight="700">#reviews</text>
+
+        <!-- Bottom explanation cards -->
+        <rect x="24" y="112" width="104" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="76" y="136" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">① 协议</text>
+        <text x="76" y="156" text-anchor="middle" fill="#4f5d75" font-size="11">加密传输 HTTPS</text>
+        <text x="76" y="176" text-anchor="middle" fill="#1F8A65" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">默认端口 443</text>
+
+        <rect x="136" y="112" width="176" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="224" y="136" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">② 主机名 (hostname)</text>
+        <text x="224" y="156" text-anchor="middle" fill="#4f5d75" font-size="11">经 DNS 解析为服务器 IP</text>
+        <text x="224" y="176" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">随 Host 请求头发送</text>
+
+        <rect x="320" y="112" width="88" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="364" y="136" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">③ 端口</text>
+        <text x="364" y="156" text-anchor="middle" fill="#4f5d75" font-size="11">区分服务进程</text>
+        <text x="364" y="176" text-anchor="middle" fill="#4f5d75" font-family="ui-monospace,monospace" font-size="10.5">省略用默认</text>
+
+        <rect x="416" y="112" width="176" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="504" y="136" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">④ 路径 (pathname)</text>
+        <text x="504" y="156" text-anchor="middle" fill="#4f5d75" font-size="11">服务器上资源的逻辑路径</text>
+        <text x="504" y="176" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">随请求行发送</text>
+
+        <rect x="600" y="112" width="176" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="688" y="136" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">⑤ 查询参数 (search)</text>
+        <text x="688" y="156" text-anchor="middle" fill="#4f5d75" font-size="11">以 ? 开头、&amp; 分隔键值对</text>
+        <text x="688" y="176" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">随请求行发送</text>
+
+        <rect x="784" y="112" width="152" height="84" rx="6" fill="#FFFDF7" stroke="#bf4520" stroke-width="1.6"/>
+        <text x="860" y="136" text-anchor="middle" fill="#bf4520" font-size="12.5" font-weight="700">⑥ 片段锚点 (hash)</text>
+        <text x="860" y="156" text-anchor="middle" fill="#4f5d75" font-size="11">页内滚动定位或前端路由</text>
+        <text x="860" y="176" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">不发送给服务器</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    在脚本中读写查询参数时，切勿手动用 <code>split('&amp;')</code> 切割字符串（遇到参数值本身含有 <code>&amp;</code>、<code>=</code> 或中文字符时极易出错），应统一使用原生 <code>URL</code> 与 <code>URLSearchParams</code> 对象自动完成百分号编码（Percent-Encoding）：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> url_parse.js · 使用内置 URL 与 URLSearchParams 安全解析与构造网址参数</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-url', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-browser-url"><code><span class="c-cm">// 1. 解析完整 URL（若为相对路径如 '/products?id=42'，第二个参数传入 window.location.origin 作为基准）</span>
+<span class="c-kw">const</span> targetUrl = <span class="c-kw">new</span> <span class="c-fn">URL</span>(<span class="c-str">'https://store.example.com:8443/products/detail?id=42&amp;from=nav#reviews'</span>);
+
+console.<span class="c-fn">log</span>(targetUrl.origin);   <span class="c-cm">// "https://store.example.com:8443"（协议 + 主机 + 端口，即同源判定的三要素）</span>
+console.<span class="c-fn">log</span>(targetUrl.pathname); <span class="c-cm">// "/products/detail"</span>
+console.<span class="c-fn">log</span>(targetUrl.hash);     <span class="c-cm">// "#reviews"（仅在客户端生效，修改 hash 不会触发整页刷新与网络请求）</span>
+
+<span class="c-cm">// 2. 自动对中文与特殊符号（如 A&amp;B）进行编码与解码</span>
+targetUrl.searchParams.<span class="c-fn">set</span>(<span class="c-str">'keyword'</span>, <span class="c-str">'机械键盘 A&amp;B'</span>);
+console.<span class="c-fn">log</span>(targetUrl.<span class="c-fn">toString</span>());
+<span class="c-cm">// 输出："...?id=42&amp;from=nav&amp;keyword=%E6%9C%BA%E6%A2%B0%E9%94%AE%E7%9B%98+A%26B#reviews"</span></code></pre>
+  </div>
+</div>
+
+<!-- 02.2 · HTTP 请求与响应报文结构及常见状态码 -->
+<div class="wb-card" id="http-basics" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 02.2 · 通信格式：HTTP 请求方法语义、报文三段结构与四类响应状态码</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 02.2 HTTP 报文结构、幂等方法与状态码排障速查</h3>
+
+  <p>
+    一次 HTTP 通信由<strong>客户端请求报文（Request）</strong>与<strong>服务端响应报文（Response）</strong>配对组成，数据载体常用轻量文本格式 <code>JSON（JavaScript Object Notation，JavaScript 对象表示法）</code>：
+  </p>
+
+  <div class="wb-grid-2" style="margin-bottom:14px;">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> HTTP 请求报文结构（Request）</span>
+      </div>
+      <pre class="plop-code-pre"><code><span class="c-cm"># ① 请求行：方法(GET/POST/PUT/DELETE) + 路径与查询串 + 协议版本</span>
+GET /products/detail?id=42 HTTP/1.1
+<span class="c-cm"># ② 请求首部（Headers）：传递目标域名、期望格式与登录凭证</span>
+Host: store.example.com:8443
+Accept: application/json
+Authorization: Bearer eyJhbGciOi...
+<span class="c-cm"># ③ 空行（\r\n）之后为可选请求体（Body，GET 请求不带 Body）</span></code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-mq"></use></svg> HTTP 响应报文结构（Response）</span>
+      </div>
+      <pre class="plop-code-pre"><code><span class="c-cm"># ① 状态行：协议版本 + 三位数字状态码 + 状态说明</span>
+HTTP/1.1 200 OK
+<span class="c-cm"># ② 响应首部（Headers）：声明正文 MIME 类型与浏览器缓存规则</span>
+Content-Type: application/json; charset=utf-8
+Cache-Control: private, max-age=60
+<span class="c-cm"># ③ 空行之后为响应体（Body）：实际交付给前端的 JSON 或 HTML</span>
+{"id": 42, "name": "无线机械键盘", "stock": 18}</code></pre>
+    </div>
+  </div>
+
+  <div class="table-wrap" style="margin-bottom:0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:16%">状态码区间</th>
+          <th style="width:29%">高频状态码</th>
+          <th>精确语义与联调第一排查方向</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>2xx</code> 成功</strong></td>
+          <td><code>200 OK</code> · <code>201 Created</code> · <code>204 No Content</code> · <code>206 Partial Content</code></td>
+          <td>处理成功。注意 <code>204</code> 响应体为空（若对其直接调 <code>response.json()</code> 会抛解析异常）；<code>206</code> 用于大视频或大文件断点范围下载。</td>
+        </tr>
+        <tr>
+          <td><strong><code>3xx</code> 重定向/缓存</strong></td>
+          <td><code>301 永久重定向</code> · <code>302/307 临时重定向</code> · <code>304 Not Modified</code></td>
+          <td><code>307</code> 相比传统 <code>302</code> 能严格保持原有 <code>POST</code> 方法不变；<strong><code>304</code> 代表协商缓存命中</strong>，服务端不传正文，浏览器直接复用本地缓存。</td>
+        </tr>
+        <tr>
+          <td><strong><code>4xx</code> 客户端错误</strong></td>
+          <td><code>400 参数错误</code> · <code>401 未认证</code> · <code>403 无权限</code> · <code>404 未找到</code> · <code>429 限流</code></td>
+          <td>优先在 Network 面板核对前端发送的 URL 路径、<code>Content-Type</code>、JSON 字段名以及 <code>401</code>（没登录/Token 过期）与 <code>403</code>（登了但角色无权限）的区别。</td>
+        </tr>
+        <tr>
+          <td><strong><code>5xx</code> 服务端错误</strong></td>
+          <td><code>500 内部异常</code> · <code>502 网关坏响应</code> · <code>503 服务过载</code> · <code>504 网关超时</code></td>
+          <td>请求已到达网关或后端：<code>502</code> 常因后端容器重启或未监听端口；<code>504</code> 常因后端慢 SQL 超过 Nginx <code>proxy_read_timeout</code>，需查服务端日志。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 02.3 · 原生 Fetch 实战封装与四类客户端通信方案选型表 -->
+<div class="wb-card" id="fetch-api" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 02.3 · 接口调用与通信选型：带超时取消的 <code>fetch</code> 封装，以及轮询 / SSE / WebSocket / Beacon 选型速查表</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 02.3 原生 <code>fetch</code> 工程封装与客户端通信选型速查表</h3>
+
+  <p>
+    现代浏览器统一使用基于 <code>Promise</code> 的原生 <code>fetch(url, options)</code> 替代老旧的 <code>XMLHttpRequest</code>。生产封装必须处理好三个边界：① <strong>两阶段异步读取</strong>（<code>await fetch()</code> 仅代表收到响应头，还需 <code>await response.json()</code> 读完响应体）；② <strong><code>4xx / 5xx</code> 不会自动进 <code>catch</code></strong>（需手动检查 <code>response.ok</code>）；③ <strong>默认无超时限制</strong>（需配合 <code>AbortSignal.timeout()</code> 或 <code>AbortController</code>）：
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:14px;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> request.js · 支持超时控制、外部手动取消与 204 空响应兼容的通用 JSON 请求封装</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-fetch', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-browser-fetch"><code><span class="c-kw">export async function</span> <span class="c-fn">requestJson</span>(url, { method = <span class="c-str">'GET'</span>, data, timeoutMs = <span class="c-num">8000</span>, signal } = {}) {
+  <span class="c-cm">// 组合「8 秒自动超时信号」与「外部传入的手动取消信号（如组件卸载或搜索词变化）」</span>
+  <span class="c-kw">const</span> signals = [AbortSignal.<span class="c-fn">timeout</span>(timeoutMs)];
+  <span class="c-kw">if</span> (signal) signals.<span class="c-fn">push</span>(signal);
+
+  <span class="c-kw">const</span> response = <span class="c-kw">await</span> <span class="c-fn">fetch</span>(url, {
+    method,
+    headers: data ? { <span class="c-str">'Content-Type'</span>: <span class="c-str">'application/json'</span> } : <span class="c-kw">undefined</span>,
+    body: data ? JSON.<span class="c-fn">stringify</span>(data) : <span class="c-kw">undefined</span>,
+    signal: AbortSignal.<span class="c-fn">any</span>(signals) <span class="c-cm">// Chrome 116+ 原生支持多信号组合</span>
+  });
+
+  <span class="c-cm">// 关键检查：HTTP 4xx / 5xx 时 fetch 仍会成功 resolve，必须主动校验 response.ok（200~299）</span>
+  <span class="c-kw">if</span> (!response.ok) {
+    <span class="c-kw">const</span> errText = <span class="c-kw">await</span> response.<span class="c-fn">text</span>().<span class="c-fn">catch</span>(() =&gt; <span class="c-str">''</span>);
+    <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">`HTTP ${response.status}: ${errText || response.statusText}`</span>);
+  }
+
+  <span class="c-cm">// 兼容 204 No Content 空响应体，避免 response.json() 抛出 SyntaxError</span>
+  <span class="c-kw">return</span> response.status === <span class="c-num">204</span> ? <span class="c-kw">null</span> : <span class="c-kw">await</span> response.<span class="c-fn">json</span>();
+}</code></pre>
+  </div>
+
+  <p>
+    除了常规的“一问一答”接口调用，业务还常遇到实时推送与关页上报需求。四类浏览器原生网络通信方案选型如下：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:10px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:23%">业务通信需求</th>
+          <th style="width:24%">推荐浏览器 API</th>
+          <th style="width:17%">数据流向</th>
+          <th>核心特性与避坑边界</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>常规增删改查 / 文件上传</strong></td>
+          <td><code>fetch()</code> + <code>FormData</code></td>
+          <td>客户端发起，一问一答</td>
+          <td>传 <code>FormData</code> 上传文件时<strong>切勿手动设置 <code>Content-Type</code></strong>，必须留给浏览器自动生成带随机 <code>boundary</code> 分隔符的多部分请求头。</td>
+        </tr>
+        <tr>
+          <td><strong>AI 大模型流式打字机 / 股票行情单向推送</strong></td>
+          <td><strong><code>SSE</code></strong>（Server-Sent Events，服务端推送事件：<code>EventSource</code> 或 <code>fetch</code> 流读取）</td>
+          <td>服务端 → 客户端持续单向流</td>
+          <td>基于标准 HTTP 长连接（<code>text/event-stream</code>），天然支持断线重连且无需升级网关协议（后端实现见 <a href="../go/index.html">Go 笔记</a> 与 <a href="../node/index.html">Node 笔记</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>多人在线协同白板 / 聊天室双向高频收发</strong></td>
+          <td><strong><code>WebSocket</code></strong>（<code>wss://</code>）</td>
+          <td>全双工双向实时收发</td>
+          <td>经 <code>101 Switching Protocols</code> 升级后帧头仅数字节，延迟极低；但需自行实现应用层心跳保活、断线重连与消息乱序去重。</td>
+        </tr>
+        <tr>
+          <td><strong>用户关闭标签页瞬间上报停留时长或性能埋点</strong></td>
+          <td><strong><code>navigator.sendBeacon(url, data)</code></strong></td>
+          <td>客户端异步单向投递</td>
+          <td>普通 <code>fetch</code> 在页面卸载瞬间会被浏览器直接取消；<code>sendBeacon</code> 由浏览器主进程接管，即使标签页已关闭也能在后台可靠发完且不阻塞跳转。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>当调用 <code>fetch</code> 或地址栏回车时，浏览器如何经历 DNS 多级解析、TCP 三次握手与 TLS 1.3 加密协商？HTTP/1.1 的单域名 6 连接限制又是如何演进到 HTTP/2 二进制多路复用与 HTTP/3 QUIC 的？详见 <a href="principles.html#navigation">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.01 页面导航与网络协议演进》</a>。
+  </p>
+</div>
+
+<!-- 章末即时场景自测（默认折叠） -->
+<div class="wb-card" id="network-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（默认折叠）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小吴写了 <code>try { const res = await fetch('/api/pay'); alert('支付成功'); } catch (e) { alert('支付失败'); }</code>，结果后端返回了 <code>500 Internal Server Error</code>，页面却弹出了“支付成功”，为什么？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><code>fetch</code> 的 Promise 只有在<strong>底层网络断连、DNS 解析失败或被 <code>AbortController</code> 取消</strong>时才会 <code>reject</code> 进入 <code>catch</code>；只要服务器返回了合法的 HTTP 响应头（哪怕状态码是 <code>404</code> 或 <code>500</code>），<code>fetch</code> 都会判定网络传输成功并正常 <code>resolve</code>。必须在拿到 <code>res</code> 后主动判断 <code>if (!res.ok) throw new Error(...)</code>。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 02 · 用户访问 <code>https://shop.example.com/item?id=9#coupon-rule</code>，后端 Nginx 访问日志里能看到 <code>#coupon-rule</code> 吗？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">看不到。井号 <code>#</code> 及其后面的片段锚点（<code>hash</code>）纯粹由浏览器客户端在本地用于页面滚动定位或前端路由匹配，在构造 HTTP 请求行时浏览器会自动将 <code>#</code> 及之后的内容剥离，绝不会发送到网络上。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 03 · 小林用 <code>FormData</code> 上传用户头像，特意手写了 <code>headers: { 'Content-Type': 'multipart/form-data' }</code>，为什么后端一直报错解析不到文件字段？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为多部分表单协议要求请求头必须携带形如 <code>multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxk</code> 的随机分隔符，后端靠这个 <code>boundary</code> 切分二进制文件块。手动写死 <code>multipart/form-data</code> 会覆盖掉浏览器自动生成的 <code>boundary</code> 参数；删掉手动设置的 <code>Content-Type</code> 让浏览器自动填充即可。</p>
+    </div>
+  </details>
+</div>

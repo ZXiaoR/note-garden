@@ -1,61 +1,65 @@
 <!-- ====================================================================
-     PART 05: 本地存储与跨域接口联调 · Cookie、Web Storage、缓存配置与 CORS 排障
+     PART 05: 客户端存储、HTTP 缓存与跨域联调：四大存储选型、缓存头与 CORS 方案
      ==================================================================== -->
 <div class="wb-sec-header mint" id="security">
   <span class="wb-sec-num">05</span>
-  <span class="wb-sec-title">本地存储与跨域接口联调 · Cookie、Web Storage、缓存配置与 CORS 排障</span>
-  <span class="plop-tag periwinkle">STORAGE × HTTP CACHE × CORS</span>
+  <span class="wb-sec-title">客户端存储、HTTP 缓存与跨域联调：四大存储选型、缓存头与 CORS 方案</span>
+  <span class="plop-tag periwinkle">CLIENT STORAGE × HTTP CACHE × SAME-ORIGIN &amp; CORS</span>
 </div>
 
-<!-- 05.1 · 浏览器四大本地存储方案选型对比：Cookie、localStorage、sessionStorage 与 IndexedDB -->
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>根据容量、生命周期与安全要求在四大本地存储方案中精准选型，配对写好入口 <code>index.html</code> 与带哈希静态资源的 <code>Cache-Control</code> 缓存头，一眼判断任意两个地址是否同源，并用后端响应头或开发代理干净解决前后端跨域报错。
+</div>
+
+<!-- 05.1 · 浏览器四大本地存储方案选型速查表与安全存取封装 -->
 <div class="wb-card" id="browser-storage" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 05.1 · 客户端存储选型：<code>Cookie</code>、<code>localStorage</code>、<code>sessionStorage</code> 与 <code>IndexedDB</code> 对比</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 05.1 浏览器四大本地存储方式对比与使用示例</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 05.1 · 客户端存储选型：<code>Cookie</code>、<code>localStorage</code>、<code>sessionStorage</code> 与 <code>IndexedDB</code> 一屏速查表</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 05.1 浏览器四大本地存储对比与容错读写封装</h3>
 
   <p>
-    网页经常需要在用户电脑本地保存一些数据，例如深色模式主题偏好、未提交的表单草稿或登录会话标识。浏览器提供了四种主要的客户端存储机制，它们在容量、过期生命周期以及是否随网络请求自动发送上各有分工：
+    浏览器提供了四套不同定位的客户端存储机制，选错存储位置不仅会拖慢每一次接口请求，还可能导致隐私登录凭证暴露或同步读写阻塞主线程：
   </p>
 
   <div class="table-wrap" style="margin:12px 0;">
     <table class="plop-table">
       <thead>
         <tr>
-          <th style="width:18%">存储机制</th>
+          <th style="width:16%">存储机制</th>
           <th style="width:14%">典型容量上限</th>
-          <th style="width:24%">数据生命周期</th>
-          <th style="width:18%">是否随每次 HTTP 请求自动发送？</th>
-          <th>日常工程适用场景</th>
+          <th style="width:23%">生命周期与隔离粒度</th>
+          <th style="width:17%">随 HTTP 请求自动发送</th>
+          <th>业务需求 → 选哪种方案</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong><code>Cookie</code></strong></td>
           <td>约 <code>4 KB</code></td>
-          <td>可通过 <code>Max-Age / Expires</code> 设置过期时间；未设置则关闭浏览器后失效</td>
-          <td><strong>是</strong>（自动放入 <code>Cookie</code> 请求头）</td>
-          <td><strong>仅用于存放服务端需要识别的小体积会话标识（如 <code>session_id</code>）</strong>。切勿塞入大量业务数据以免拖慢每次接口请求。</td>
+          <td>按 <code>Max-Age / Expires</code> 过期；未设则关闭浏览器失效（同站共享）</td>
+          <td><strong>是</strong>（每次匹配请求自动放入 <code>Cookie</code> 首部）</td>
+          <td><strong>仅存服务端鉴权所需的小体积会话 ID</strong>（务必由服务端下发 <code>HttpOnly; Secure; SameSite=Lax</code>，禁止塞入业务偏好数据）。</td>
         </tr>
         <tr>
           <td><strong><code>localStorage</code></strong></td>
-          <td>约 <code>5 MB</code>（按源隔离）</td>
-          <td><strong>永久保存</strong>（除非代码主动调用 <code>removeItem</code> 或用户手动清理浏览器数据）</td>
-          <td>否（仅保留在本地）</td>
-          <td>保存跨会话持久化的前端配置，如深色/浅色主题设置、手账桌面材质偏好、搜索历史记录。</td>
+          <td>约 <code>5 MB</code></td>
+          <td><strong>永久保存</strong>（除非代码清理或用户清除浏览数据；严格按同源隔离）</td>
+          <td>否（纯本地同步读写）</td>
+          <td><strong>跨会话持久化的非敏感前端配置</strong>：如深浅色主题、桌面手账材质偏好、最近搜索词（切勿存放超百 KB 大 JSON，同步阻塞主线程）。</td>
         </tr>
         <tr>
           <td><strong><code>sessionStorage</code></strong></td>
-          <td>约 <code>5 MB</code>（按标签页隔离）</td>
-          <td><strong>当前标签页有效</strong>（刷新页面仍保留，但一旦关闭该标签页即自动清空）</td>
-          <td>否（仅保留在本地）</td>
-          <td>保存单次流程中的分步表单草稿、列表页滚动条位置或临时筛选条件。</td>
+          <td>约 <code>5 MB</code></td>
+          <td><strong>仅当前标签页有效</strong>（刷新页面保留，关闭该标签页即销毁；新开同源标签页互不共享）</td>
+          <td>否（纯本地同步读写）</td>
+          <td><strong>单次向导流程的临时状态</strong>：如多步注册表单草稿、筛选列表滚动位置。</td>
         </tr>
         <tr>
           <td><strong><code>IndexedDB</code></strong></td>
-          <td>数百 MB 乃至数 GB（视磁盘剩余空间）</td>
-          <td>永久保存（异步事务型对象数据库，支持索引查询与二进制 <code>Blob</code>）</td>
-          <td>否（仅保留在本地）</td>
-          <td>在线文档离线编辑缓存、海量聊天记录本地检索、大体积富媒体资源离线包。</td>
+          <td>数百 MB 至数 GB（视磁盘配额）</td>
+          <td>永久保存（<strong>异步非阻塞</strong>事务型键值/对象数据库，支持二级索引与二进制 <code>Blob</code>）</td>
+          <td>否（支持在 <code>Web Worker</code> 中直接读写）</td>
+          <td><strong>海量结构化数据与离线缓存</strong>：如富文本离线文稿、数万条历史消息检索、音视频模型离线包。</td>
         </tr>
       </tbody>
     </table>
@@ -63,133 +67,140 @@
 
   <div class="plop-code-box">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> storage_helper.js · 使用 localStorage 安全存取 JSON 对象（注意它只支持存字符串）</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> storage_helper.js · 带序列化、容量满兜底（QuotaExceededError）与异常保护的本地存储封装</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-storage', this)">复制代码</button>
     </div>
-    <pre class="plop-code-pre" id="code-browser-storage"><code><span class="c-cm">// 注意：localStorage 和 sessionStorage 的键值都只能是字符串！</span>
-<span class="c-cm">// 存入 JavaScript 对象前需用 JSON.stringify 转为字符串；读取时需用 JSON.parse 还原</span>
-<span class="c-kw">const</span> userPrefs = { theme: <span class="c-str">'poster'</span>, fontSize: <span class="c-num">15</span> };
-localStorage.<span class="c-fn">setItem</span>(<span class="c-str">'garden_prefs'</span>, JSON.<span class="c-fn">stringify</span>(userPrefs));
-
-<span class="c-cm">// 读取并加上 try...catch 防御用户手动篡改本地存储导致的解析报错</span>
-<span class="c-kw">function</span> <span class="c-fn">loadPrefs</span>() {
-  <span class="c-kw">try</span> {
-    <span class="c-kw">const</span> raw = localStorage.<span class="c-fn">getItem</span>(<span class="c-str">'garden_prefs'</span>);
-    <span class="c-kw">return</span> raw ? JSON.<span class="c-fn">parse</span>(raw) : { theme: <span class="c-str">'mat'</span>, fontSize: <span class="c-num">14</span> };
-  } <span class="c-kw">catch</span> (e) {
-    <span class="c-kw">return</span> { theme: <span class="c-str">'mat'</span>, fontSize: <span class="c-num">14</span> };
+    <pre class="plop-code-pre" id="code-browser-storage"><code><span class="c-cm">// localStorage 键值仅接受字符串，存取对象需走 JSON 转换，且无痕模式或写满 5MB 时 setItem 会抛异常</span>
+<span class="c-kw">export const</span> safeStorage = {
+  <span class="c-fn">get</span>(key, fallback = <span class="c-kw">null</span>) {
+    <span class="c-kw">try</span> {
+      <span class="c-kw">const</span> raw = localStorage.<span class="c-fn">getItem</span>(key);
+      <span class="c-kw">return</span> raw !== <span class="c-kw">null</span> ? JSON.<span class="c-fn">parse</span>(raw) : fallback;
+    } <span class="c-kw">catch</span> {
+      <span class="c-kw">return</span> fallback; <span class="c-cm">// 防御用户手动修改 Application 面板导致 JSON.parse 崩溃白屏</span>
+    }
+  },
+  <span class="c-fn">set</span>(key, value) {
+    <span class="c-kw">try</span> {
+      localStorage.<span class="c-fn">setItem</span>(key, JSON.<span class="c-fn">stringify</span>(value));
+      <span class="c-kw">return true</span>;
+    } <span class="c-kw">catch</span> {
+      <span class="c-kw">return false</span>; <span class="c-cm">// 容量超限或隐私沙箱禁用存储时静默降级，不中断主业务流程</span>
+    }
   }
-}</code></pre>
+};</code></pre>
   </div>
 </div>
 
-<!-- 05.2 · 工程中的 HTTP 缓存配置策略：HTML 入口 vs 带指纹静态资源 -->
+<!-- 05.2 · 生产环境 HTTP 缓存双轨配置：入口 HTML 协商验证 vs 指纹静态资源一年强缓存 -->
 <div class="wb-card" id="http-cache-practice" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 05.2 · 静态资源缓存规范：为什么带哈希的 JS/CSS 配一年强缓存，而 index.html 配每次验证？</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 05.2 生产环境 HTTP 缓存最佳实践</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 05.2 · 静态资源缓存规范：入口 <code>index.html</code> 协商验证与带内容哈希静态文件的一年强缓存搭配</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 05.2 生产环境 HTTP 缓存双轨配置策略</h3>
 
   <p>
-    当网站部署上线后，我们既希望用户的浏览器尽可能复用已下载过的 CSS、JS 和图片以实现秒开，又希望当我们发布新版本代码时用户不会因为旧缓存而一直看到老页面。现代前端工程通过<strong>「文件名内容哈希 + 差异化 <code>Cache-Control</code> 响应头」</strong>完美兼顾这两点：
+    上线静态站点需要同时满足两个看似矛盾的目标：<strong>平时二次打开要 0 网络请求秒开（强缓存），一旦发新版又要让用户立刻拿到最新代码（不卡旧缓存）</strong>。现代打包工具（如 Vite / Webpack）配合服务端响应头通过「双轨制」实现这一平衡（其中 <code>ETag</code> 即 Entity Tag，文件内容摘要实体标签）：
   </p>
 
-  <div class="wb-grid-2" style="margin:12px 0;">
+  <div class="wb-grid-2" style="margin:12px 0; margin-bottom:0;">
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-        <span class="plop-tag tomato">入口文档 · index.html</span>
+        <span class="plop-tag tomato">第一轨 · 入口文档 index.html</span>
         <span style="font-family:var(--font-mono); font-size:11px; font-weight:900;">Cache-Control: no-cache</span>
       </div>
-      <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;">允许本地缓存，但每次使用前向服务器做 <code>ETag</code> 验证</div>
+      <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;">存入本地缓存，但每次复用前向服务端做 <code>ETag</code> 验证</div>
       <p style="font-size:13px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
-        注意：<code>no-cache</code> 的真正含义不是“不缓存”，而是<strong>“每次复用缓存前必须带 <code>If-None-Match</code> 询问服务器文件有没有变”</strong>。若未发版则服务端返回极轻量的 <code>304 Not Modified</code>；一旦发版则立刻返回最新 HTML。
+        切勿混淆两个指令：<code>no-store</code> 才是彻底禁止落盘缓存；而 <strong><code>no-cache</code> 允许本地缓存，只是规定每次使用前必须发一个极轻量的 <code>If-None-Match</code> 请求询问服务器</strong>。未发版时服务端秒回无正文的 <code>304 Not Modified</code>；一旦发版则立刻返回引用了新 JS 文件名的最新 <code>index.html</code>。
       </p>
     </div>
 
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-        <span class="plop-tag mint">带指纹静态文件 · app.8f3a1c.js</span>
+        <span class="plop-tag mint">第二轨 · 指纹资源 app.8f3a1c.js</span>
         <span style="font-family:var(--font-mono); font-size:11px; font-weight:900;">max-age=31536000, immutable</span>
       </div>
-      <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;">直接强缓存一年，期间连验证请求都不必发</div>
+      <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;">直接强缓存一整年，连刷新验证请求都省掉</div>
       <p style="font-size:13px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
-        打包工具会根据文件内容计算出哈希指纹（如 <code>8f3a1c</code>）。只要代码没改，文件名就不变，浏览器直接从本地秒读；一旦代码修改，打包后会生成新文件名 <code>app.9b2d4e.js</code>，由最新的 <code>index.html</code> 引入。
+        构建工具根据文件内容算出哈希指纹写入文件名（如 <code>app.8f3a1c.js</code>）。内容未改则文件名不变，浏览器直接从本地内存/磁盘 <code>0ms</code> 读取（加上 <code>immutable</code> 告知浏览器即使用户按刷新键也无需发协商请求）；一旦改了一行代码，构建出的文件名自动变为 <code>app.9b2d4e.js</code>，天然绕开旧缓存。
       </p>
     </div>
   </div>
 </div>
 
-<!-- 05.3 · 同源策略与日常前后端跨域（CORS）报错排查 -->
+<!-- 05.3 · 同源策略判定与 CORS 跨域双方案 -->
 <div class="wb-card" id="cors-troubleshooting" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 05.3 · 跨域联调排障：同源判定规则（协议 + 主机 + 端口）与两种标准跨域解决方案</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 05.3 什么是同源策略？遇到 CORS 跨域报错怎么解决？</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 05.3 · 同源边界与跨域联调：同源三要素（协议 + 主机 + 端口）判定表与两种工程跨域方案</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 05.3 同源策略判定规则与 <code>CORS</code> 跨域联调双方案</h3>
 
   <p>
-    为了防止恶意网站在后台用脚本偷读你在其他网站（如网银或邮箱）的数据，浏览器实施了<strong>同源策略（Same-Origin Policy）</strong>：默认只允许网页脚本自由读取<strong>同源（协议 <code>protocol</code> + 主机域名 <code>hostname</code> + 端口号 <code>port</code> 三者完全一致）</strong>的接口响应。
+    为防止恶意网页在后台用脚本偷读你在网银或企业后台里的隐私响应，浏览器内置了<strong>同源策略（Same-Origin Policy）</strong>：默认仅允许脚本读取<strong>协议（<code>protocol</code>）+ 主机域名（<code>hostname</code>）+ 端口号（<code>port</code>）三者完全一致</strong>的接口响应；任一不同即属跨源，需通过<strong>跨源资源共享（<code>CORS</code>，Cross-Origin Resource Sharing）</strong>授权：
   </p>
 
   <div class="table-wrap" style="margin:12px 0;">
     <table class="plop-table">
       <thead>
         <tr>
-          <th style="width:36%">当前网页为 <code>https://www.example.com/index.html</code>，请求目标 URL</th>
-          <th style="width:16%">是否同源？</th>
-          <th>原因说明</th>
+          <th style="width:36%">当前网页 <code>https://www.example.com/index.html</code> 请求目标地址</th>
+          <th style="width:16%">判定结果</th>
+          <th>不匹配的要素说明</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td><code>https://www.example.com/api/users</code></td>
-          <td><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> <strong>同源</strong></td>
-          <td>协议（<code>https</code>）、主机（<code>www.example.com</code>）、默认端口（<code>443</code>）全部相同，仅路径不同。</td>
+          <td><code>https://www.example.com/api/orders</code></td>
+          <td><span class="plop-tag mint">同源放行</span></td>
+          <td>协议（<code>https</code>）、域名（<code>www.example.com</code>）、默认端口（<code>443</code>）全同，仅路径不同。</td>
         </tr>
         <tr>
-          <td><code>http://www.example.com/api/users</code></td>
-          <td>🔴 <strong>跨源</strong></td>
-          <td><strong>协议不同</strong>（<code>https</code> vs <code>http</code>）。</td>
+          <td><code>http://www.example.com/api/orders</code></td>
+          <td><span class="plop-tag tomato">跨源拦截</span></td>
+          <td><strong>协议不同</strong>（<code>https</code> 对比明文 <code>http</code>）。</td>
         </tr>
         <tr>
-          <td><code>https://api.example.com/users</code></td>
-          <td>🔴 <strong>跨源</strong></td>
-          <td><strong>主机名不同</strong>（子域名 <code>www</code> vs <code>api</code> 属于不同源）。</td>
+          <td><code>https://api.example.com/orders</code></td>
+          <td><span class="plop-tag tomato">跨源拦截</span></td>
+          <td><strong>主机名不同</strong>（<code>www.example.com</code> 对比子域名 <code>api.example.com</code>，注意它们同站但不同源）。</td>
         </tr>
         <tr>
-          <td><code>https://www.example.com:8080/api/users</code></td>
-          <td>🔴 <strong>跨源</strong></td>
-          <td><strong>端口不同</strong>（默认 <code>443</code> vs <code>8080</code>）。</td>
+          <td><code>https://www.example.com:8080/api/orders</code></td>
+          <td><span class="plop-tag tomato">跨源拦截</span></td>
+          <td><strong>端口不同</strong>（HTTPS 默认端口 <code>443</code> 对比显式端口 <code>8080</code>）。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
   <p>
-    在前后端分离开发中，前端本地开发服务常跑在 <code>http://localhost:5173</code>，而后端接口跑在 <code>http://localhost:8080</code>，由于端口不同会触发浏览器的跨域拦截。工程中有两种标准解决方式：
+    前后端分离开发时（例如本地前端跑在 <code>http://localhost:5173</code>，后端接口跑在 <code>http://localhost:8080</code>），严禁用安装浏览器插件关闭安全策略的野路子，工程标准解法只有以下两种：
   </p>
 
-  <div class="wb-grid-2" style="margin-bottom:0;">
+  <div class="wb-grid-2" style="margin-bottom:10px;">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span>方案 ① · 后端服务配置 CORS 响应头（允许指定前端源访问）</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 方案 ① · 生产跨子域场景：后端网关返回精确 CORS 响应头</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-cors-headers', this)">复制配置</button>
       </div>
-      <pre class="plop-code-pre" id="code-browser-cors-headers"><code><span class="c-cm"># 后端在 HTTP 响应头中明确告知浏览器：允许该前端源读取响应</span>
-Access-Control-Allow-Origin: http://localhost:5173
+      <pre class="plop-code-pre" id="code-browser-cors-headers"><code><span class="c-cm"># 当线上前端 www.example.com 需直连跨源接口 api.example.com 时，由后端/网关返回：</span>
+Access-Control-Allow-Origin: https://www.example.com
 Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS
-Access-Control-Allow-Headers: Content-Type, Authorization
+Access-Control-Allow-Headers: Content-Type, Authorization, Idempotency-Key
+Access-Control-Max-Age: 86400
+Vary: Origin
 
-<span class="c-cm"># 若前端 fetch 开启了 credentials: 'include' 携带 Cookie：</span>
-<span class="c-cm"># 1. Allow-Origin 必须写具体源，严禁写通配符 *</span>
-<span class="c-cm"># 2. 必须额外返回下方响应头：</span>
+<span class="c-cm"># 注意：若前端 fetch 配置了 credentials: 'include' 携带 Cookie，</span>
+<span class="c-cm"># Allow-Origin 严禁写通配符 *，且必须同时返回下方响应头：</span>
 Access-Control-Allow-Credentials: true</code></pre>
     </div>
 
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span>方案 ② · 开发环境用 Vite / Nginx 反向代理转为同源请求</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 方案 ② · 本地联调与同域部署：Vite / Nginx 反向代理收敛为同源</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-cors-proxy', this)">复制配置</button>
       </div>
-      <pre class="plop-code-pre" id="code-browser-cors-proxy"><code><span class="c-cm">// vite.config.js：让浏览器直接请求同源的 /api/xxx，</span>
-<span class="c-cm">// 由本地 Node 开发服务器在后台转发给 8080 端口（服务器间通信无同源限制）</span>
+      <pre class="plop-code-pre" id="code-browser-cors-proxy"><code><span class="c-cm">// vite.config.js：前端代码只写同源相对路径 fetch('/api/orders')，</span>
+<span class="c-cm">// 由本地 Node 开发服务（生产环境由同域 Nginx location /api/）在服务端转发给 8080</span>
+<span class="c-cm">// 同源策略仅约束浏览器客户端，服务端与服务端之间转发不存在 CORS 限制</span>
 <span class="c-kw">export default</span> {
   server: {
     proxy: {
@@ -202,4 +213,27 @@ Access-Control-Allow-Credentials: true</code></pre>
 };</code></pre>
     </div>
   </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>浏览器里的 <code>Memory Cache</code> 与 <code>Disk Cache</code> 完整状态机如何判定新鲜度？为什么跨源发 <code>POST application/json</code> 时 Network 面板里总会多出一条 <code>OPTIONS</code> 预检请求，且为什么说“CORS 拦截发生在响应返回之后，不能代替服务端鉴权”？详见 <a href="principles.html#cache">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.02 HTTP 缓存状态机》</a> 与 <a href="principles.html#security">《Ch.06 同源/同站与 CORS 预检时序》</a>。
+  </p>
+</div>
+
+<!-- 章末即时场景自测（默认折叠） -->
+<div class="wb-card" id="storage-cors-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（默认折叠）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小周为了省事，把整个站点包括 <code>index.html</code> 在内全部配成了 <code>Cache-Control: max-age=31536000</code>，第二次发版修紧急 Bug 后会发生什么后果？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">已经访问过旧版的老用户在接下来一整年内打开网址时，浏览器都会直接从本地强缓存读取老版 <code>index.html</code>（连询问服务器的请求都不发），导致老用户永远看不到新版代码，除非一个个通知用户手动清浏览器缓存。<code>index.html</code> 必须单独配置为 <code>Cache-Control: no-cache</code>。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 前端传了 <code>fetch('https://api.example.com/me', { credentials: 'include' })</code>，后端同学为了图方便配了 <code>Access-Control-Allow-Origin: *</code> 和 <code>Access-Control-Allow-Credentials: true</code>，为什么浏览器依然报 CORS 拦截错误？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">这是 CORS 规范的硬性安全约束：一旦允许跨源携带敏感身份凭证（<code>Allow-Credentials: true</code>），若允许 <code>Allow-Origin: *</code> 通配任意网站，互联网上任何钓鱼网站都能带用户的登录 Cookie 偷读个人接口数据。此时后端必须校验请求头 <code>Origin</code> 是否在白名单内，并精确回显具体的源域名（如 <code>https://www.example.com</code>）且加上 <code>Vary: Origin</code>。</p>
+    </div>
+  </details>
 </div>

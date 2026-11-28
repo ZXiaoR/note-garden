@@ -1,0 +1,228 @@
+<!-- ====================================================================
+     PART 07: 上线前必须知道：安全响应头、Nginx 生产基线、异常监控与演进阶梯
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="production">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">上线前必须知道：安全响应头、Nginx 生产基线、异常监控与演进阶梯</span>
+  <span class="plop-tag tomato">CSP &amp; HSTS × SPA NGINX × ATOMIC DEPLOY × MICRO-FRONTEND COST</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>在上线前逐项核对浏览器安全响应头与 SourceMap 源码防泄露基线，直接复用生产级单页应用 Nginx 托管配置（解决刷新 404 与长连接断连），落地无瞬时 404 的平滑发版与真实用户监控上报，并理性评估何时该引入 SSR 或微前端及其背后的真实工程代价。
+</div>
+
+<!-- 07.1 · 上线安全防线：浏览器安全响应头、Cookie 最小权限与 SourceMap 保护 -->
+<div class="wb-card" id="prod-sec-headers" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.1 · 安全上线清单：四大 HTTP 安全响应头、Cookie 三道锁与生产禁用外网 <code>.map</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.1 浏览器安全响应头、Cookie 最小权限与构建产物保护</h3>
+
+  <p>
+    前端代码再严谨，也需要网关响应头在浏览器内核层开启纵深防御兜底。生产站点上线前必查以下五项安全基线：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0; margin-bottom:0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:27%">检查项 / 响应头</th>
+          <th style="width:32%">生产推荐配置示例</th>
+          <th>防御风险与上线注意事项</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>内容安全策略<br>（<code>CSP</code>，Content Security Policy）</strong></td>
+          <td><code>Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.example.com; object-src 'none'</code></td>
+          <td>白名单限制页面允许加载和执行的脚本来源，<strong>即使业务代码不慎漏出存储型 XSS，浏览器内核也会直接拒绝执行内联恶意脚本</strong>（初次上线可先用 <code>Content-Security-Policy-Report-Only</code> 观察告警不误拦）。</td>
+        </tr>
+        <tr>
+          <td><strong>强制安全传输<br>（<code>HSTS</code>，HTTP Strict Transport Security）</strong></td>
+          <td><code>Strict-Transport-Security: max-age=31536000; includeSubDomains</code></td>
+          <td>告知浏览器未来一年内访问该域名一律在本地自动转为 <code>HTTPS</code>，防止公共 Wi-Fi 下的首次明文 HTTP 劫持降级攻击。</td>
+        </tr>
+        <tr>
+          <td><strong>禁止类型嗅探与防点击劫持</strong></td>
+          <td><code>X-Content-Type-Options: nosniff</code><br><code>frame-ancestors 'self'</code>（置于 CSP 中）</td>
+          <td><code>nosniff</code> 阻止浏览器把用户上传的伪装图片当成脚本执行；<code>frame-ancestors</code> 禁止外部钓鱼网站用透明 <code>&lt;iframe&gt;</code> 嵌套你的支付确认页骗取点击。</td>
+        </tr>
+        <tr>
+          <td><strong>会话 Cookie 最小权限</strong></td>
+          <td><code>Set-Cookie: sid=...; HttpOnly; Secure; SameSite=Lax; Path=/</code></td>
+          <td><code>HttpOnly</code> 防 XSS 读 Cookie；<code>Secure</code> 仅限 HTTPS 传输；<code>SameSite=Lax</code> 默认阻断跨站 POST 表单附带 Cookie。</td>
+        </tr>
+        <tr>
+          <td><strong>禁止公网暴露 <code>.js.map</code></strong></td>
+          <td>构建设为 <code>sourcemap: 'hidden'</code>（或在 Nginx 拦截 <code>location ~* \.map$ { return 404; }</code>）</td>
+          <td>若把 SourceMap 一起传到公网 CDN，任何人打开 DevTools 就能一比一还原你未混淆的完整业务源码与内部接口注释；<code>.map</code> 文件只应在构建流水线内上传至内网监控系统（如 Sentry）后立即从静态产物目录删除。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 07.2 · 生产级 Nginx 托管配置：SPA 路由回退、缓存分流与代理防超时 -->
+<div class="wb-card" id="prod-nginx-cdn" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 · 生产托管配置：单页应用（<code>SPA</code>）防刷新 404、双轨缓存头、压缩与长连接超时基线</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 生产环境 Nginx 托管配置基线（含 SPA 路由与 SSE 代理）</h3>
+
+  <p>
+    单页应用（<code>SPA</code>，Single-Page Application）使用前端 History 路由（如 <code>https://app.example.com/orders/101</code>）时，服务器上其实只有一份 <code>/usr/share/nginx/html/index.html</code>，并没有物理目录 <code>/orders/101</code>——若 Nginx 未配 <code>try_files</code> 回退，用户按刷新键就会直接收到 <code>404 Not Found</code>。下方是可直接用于生产或 <a href="../docker/index.html">Docker</a> 容器镜像的标准配置（适用 Nginx 1.25+）：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> default.conf · 兼顾 HTTP/2、文本压缩、双轨缓存、SPA 回退与反向代理超时的生产模板</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-nginx', this)">复制配置</button>
+    </div>
+    <pre class="plop-code-pre" id="code-prod-nginx"><code>server {
+    listen 443 ssl;
+    http2 on; <span class="c-cm"># 开启 HTTP/2 二进制多路复用，消除单域名 6 连接排队</span>
+    server_name app.example.com;
+    root /usr/share/nginx/html;
+
+    <span class="c-cm"># 1. 开启文本传输压缩（JS/CSS/JSON 体积通常可缩减 65%~75%，图片已压缩无需再压）</span>
+    gzip on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+
+    <span class="c-cm"># 2. 带内容哈希指纹的构建产物目录（如 /assets/index-8f3a1c.js）：强缓存一年，缺失时严禁回退成 index.html</span>
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    <span class="c-cm"># 3. SPA 前端路由回退与入口 index.html：每次协商验证 ETag，绝不强缓存 HTML</span>
+    location / {
+        add_header Cache-Control "no-cache";
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files $uri $uri/ /index.html;
+    }
+
+    <span class="c-cm"># 4. 同源反向代理后端 API（兼容长耗时导出与 AI 流式 SSE，关闭代理缓冲防卡顿）</span>
+    location /api/ {
+        proxy_pass http://backend_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_buffering off;       <span class="c-cm"># 若有 SSE 流式输出必须关闭缓冲，否则文字会攒满一大块才吐给浏览器</span>
+        proxy_read_timeout 65s;    <span class="c-cm"># 对齐后端接口最大超时上限，防默认 60s 提前掐断报 504</span>
+    }
+}</code></pre>
+  </div>
+
+  <div class="plop-callout warn" style="margin-top:10px; margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 关键细节：为什么 <code>/assets/</code> 必须单独写 <code>try_files $uri =404;</code>？</strong><br>
+    如果漏掉第 2 段规则，当某个旧版 JS 文件不存在时，会命中第 3 段的兜底规则把 <code>index.html</code>（<code>text/html</code>）当成 JS 文件返回给浏览器，控制台就会报让人一头雾水的 <code>Uncaught SyntaxError: Unexpected token '&lt;'</code>！
+  </div>
+</div>
+
+<!-- 07.3 · 平滑非覆盖式发布、全局白屏监控与容灾回滚 -->
+<div class="wb-card" id="prod-rum-deploy" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.3 · 无损发布与可观测性：先传静态资源再切入口的原子发布顺序，以及全局异常与性能采集</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.3 零 <code>404</code> 非覆盖式发布顺序与线上异常监控</h3>
+
+  <ol style="font-size:13.4px; line-height:1.7; margin-bottom:12px;">
+    <li><strong>发版严禁“先删空旧目录再传新包”</strong>：标准持续部署（<code>CI/CD</code>）发布前端必须严格分两步执行——<strong>第一步：将新版带哈希的 <code>/assets/*</code> 增量上传到对象存储/CDN（保留桶内最近 3~5 个历史版本的旧哈希文件不删除）</strong>；<strong>第二步：等静态资源全部就绪后，最后原子覆盖上传入口 <code>index.html</code>（并仅对 <code>index.html</code> 触发 CDN 刷新）</strong>。这样既保证新打开页面的用户在第 0 毫秒就能拉到全套新 JS，又保证停留着未刷新的在线老用户点懒加载菜单时依然能正常拉到旧分包；一旦新版发现严重 Bug，<strong>只需把上一版备份的 <code>index.html</code> 重新覆盖回去即可在 3 秒内完成秒级回滚</strong>。</li>
+    <li><strong>生产全局错误兜底与真实用户监控（<code>RUM</code>，Real User Monitoring）</strong>：在入口脚本最顶部注册三类监听，配合 <code>navigator.sendBeacon</code> 上报：</li>
+  </ol>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> error_beacon.js · 同时捕获脚本运行异常、资源加载 404 与未处理 Promise 拒绝</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-rum', this)">复制代码</button>
+    </div>
+    <pre class="plop-code-pre" id="code-prod-rum"><code><span class="c-cm">// 1. 注意第三个参数设为 true（捕获阶段）！因为 &lt;img&gt; / &lt;script&gt; 资源加载 404 错误不会向上冒泡，</span>
+<span class="c-cm">//    只能在 window 的捕获阶段一并抓到资源加载失败与同步 JS 运行时异常</span>
+window.<span class="c-fn">addEventListener</span>(<span class="c-str">'error'</span>, (event) =&gt; {
+  <span class="c-kw">const</span> isResourceErr = event.target &amp;&amp; (event.target.src || event.target.href);
+  <span class="c-kw">const</span> payload = isResourceErr
+    ? { type: <span class="c-str">'RESOURCE_ERR'</span>, url: event.target.src || event.target.href }
+    : { type: <span class="c-str">'JS_ERR'</span>, msg: event.message, stack: event.error?.stack };
+  navigator.<span class="c-fn">sendBeacon</span>(<span class="c-str">'/api/telemetry'</span>, JSON.<span class="c-fn">stringify</span>(payload));
+}, <span class="c-kw">true</span>);
+
+<span class="c-cm">// 2. 捕获漏写 catch 的 async / Promise 异步异常</span>
+window.<span class="c-fn">addEventListener</span>(<span class="c-str">'unhandledrejection'</span>, (event) =&gt; {
+  navigator.<span class="c-fn">sendBeacon</span>(<span class="c-str">'/api/telemetry'</span>, JSON.<span class="c-fn">stringify</span>({
+    type: <span class="c-str">'PROMISE_ERR'</span>, reason: String(event.reason?.stack || event.reason)
+  }));
+});</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>线上核心性能指标（<code>LCP / INP / CLS</code>）如何使用 Google 官方 <code>web-vitals</code> 库过滤后台标签页干扰并准确采集 P98 分位数？详见 <a href="principles.html#core-web-vitals">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.3 Core Web Vitals 采集代码与调优》</a>。
+  </p>
+</div>
+
+<!-- 07.4 · 流量与团队规模增长的四级演进阶梯及微前端真实代价 -->
+<div class="wb-card" id="prod-evolution" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mustard"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 07.4 · 架构演进阶梯：从单机 Nginx 到全球 CDN、同构 SSR 与微前端拆分的真实收益和代价</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 07.4 Web 前端架构四级演进阶梯与终极拆分代价</h3>
+
+  <p>
+    随着访问流量从日活几千涨到百万级、协作团队从 3 人扩到 50 人，前端架构应按实际瓶颈逐级演进，切忌在起步阶段过度设计：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0; margin-bottom:0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">演进阶段</th>
+          <th style="width:26%">典型架构形态</th>
+          <th style="width:26%">解决的核心痛点</th>
+          <th>引入的真实工程代价</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>阶梯 ① · 起步期</strong><br>（日活 &lt; 1 万，单小队）</td>
+          <td>单台 Nginx 容器同时托管静态 SPA 产物并反向代理后端 API</td>
+          <td>部署极简、天然同源零 CORS 配置，10 分钟即可上线闭环。</td>
+          <td>静态图片与 JS 直接消耗应用服务器公网带宽，跨地域用户访问首屏延迟较高。</td>
+        </tr>
+        <tr>
+          <td><strong>阶梯 ② · 动静分离期</strong><br>（常规生产主力形态）</td>
+          <td>对象存储（OSS/S3）+ 全球 CDN 托管静态文件，API 独立走网关</td>
+          <td>95% 静态带宽卸载到边缘节点就近秒回，源站只扛纯动态 JSON 流量。</td>
+          <td>若 CDN 域名与主站跨源，需配置静态资源 CORS 头与非覆盖式发版流水线。</td>
+        </tr>
+        <tr>
+          <td><strong>阶梯 ③ · 同构渲染期</strong><br>（C 端首屏转化率敏感）</td>
+          <td>Next.js / Nuxt 流式 SSR + 边缘缓存（<code>s-maxage</code> + <code>stale-while-revalidate</code>）</td>
+          <td>消除客户端先下空 HTML 再下 JS 再拉接口的串行瀑布流，首屏直出且支持 SEO。</td>
+          <td>从纯静态运维变成<strong>有状态 Node.js 服务运维</strong>：需防服务端全局变量串用户数据、防内存泄漏与高 CPU 渲染打挂实例。</td>
+        </tr>
+        <tr>
+          <td><strong>阶梯 ④ · 终极微前端拆分</strong><br>（跨部门多栈巨石后台）</td>
+          <td>主座基座 + 子应用独立构建部署（qiankun / Wujie / Module Federation）</td>
+          <td>允许多个独立业务团队（甚至 Vue 与 React 并存）各自独立发版互不阻塞。</td>
+          <td><strong>真实代价极高（单团队严禁盲目引入）</strong>：① 多子应用重复加载框架导致首包膨胀；② Proxy JS 沙箱与 Shadow DOM 样式隔离带来运行损耗与弹窗定位兼容坑；③ 跨应用路由同步、公共组件版本对齐与全局状态联调成本成倍上升。<strong>90% 的单栈多业务模块只需用 Monorepo（如 pnpm workspace）按包拆分即可解决。</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 章末即时场景自测（默认折叠） -->
+<div class="wb-card" id="production-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（默认折叠）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 单页应用本地开发点路由跳转到 <code>/settings/profile</code> 很正常，部署到 Nginx 后在地址栏直接回车访问 <code>https://app.example.com/settings/profile</code> 却报 Nginx 404，缺了哪一行配置？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">Nginx 的 <code>location /</code> 块里缺了 <strong><code>try_files $uri $uri/ /index.html;</code></strong>。前端 History 路由路径在服务器磁盘上并不存在对应文件夹，必须配置回退返回根入口 <code>/index.html</code>，再由浏览器加载的前端路由脚本解析当前 <code>location.pathname</code> 渲染对应视图。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 小林写了 <code>window.addEventListener('error', fn)</code>（没传第三个参数）来做线上资源加载监控，为什么 CDN 上某张关键脚本 404 时一条告警都没收到？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 <code>&lt;script&gt;</code>、<code>&lt;link&gt;</code>、<code>&lt;img&gt;</code> 等外部资源加载失败触发的 <code>error</code> 事件<strong>不会向上冒泡（<code>bubbles: false</code>）</strong>，在默认冒泡阶段（第三个参数缺省为 <code>false</code>）挂在 <code>window</code> 上根本收不到。必须显式传入第三个参数 <strong><code>true</code></strong> 在捕获阶段监听。</p>
+    </div>
+  </details>
+</div>
