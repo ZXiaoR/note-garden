@@ -184,7 +184,7 @@ npx 0x app.js
   <details class="plop-drawer">
     <summary>02. CommonJS 和 ES Module 的核心区别是什么？遇到循环依赖（A ⇄ B）时各自如何处理？</summary>
     <div class="drawer-body">
-      <p>① <strong>导出机制</strong>：CommonJS 导出的是<strong>运行时值的浅拷贝</strong>（缓存于 <code>Module._cache</code>）；ES Module 导出的是<strong>编译期静态解析的只读实时内存引用（Live Binding）</strong>，模块内部修改变量后外部可同步读取到新值。② <strong>加载时机</strong>：CJS 在运行到 <code>require()</code> 时同步加载（将代码包裹进 5 参数函数执行）；ESM 在编译期静态分析依赖树并按“构造 → 实例化 → 求值”三阶段异步加载，支持静态 Tree-Shaking 与顶层 <code>await</code>。③ <strong>循环依赖处理</strong>：CJS 在首次进入模块时即把空 <code>exports</code> 登记入缓存，循环引用时拿到的是对方<strong>当前已执行部分的半成品对象</strong>；ESM 在实例化阶段已预先绑定导入导出内存槽，函数声明因提升可正常调用，但若在顶层同步读取尚未执行初始化的 <code>export let / const</code> 变量则会触发暂时性死区（TDZ）<code>ReferenceError</code>。</p>
+      <p>① <strong>导出机制</strong>：CommonJS 导出的是<strong><code>module.exports</code> 的值，对象通过引用共享</strong>（模块缓存于 <code>Module._cache</code>；导出对象的属性更新可见，但解构出的基本类型不会自动更新）；ES Module 导出的是<strong>编译期静态解析的只读实时内存引用（Live Binding）</strong>，模块内部修改变量后外部可同步读取到新值。② <strong>加载时机</strong>：CJS 在运行到 <code>require()</code> 时同步加载（将代码包裹进 5 参数函数执行）；ESM 在编译期静态分析依赖树并按“构造 → 实例化 → 求值”三阶段异步加载，支持静态 Tree-Shaking 与顶层 <code>await</code>。③ <strong>循环依赖处理</strong>：CJS 在首次进入模块时即把空 <code>exports</code> 登记入缓存，循环引用时拿到的是对方<strong>当前已执行部分的半成品对象</strong>；ESM 在实例化阶段已预先绑定导入导出内存槽，函数声明因提升可正常调用，但若在顶层同步读取尚未执行初始化的 <code>export let / const</code> 变量则会触发暂时性死区（TDZ）<code>ReferenceError</code>。</p>
     </div>
   </details>
 
@@ -233,14 +233,14 @@ npx 0x app.js
   <details class="plop-drawer">
     <summary>09. 什么是 Stream 的背压（Backpressure）机制？为什么生产环境推荐使用 stream.pipeline 替代 .pipe()？</summary>
     <div class="drawer-body">
-      <p>① <strong>背压机制</strong>：用于协调上游 <code>Readable</code> 读取速度高于下游 <code>Writable</code> 消费速度时的内存积压问题。当下游可写流内部缓冲区积压达到水位线阈值 <code>highWaterMark</code>（Node.js 22+ 字节流默认统一为 <code>64KB</code>，Node 20 及更早版本普通流为 <code>16KB</code>、文件流为 <code>64KB</code>）时，<code>writable.write(chunk)</code> 返回 <code>false</code>，通知上游调用 <code>readable.pause()</code> 暂停读取；待下游将缓冲区数据排空并触发 <strong><code>'drain'</code> 事件</strong>后，再调用 <code>readable.resume()</code> 恢复读取。② <strong>推荐使用 <code>stream.pipeline</code> 的原因</strong>：传统的 <code>a.pipe(b)</code> 在下游发生异常或客户端中途断开连接时，<strong>不会自动关闭并销毁上游流</strong>，容易引起文件描述符（FD）与内存泄漏；<code>pipeline</code> 能够统一传播错误，并在任一环节终止时自动销毁整条链路上的所有流实例。</p>
+      <p>① <strong>背压机制</strong>：用于协调上游 <code>Readable</code> 读取速度高于下游 <code>Writable</code> 消费速度时的内存积压问题。当下游可写流内部缓冲区积压达到水位线阈值 <code>highWaterMark</code>（Node.js 22+ 普通字节流默认值通常为 <code>64KB</code>，Node 20 及更早版本普通流为 <code>16KB</code>、文件流为 <code>64KB</code>）时，<code>writable.write(chunk)</code> 返回 <code>false</code>，通知上游调用 <code>readable.pause()</code> 暂停读取；待下游将缓冲区数据排空并触发 <strong><code>'drain'</code> 事件</strong>后，再调用 <code>readable.resume()</code> 恢复读取。② <strong>推荐使用 <code>stream.pipeline</code> 的原因</strong>：传统的 <code>a.pipe(b)</code> 在下游发生异常或客户端中途断开连接时，<strong>不会自动关闭并销毁上游流</strong>，容易引起文件描述符（FD）与内存泄漏；<code>pipeline</code> 能够统一传播错误，并在任一环节终止时自动销毁整条链路上的所有流实例。</p>
     </div>
   </details>
 
   <details class="plop-drawer">
     <summary>10. V8 为什么要将堆内存划分为新生代和老生代？请说明 Scavenge 算法与对象晋升条件。</summary>
     <div class="drawer-body">
-      <p>基于“弱分代假说”（绝大多数对象生命周期很短）：① <strong>新生代（New Space，1~64MB）</strong>存放短生命周期对象，采用 <strong>Scavenge（Cheney 半空间复制）算法</strong>，将空间平分为 <code>From-Space</code> 和 <code>To-Space</code>；回收时仅将 <code>From</code> 中存活的对象紧凑复制到 <code>To</code>（同时消除内存碎片），随后将两区角色互换。② <strong>晋升至老生代的两项条件</strong>：对象已经历过 1 次 Scavenge 回收仍存活，或复制到 <code>To-Space</code> 时该空间的占用率已超过 <strong>25%</strong>。③ <strong>老生代（Old Space）</strong>对象存活率高、容量大，采用<strong>并发与增量三色标记 + Mark-Sweep（标记清除） + Mark-Compact（按需标记整理消除碎片）</strong>。</p>
+      <p>基于“弱分代假说”（绝大多数对象生命周期很短）：① <strong>新生代（New Space，1~64MB）</strong>存放短生命周期对象，采用 <strong>Scavenge（Cheney 半空间复制）算法</strong>，将空间平分为 <code>From-Space</code> 和 <code>To-Space</code>；回收时仅将 <code>From</code> 中存活的对象紧凑复制到 <code>To</code>（同时消除内存碎片），随后将两区角色互换。② <strong>晋升路径需按版本核对</strong>：以 Node.js 24.11 的半空间 Scavenger 为例，通过年龄标记识别需晋升的对象；其他对象先尝试复制，复制分配失败时也会尝试晋升，不存在这里所说的固定 25% 容量触发规则。③ <strong>老生代（Old Space）</strong>对象存活率高、容量大，采用<strong>并发与增量三色标记 + Mark-Sweep（标记清除） + Mark-Compact（按需标记整理消除碎片）</strong>。</p>
     </div>
   </details>
 

@@ -124,7 +124,7 @@ console.<span class="c-fn">log</span>(<span class="c-kw">await</span> <span clas
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 03.3 后端必补三件事：防崩错误兜底、并发数限制与超时取消</h3>
 
   <p>
-    在浏览器里，某次异步请求漏写了 <code>catch</code> 顶多在控制台印一行红字，页面还能继续点；但在 Node.js 后端（自 Node 15+ 起默认行为），<strong>任何一个无人捕获的失败 Promise（<code>UnhandledPromiseRejection</code>）都会直接让整个 Node.js 进程退出</strong>——意味着正在这台进程上处理的其他几百个正常用户请求也会瞬间全部断线。
+    在浏览器里，某次异步请求漏写了 <code>catch</code> 顶多在控制台印一行红字，页面还能继续点；但在 Node.js 后端（自 Node 15+ 起默认行为），在默认 <code>--unhandled-rejections=throw</code> 模式且未注册 <code>unhandledRejection</code> 监听器时，<strong>未处理的 Promise 拒绝会升级为未捕获异常，默认终止进程</strong>；注册监听器或修改启动参数会改变该行为，因此不能仅记录日志后假定进程自动退出——意味着正在这台进程上处理的其他几百个正常用户请求也会瞬间全部断线。
   </p>
 
   <div class="wb-grid-2" style="margin-bottom:14px;">
@@ -133,30 +133,42 @@ console.<span class="c-fn">log</span>(<span class="c-kw">await</span> <span clas
         <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> async_error_trap.mjs · 两个极易漏捕的异步异常与进程级兜底 [Node.js 20+]</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-async-err', this)">复制代码</button>
       </div>
-      <pre class="plop-code-pre" id="code-async-err"><code><span class="c-kw">async function</span> <span class="c-fn">queryRisk</span>() {
-  <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">'风控服务连接超时'</span>);
+      <pre class="plop-code-pre" id="code-async-err"><code><span class="c-kw">async</span> <span class="c-kw">function</span> queryRisk() {
+  <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'风控服务连接超时'</span>);
 }
 
 <span class="c-cm">// ❌ 常见误区 ①：在 try 块里写 return queryRisk() 而漏掉了 await</span>
 <span class="c-cm">//    函数直接把 Promise 原样返回了，外层当前 try/catch 根本抓不到它的报错</span>
 <span class="c-cm">// ✅ 正确写法：在 try 块内返回 Promise 时务必写成 return await queryRisk()</span>
-<span class="c-kw">export async function</span> <span class="c-fn">safeCheck</span>() {
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> safeCheck() {
   <span class="c-kw">try</span> {
-    <span class="c-kw">return await</span> <span class="c-fn">queryRisk</span>();
+    <span class="c-kw">return</span> <span class="c-kw">await</span> queryRisk();
   } <span class="c-kw">catch</span> (err) {
-    console.<span class="c-fn">warn</span>(<span class="c-str">'风控降级放行:'</span>, err.message);
+    console.warn(<span class="c-str">'风控降级放行:'</span>, err.message);
     <span class="c-kw">return</span> { pass: <span class="c-kw">true</span>, degraded: <span class="c-kw">true</span> };
   }
 }
 
 <span class="c-cm">// ❌ 常见误区 ②：“发后不管”的异步上报（queryRisk() 不 await 也不 .catch）</span>
-<span class="c-cm">//    一旦报错就会触发 unhandledRejection 直接杀死进程</span>
-<span class="c-fn">queryRisk</span>().<span class="c-fn">catch</span>((err) =&gt; console.<span class="c-fn">error</span>(<span class="c-str">'后台异步上报失败:'</span>, err.message));
+<span class="c-cm">//    失败无人处理时，默认配置下可能导致整个进程退出</span>
+queryRisk().<span class="c-kw">catch</span>((err) =&gt; console.error(<span class="c-str">'后台异步上报失败:'</span>, err.message));
 
-<span class="c-cm">// 进程级最后防线：在 server.js 入口记录告警日志并安全停机退出</span>
-process.<span class="c-fn">on</span>(<span class="c-str">'unhandledRejection'</span>, (reason) =&gt; {
-  console.<span class="c-fn">error</span>(<span class="c-str">'[致命告警] 存在未捕获的 Promise 拒绝:'</span>, reason);
-});</code></pre>
+<span class="c-cm">// 服务入口调用 installRejectionHandler(() =&gt; gracefulShutdown())。</span>
+<span class="c-cm">// gracefulShutdown 应停止接流量、等待在途请求并关闭连接池。</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> installRejectionHandler(shutdown) {
+  process.once(<span class="c-str">'unhandledRejection'</span>, (reason) =&gt; {
+    console.error(<span class="c-str">'[致命告警] 存在未捕获的 Promise 拒绝:'</span>, reason);
+    process.exitCode = 1;
+    <span class="c-kw">const</span> deadline = setTimeout(() =&gt; process.exit(1), 10_000);
+    Promise.resolve().then(shutdown).<span class="c-kw">catch</span>((err) =&gt; {
+      console.error(<span class="c-str">'停机清理失败:'</span>, err);
+    }).<span class="c-kw">finally</span>(() =&gt; {
+      clearTimeout(deadline);
+      process.exit(1);
+    });
+  });
+}
+</code></pre>
     </div>
 
     <div class="plop-code-box">
@@ -269,7 +281,7 @@ orderBus.<span class="c-fn">emit</span>(<span class="c-str">'paid'</span>, <span
   <details class="plop-drawer">
     <summary>1. 下面的代码明明包了 <code>try / catch</code>，为什么 <code>saveLog()</code> 报错时还是把整个 Node 服务弄崩退出了？<br><code>async function handler() { try { return saveLog(); } catch (e) { console.error(e); } }</code></summary>
     <div class="drawer-body">
-      <p>因为在 <code>try</code> 块里写了 <code>return saveLog()</code> 而<strong>没有写 <code>await</code></strong>。<code>handler</code> 只是同步拿到了一个尚在执行中的 Promise 对象并直接退出了 <code>try</code> 作用域；等几毫秒后该 Promise 异步变成 <code>rejected</code> 时，早已不在当前 <code>try / catch</code> 的保护范围内了。若上层调用方也没捕获它，就会触发 <code>unhandledRejection</code> 导致进程退出。修复方法是在 <code>try</code> 块内始终写成 <strong><code>return await saveLog()</code></strong>。</p>
+      <p>因为在 <code>try</code> 块里写了 <code>return saveLog()</code> 而<strong>没有写 <code>await</code></strong>。<code>handler</code> 只是同步拿到了一个尚在执行中的 Promise 对象并直接退出了 <code>try</code> 作用域；等几毫秒后该 Promise 异步变成 <code>rejected</code> 时，早已不在当前 <code>try / catch</code> 的保护范围内了。若上层调用方也没捕获它，在默认 throw 模式且未注册 unhandledRejection 监听器时，会升级为未捕获异常并默认导致进程退出。修复方法是在 <code>try</code> 块内始终写成 <strong><code>return await saveLog()</code></strong>。</p>
     </div>
   </details>
 

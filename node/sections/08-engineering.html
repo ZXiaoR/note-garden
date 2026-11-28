@@ -125,7 +125,7 @@
   </p>
   <ul style="margin:0 0 12px; padding-left:20px; font-size:13.5px; line-height:1.68;">
     <li><strong>开发时怎么直接跑 TS</strong>：在 <strong><code>Node.js 22.18+ / 24+ / 26+</code></strong> 中，直接执行 <strong><code>node --watch --env-file=.env src/server.ts</code></strong> 即可开箱运行（若在较早的 <code>v22.6 ~ v22.17</code> 上需加 <code>--experimental-strip-types</code> 参数）。</li>
-    <li><strong>两个必知边界</strong>：① Node 运行时只负责“把 <code>: string</code>、<code>interface</code> 等类型标记擦除成空白直接跑 JS”，<strong>不做类型错误检查</strong>，因此发版与 CI 时仍需执行 <code>tsc --noEmit</code> 检查类型安全；② 原生擦除不支持需要生成额外 JS 代码的旧特性（如 <code>enum</code>、<code>namespace</code>），在 <code>tsconfig.json</code> 中开启 <code>"erasableSyntaxOnly": true</code>（TypeScript 5.8+）即可让编辑器提前标红提醒。生产环境推荐在构建镜像时执行 <code>tsc</code> 编译出纯 <code>dist/*.js</code> 运行，省去启动擦除开销且镜像无需携带开发依赖。</li>
+    <li><strong>两个必知边界</strong>：① Node 运行时只负责“把 <code>: string</code>、<code>interface</code> 等类型标记擦除成空白直接跑 JS”，<strong>不做类型错误检查</strong>，因此发版与 CI 时仍需执行 <code>tsc --noEmit</code> 检查类型安全；② 原生擦除不支持需要生成额外 JS 代码的旧特性（如 <code>enum</code>、<code>namespace</code>），在 <code>tsconfig.json</code> 中开启 <code>"erasableSyntaxOnly": true</code>（TypeScript 5.8+）即可让编辑器提前标红提醒。源码相对导入写完整 <code>.ts</code> 扩展名，并开启 <code>rewriteRelativeImportExtensions</code>，由 tsc 在输出时改写为 <code>.js</code>；Node 直跑不会读取 tsconfig 或将 .js 路径自动映射到 .ts。生产环境推荐在构建镜像时执行 <code>tsc</code> 编译出纯 <code>dist/*.js</code> 运行，省去启动擦除开销且镜像无需携带开发依赖。</li>
   </ul>
 
   <div class="wb-grid-2" style="margin-bottom:14px;">
@@ -144,6 +144,7 @@
     <span class="c-str">"rootDir"</span>: <span class="c-str">"./src"</span>,
     <span class="c-str">"outDir"</span>: <span class="c-str">"./dist"</span>,
     <span class="c-str">"strict"</span>: <span class="c-kw">true</span>,                 <span class="c-cm">// 开启全套严格空值与类型检查</span>
+    <span class="c-str">"rewriteRelativeImportExtensions"</span>: <span class="c-kw">true</span>, <span class="c-cm">// 将源码导入中的 .ts 改写为产物 .js</span>
     <span class="c-str">"erasableSyntaxOnly"</span>: <span class="c-kw">true</span>,     <span class="c-cm">// 禁止 enum 等不可直接擦除的语法，完美兼容 node 直跑</span>
     <span class="c-str">"verbatimModuleSyntax"</span>: <span class="c-kw">true</span>,   <span class="c-cm">// 强制纯类型导入写 import type { User } from ...</span>
     <span class="c-str">"skipLibCheck"</span>: <span class="c-kw">true</span>
@@ -169,28 +170,44 @@
 <span class="c-kw">import</span> assert <span class="c-kw">from</span> <span class="c-str">'node:assert/strict'</span>;
 <span class="c-kw">import</span> Fastify <span class="c-kw">from</span> <span class="c-str">'fastify'</span>;
 
-<span class="c-cm">// 示例：被测的应用组装函数 buildApp()</span>
-<span class="c-kw">function</span> <span class="c-fn">buildApp</span>() {
-  <span class="c-kw">const</span> app = <span class="c-fn">Fastify</span>();
-  app.<span class="c-fn">post</span>&lt;{ Body: { item: <span class="c-kw">string</span>; price: <span class="c-kw">number</span> } }&gt;(<span class="c-str">'/api/orders'</span>, <span class="c-kw">async</span> (req, reply) =&gt; {
+<span class="c-cm">// 泛型仅约束 TS 代码；外部 JSON 必须由运行时 Schema 校验。</span>
+<span class="c-kw">function</span> buildApp() {
+  <span class="c-kw">const</span> app = Fastify({ ajv: { customOptions: { coerceTypes: <span class="c-kw">false</span> } } });
+  app.post&lt;{ Body: { item: string; price: number } }&gt;(<span class="c-str">'/api/orders'</span>, {
+    schema: {
+      body: {
+        type: <span class="c-str">'object'</span>, required: [<span class="c-str">'item'</span>, <span class="c-str">'price'</span>], additionalProperties: <span class="c-kw">false</span>,
+        properties: {
+          item: { type: <span class="c-str">'string'</span>, minLength: 1 },
+          price: { type: <span class="c-str">'number'</span>, exclusiveMinimum: 0 },
+        },
+      },
+    },
+  }, <span class="c-kw">async</span> (req, reply) =&gt; {
     <span class="c-kw">if</span> (!req.body.item || req.body.price &lt;= 0) {
-      <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(400).<span class="c-fn">send</span>({ message: <span class="c-str">'价格必须大于 0'</span> });
+      <span class="c-kw">return</span> reply.code(400).send({ message: <span class="c-str">'价格必须大于 0'</span> });
     }
-    <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(201).<span class="c-fn">send</span>({ id: 1, ...req.body });
+    <span class="c-kw">return</span> reply.code(201).send({ id: 1, ...req.body });
   });
   <span class="c-kw">return</span> app;
 }
 
-<span class="c-fn">describe</span>(<span class="c-str">'POST /api/orders 接口测试'</span>, () =&gt; {
-  <span class="c-fn">test</span>(<span class="c-str">'合法入参返回 201，非法价格拦截返回 400'</span>, <span class="c-kw">async</span> () =&gt; {
-    <span class="c-kw">const</span> app = <span class="c-fn">buildApp</span>();
+describe(<span class="c-str">'POST /api/orders 接口测试'</span>, () =&gt; {
+  test(<span class="c-str">'合法入参返回 201，非法价格拦截返回 400'</span>, <span class="c-kw">async</span> (t) =&gt; {
+    <span class="c-kw">const</span> app = buildApp();
+    t.after(() =&gt; app.close());
     <span class="c-cm">// app.inject 在内存里模拟发请求，无需真正占用网卡端口</span>
-    <span class="c-kw">const</span> okRes = <span class="c-kw">await</span> app.<span class="c-fn">inject</span>({ method: <span class="c-str">'POST'</span>, url: <span class="c-str">'/api/orders'</span>, payload: { item: <span class="c-str">'键盘'</span>, price: 299 } });
-    assert.<span class="c-fn">equal</span>(okRes.statusCode, 201);
+    <span class="c-kw">const</span> okRes = <span class="c-kw">await</span> app.inject({ method: <span class="c-str">'POST'</span>, url: <span class="c-str">'/api/orders'</span>, payload: { item: <span class="c-str">'键盘'</span>, price: 299 } });
+    assert.equal(okRes.statusCode, 201);
 
-    <span class="c-kw">const</span> badRes = <span class="c-kw">await</span> app.<span class="c-fn">inject</span>({ method: <span class="c-str">'POST'</span>, url: <span class="c-str">'/api/orders'</span>, payload: { item: <span class="c-str">'键盘'</span>, price: -5 } });
-    assert.<span class="c-fn">equal</span>(badRes.statusCode, 400);
-    <span class="c-kw">await</span> app.<span class="c-fn">close</span>();
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> payload <span class="c-kw">of</span> [
+      { item: <span class="c-str">'键盘'</span>, price: -5 }, { item: <span class="c-str">'键盘'</span>, price: 0 },
+      { item: <span class="c-str">'键盘'</span> }, { item: <span class="c-str">'键盘'</span>, price: <span class="c-str">'abc'</span> },
+      { item: <span class="c-str">'键盘'</span>, price: <span class="c-str">'299'</span> }, { item: <span class="c-str">'键盘'</span>, price: <span class="c-kw">null</span> },
+    ]) {
+      <span class="c-kw">const</span> badRes = <span class="c-kw">await</span> app.inject({ method: <span class="c-str">'POST'</span>, url: <span class="c-str">'/api/orders'</span>, payload });
+      assert.equal(badRes.statusCode, 400);
+    }
   });
 });</code></pre>
     </div>
@@ -222,16 +239,25 @@
 <span class="c-kw">import</span> { z } <span class="c-kw">from</span> <span class="c-str">'zod'</span>;
 
 <span class="c-cm">// 1. 启动时强校验环境变量：缺必填项或格式不对立即打印清晰原因并终止启动</span>
-<span class="c-kw">const</span> EnvSchema = z.<span class="c-fn">object</span>({
-  NODE_ENV: z.<span class="c-fn">enum</span>([<span class="c-str">'development'</span>, <span class="c-str">'production'</span>, <span class="c-str">'test'</span>]).<span class="c-kw">default</span>(<span class="c-str">'development'</span>),
-  PORT: z.coerce.<span class="c-fn">number</span>().<span class="c-fn">int</span>().<span class="c-fn">positive</span>().<span class="c-kw">default</span>(3000),
-  LOG_LEVEL: z.<span class="c-fn">enum</span>([<span class="c-str">'debug'</span>, <span class="c-str">'info'</span>, <span class="c-str">'warn'</span>, <span class="c-str">'error'</span>]).<span class="c-kw">default</span>(<span class="c-str">'info'</span>),
+<span class="c-kw">const</span> EnvSchema = z.object({
+  NODE_ENV: z.enum([<span class="c-str">'development'</span>, <span class="c-str">'production'</span>, <span class="c-str">'test'</span>]).default(<span class="c-str">'development'</span>),
+  PORT: z.coerce.number().int().positive().default(3000),
+  JWT_SECRET: z.string().refine((value) =&gt; Buffer.byteLength(value, <span class="c-str">'utf8'</span>) &gt;= 32, <span class="c-str">'JWT_SECRET 至少 32 字节，须使用高熵随机值'</span>),
+  DRAIN_DELAY_MS: z.coerce.number().int().nonnegative().default(2000),
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+  LOG_LEVEL: z.enum([<span class="c-str">'debug'</span>, <span class="c-str">'info'</span>, <span class="c-str">'warn'</span>, <span class="c-str">'error'</span>]).default(<span class="c-str">'info'</span>),
+}).refine((value) =&gt; value.SHUTDOWN_TIMEOUT_MS &gt; value.DRAIN_DELAY_MS, {
+  message: <span class="c-str">'停机总期限必须大于摘流等待时间'</span>,
 });
-<span class="c-kw">export const</span> env = EnvSchema.<span class="c-fn">parse</span>(process.env);
+<span class="c-kw">export</span> <span class="c-kw">const</span> env = EnvSchema.parse(process.env);
 
 <span class="c-cm">// 2. 配置 pino 结构化日志：透传上游网关 x-request-id，并自动脱敏 Authorization 与密码字段</span>
-<span class="c-kw">export const</span> app = <span class="c-fn">Fastify</span>({
-  genReqId: (req) =&gt; req.headers[<span class="c-str">'x-request-id'</span>] || crypto.<span class="c-fn">randomUUID</span>(),
+<span class="c-kw">export</span> <span class="c-kw">const</span> app = Fastify({
+  genReqId: (req) =&gt; {
+    <span class="c-kw">const</span> id = req.headers[<span class="c-str">'x-request-id'</span>];
+    <span class="c-kw">return</span> typeof id === <span class="c-str">'string'</span> &amp;&amp; id.length &gt; 0 &amp;&amp; id.length &lt;= 128
+      ? id : crypto.randomUUID();
+  },
   logger: {
     level: env.LOG_LEVEL,
     redact: [<span class="c-str">'req.headers.authorization'</span>, <span class="c-str">'req.headers.cookie'</span>, <span class="c-str">'body.password'</span>],
@@ -240,12 +266,12 @@
 
 <span class="c-cm">// 3. 健康检查接口（停机摘流期间 isShuttingDown 置为 true，让负载均衡器停止向本机派单）</span>
 <span class="c-kw">let</span> isShuttingDown = <span class="c-kw">false</span>;
-<span class="c-kw">export function</span> <span class="c-fn">markShuttingDown</span>() { isShuttingDown = <span class="c-kw">true</span>; }
+<span class="c-kw">export</span> <span class="c-kw">function</span> markShuttingDown() { isShuttingDown = <span class="c-kw">true</span>; }
 
-app.<span class="c-fn">get</span>(<span class="c-str">'/healthz'</span>, <span class="c-kw">async</span> () =&gt; ({ status: <span class="c-str">'ok'</span>, uptime: process.<span class="c-fn">uptime</span>() }));
+app.get(<span class="c-str">'/healthz'</span>, <span class="c-kw">async</span> () =&gt; ({ status: <span class="c-str">'ok'</span>, uptime: process.uptime() }));
 
-app.<span class="c-fn">get</span>(<span class="c-str">'/readyz'</span>, <span class="c-kw">async</span> (_req, reply) =&gt; {
-  <span class="c-kw">if</span> (isShuttingDown) <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(503).<span class="c-fn">send</span>({ status: <span class="c-str">'draining'</span> });
+app.get(<span class="c-str">'/readyz'</span>, <span class="c-kw">async</span> (_req, reply) =&gt; {
+  <span class="c-kw">if</span> (isShuttingDown) <span class="c-kw">return</span> reply.code(503).send({ status: <span class="c-str">'draining'</span> });
   <span class="c-cm">// 真实项目中在此并行探测: await Promise.all([pool.query('SELECT 1'), redis.ping()]);</span>
   <span class="c-kw">return</span> { status: <span class="c-str">'ready'</span> };
 });</code></pre>
@@ -259,7 +285,7 @@ app.<span class="c-fn">get</span>(<span class="c-str">'/readyz'</span>, <span cl
 <!-- 08.4 · 部署上线：多阶段 Dockerfile、容器 vs PM2 怎么跑与优雅停机 -->
 <div class="wb-card" id="deploy-docker-pm2" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 08.4 · 部署上线：生产级多阶段 <code>Dockerfile</code>、容器 vs <code>PM2</code> 运行方式与零损优雅停机</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 08.4 · 部署上线：生产级多阶段 <code>Dockerfile</code>、容器 vs <code>PM2</code> 运行方式与有期限的优雅停机</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 08.4 部署上线：Docker 镜像、PM2 与容器运行规范</h3>
 
   <p>
@@ -305,26 +331,49 @@ app.<span class="c-fn">get</span>(<span class="c-str">'/readyz'</span>, <span cl
         <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> server.ts 与 ecosystem.config.cjs · 优雅停机闭环与裸机 PM2 配置</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-deploy-pm2', this)">复制代码</button>
       </div>
-      <pre class="plop-code-pre" id="code-deploy-pm2"><code><span class="c-cm">// --- 1. src/server.ts（完整生产启动与优雅停机顺序）---</span>
-<span class="c-kw">import</span> { app, env, markShuttingDown } <span class="c-kw">from</span> <span class="c-str">'./app.js'</span>;
+      <pre class="plop-code-pre" id="code-deploy-pm2"><code><span class="c-cm">// --- 1. src/server.ts（摘流、排空、清理与强退期限）---</span>
+<span class="c-kw">import</span> { app, env, markShuttingDown } <span class="c-kw">from</span> <span class="c-str">'./app.ts'</span>;
+<span class="c-kw">import</span> { setTimeout <span class="c-kw">as</span> sleep } <span class="c-kw">from</span> <span class="c-str">'node:timers/promises'</span>;
 
-<span class="c-kw">await</span> app.<span class="c-fn">listen</span>({ host: <span class="c-str">'0.0.0.0'</span>, port: env.PORT });
+<span class="c-kw">await</span> app.listen({ host: <span class="c-str">'0.0.0.0'</span>, port: env.PORT });
+<span class="c-kw">let</span> shutdownTask: Promise&lt;void&gt; | <span class="c-kw">undefined</span>;
 
-<span class="c-kw">async function</span> <span class="c-fn">gracefulShutdown</span>(signal: <span class="c-kw">string</span>) {
-  app.log.<span class="c-fn">info</span>(<span class="c-str">`收到 ${signal}，开始摘流与优雅停机...`</span>);
-  <span class="c-fn">markShuttingDown</span>();   <span class="c-cm">// ① /readyz 切 503，通知网关切走新流量</span>
-  <span class="c-kw">await</span> app.<span class="c-fn">close</span>();    <span class="c-cm">// ② 停止接新连接，等正在跑的请求全部响应完毕</span>
-  <span class="c-cm">// await Promise.all([pool.end(), redis.quit()]); // ③ 安全关闭数据库/缓存连接池</span>
-  process.<span class="c-fn">exit</span>(0);
+<span class="c-kw">export</span> <span class="c-kw">function</span> gracefulShutdown(signal: string): Promise&lt;void&gt; {
+  <span class="c-kw">if</span> (shutdownTask) <span class="c-kw">return</span> shutdownTask; <span class="c-cm">// 重复 SIGTERM/SIGINT 复用同一次停机</span>
+  shutdownTask = (<span class="c-kw">async</span> () =&gt; {
+    <span class="c-kw">const</span> deadline = setTimeout(() =&gt; {
+      app.log.error(<span class="c-str">'停机超时，强制退出'</span>);
+      process.exit(1);
+    }, env.SHUTDOWN_TIMEOUT_MS);
+    <span class="c-kw">let</span> exitCode = 0;
+    <span class="c-kw">try</span> {
+      app.log.info(<span class="c-str">`收到 ${signal}，开始摘流`</span>);
+      markShuttingDown();
+      <span class="c-cm">// 给探针与网关传播留时间；具体时长须结合实际入口与发布配置测量。</span>
+      <span class="c-kw">await</span> sleep(env.DRAIN_DELAY_MS);
+      <span class="c-cm">// SSE/WS 服务应在 app.close 前或 preClose 钩子中结束活动长连接，不能等 onClose。</span>
+      <span class="c-kw">await</span> app.close(); <span class="c-cm">// 排空普通在途请求，再执行连接池清理</span>
+      <span class="c-cm">// 接入存储后在此关闭连接池：await Promise.all([pool.end(), redis.quit()]);</span>
+    } <span class="c-kw">catch</span> (err) {
+      exitCode = 1;
+      app.log.error({ err }, <span class="c-str">'停机清理失败'</span>);
+    } <span class="c-kw">finally</span> {
+      clearTimeout(deadline);
+      process.exit(exitCode); <span class="c-cm">// 明确退出码；守护进程负责后续重启</span>
+    }
+  })();
+  <span class="c-kw">return</span> shutdownTask;
 }
-process.<span class="c-fn">once</span>(<span class="c-str">'SIGTERM'</span>, () =&gt; <span class="c-fn">gracefulShutdown</span>(<span class="c-str">'SIGTERM'</span>));
-process.<span class="c-fn">once</span>(<span class="c-str">'SIGINT'</span>, () =&gt; <span class="c-fn">gracefulShutdown</span>(<span class="c-str">'SIGINT'</span>));
+process.on(<span class="c-str">'SIGTERM'</span>, () =&gt; { void gracefulShutdown(<span class="c-str">'SIGTERM'</span>); });
+process.on(<span class="c-str">'SIGINT'</span>, () =&gt; { void gracefulShutdown(<span class="c-str">'SIGINT'</span>); });
 
-<span class="c-cm">// --- 2. 若在非 Docker 云主机直接用 PM2 部署 (pm2 startOrReload ecosystem.config.cjs) ---</span>
+<span class="c-cm">// --- 2. 裸机 PM2：kill_timeout 应大于应用停机总期限 ---</span>
 <span class="c-cm">// module.exports = { apps: [{</span>
 <span class="c-cm">//   name: 'order-api', script: './dist/server.js',</span>
-<span class="c-cm">//   instances: 'max', exec_mode: 'cluster', kill_timeout: 10000</span>
-<span class="c-cm">// }] };</span></code></pre>
+<span class="c-cm">//   instances: 'max', exec_mode: 'cluster', kill_timeout: 15000</span>
+<span class="c-cm">// }] };</span>
+<span class="c-cm">// K8s terminationGracePeriodSeconds 需覆盖 preStop、摘流等待和存量排空。</span>
+<span class="c-cm">// 超过期限会中断在途工作，不能无条件宣称“零损”。</span></code></pre>
     </div>
   </div>
 </div>

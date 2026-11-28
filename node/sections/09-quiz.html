@@ -56,8 +56,8 @@
         <div class="drawer-body">
           <p>需要打通「信号接收 → 网关摘流 → 存量排空」三环：<br>
           ① <strong>修启动命令</strong>：<code>Dockerfile</code> 用 <code>CMD ["node", "dist/server.js"]</code> 直接启动（不用 <code>CMD npm start</code>），确保 Node 直接收到容器平台发来的 <code>SIGTERM</code>。<br>
-          ② <strong>探针配合摘流</strong>：收到 <code>SIGTERM</code> 第一时间把就绪探针 <code>/readyz</code> 切为返回 <code>503</code>（在 K8s 中可配 <code>preStop: sleep 3</code> 等待网关摘流生效，防止在途新请求刚发过来就撞上端口关闭）。<br>
-          ③ <strong>排空后再关库</strong>：调用 <code>await app.close()</code> 拒收新连接并等存量请求写完响应后，再去关闭 MySQL / Redis 连接池，最后调 <code>process.exit(0)</code>（回顾 <a href="#deploy-docker-pm2">08.4</a>）。</p>
+          ② <strong>探针配合摘流</strong>：收到 <code>SIGTERM</code> 第一时间把就绪探针 <code>/readyz</code> 切为返回 <code>503</code>（<code>preStop</code> 在 SIGTERM 之前执行，单纯 sleep 不会先触发代码里的停机标记；应结合 Endpoint 摘除、入口传播延迟与应用的摘流等待设计，并实测验证）。<br>
+          ③ <strong>排空后再关库</strong>：调用 <code>await app.close()</code> 拒收新连接并等存量请求写完响应后，再去关闭 MySQL / Redis 连接池，设置总停机期限并处理清理失败，正常结束退出 0，超时或失败退出 1；长连接也要主动结束，超期请求可能被中断（回顾 <a href="#deploy-docker-pm2">08.4</a>）。</p>
         </div>
       </details>
     </div>
@@ -75,7 +75,7 @@
         <summary>07. 需要调用外部物流接口批量查询 2,000 个运单，对方限流每秒最多 20 次且偶发超时，代码应该怎么设计？</summary>
         <div class="drawer-body">
           <p>不能直接 <code>Promise.all</code> 一股脑全发出去，需组合四层保护：<br>
-          ① <strong>并发与速率控制</strong>：使用 <code>mapLimit(orders, 10, ...)</code>（或带时间窗口配额的 <code>p-throttle / Bottleneck</code>）控住并发在途数；<br>
+          ① <strong>并发与速率控制</strong>：用 <code>mapLimit(orders, 10, ...)</code> 限制同时在途请求数，另用 <code>p-throttle / Bottleneck</code> 按对方规则限制每秒最多 20 次（严格滚动窗口可用 strict 模式，或保守设置请求启动间隔）；并发数不等于每秒请求数，每一次重试也必须经过速率限制器，多实例需共享配额；<br>
           ② <strong>单次硬超时</strong>：每次 <code>fetch</code> 传入独立的 <code>AbortSignal.timeout(3000)</code>；<br>
           ③ <strong>有选择的退避重试</strong>：仅对超时、网络断连、<code>429</code> 和 <code>502/503/504</code> 做 2 次指数退避加随机抖动重试（<code>400/404</code> 直接失败）；<br>
           ④ <strong>局部容错汇总</strong>：单条彻底失败后捕获记录单号，不中断整批任务，最后输出成功数与待人工复核列表（回顾 <a href="#async-safety-limit">03.3</a> / <a href="#sc-http-client">07.5</a>）。</p>
@@ -86,7 +86,7 @@
         <summary>08. 单实例跑得好好的定时对账脚本（<code>node-cron</code> 每天 0 点跑），扩容到 3 台容器实例后，每天 0 点准时产生 3 份重复对账单，怎么改？</summary>
         <div class="drawer-body">
           <p><strong>原因</strong>：3 台无共享状态的容器各自都在内存里跑着定时器，到 00:00:00 时会同时触发执行 3 遍。<br>
-          <strong>两种标准改法</strong>：① <strong>加 Redis 分布式互斥锁</strong>：任务开始前执行 <code>SET lock:daily-reconcile &lt;实例ID&gt; NX EX 600</code>，只有返回 <code>OK</code> 的那 1 台实例真正干活，其余 2 台直接跳过；② <strong>架构升级</strong>：使用 <code>BullMQ</code> 定时可重复任务（Repeatable Job）或 Kubernetes 独立的 <code>CronJob</code> 资源单独拉起一次性任务容器执行，与无状态 Web 容器彻底分离（回顾 <a href="#sc-cron-mq">07.6</a>）。</p>
+          先以「账期 + 业务类型」建立数据库唯一键，保证重复调度也不生成重复账单。再选择调度机制：① Redis 租约锁需唯一 token、续租、失锁取消与比较持有者解锁；② 用 BullMQ Job Scheduler 或独立 Kubernetes CronJob 分离调度和 Web 服务。调度与消费都可能重投，关键写操作最终依赖业务幂等，不能只靠固定 TTL 的锁（回顾 <a href="#sc-cron-mq">07.6</a>）。</p>
         </div>
       </details>
 
@@ -104,7 +104,7 @@
         <summary>10. 线上所有要查 MySQL 的接口突然全部转圈挂死，但查无需数据库的 <code>/healthz</code> 秒回 200，MySQL 服务器负载也很低，怎么回事？</summary>
         <div class="drawer-body">
           <p><code>/healthz</code> 秒回说明 Node 主线程事件循环完全没卡死；MySQL 负载很低说明也不是慢 SQL 锁表——最典型的元凶是<strong>应用层数据库连接池泄露耗尽（Connection Leak）</strong>。<br>
-          全局搜索代码里所有调用了 <code>await pool.getConnection()</code> 的地方：大概率在某个手动事务或条件分支里提前 <code>return</code> 或抛错跳出，却<strong>没有把 <code>conn.release()</code> 放在 <code>finally</code> 块里</strong>。假设连接池上限是 10，只要触发 10 次该分支把连接全借走不还，第 11 个请求就会在借连接队列里无限干等。顺手在连接池配置上加 <code>acquireTimeout</code> / 查询超时避免无限死等（回顾 <a href="#sc-db">07.1</a>）。</p>
+          全局搜索代码里所有调用了 <code>await pool.getConnection()</code> 的地方：大概率在某个手动事务或条件分支里提前 <code>return</code> 或抛错跳出，却<strong>没有把 <code>conn.release()</code> 放在 <code>finally</code> 块里</strong>。假设连接池上限是 10，只要触发 10 次该分支把连接全借走不还，第 11 个请求就会在借连接队列里无限干等。mysql2 不支持 <code>acquireTimeout</code>，不能靠该选项限制排队时间。应限制 <code>queueLimit</code>，并用带期限的借用封装；超时后才拿到的连接必须归还。查询超时与借连接超时分别处理，详见 07.1 的 <code>getConnectionWithTimeout</code>（回顾 <a href="#sc-db">07.1</a>）。</p>
         </div>
       </details>
     </div>

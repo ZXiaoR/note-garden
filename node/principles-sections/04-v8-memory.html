@@ -114,7 +114,7 @@ console.<span class="c-fn">table</span>({
         <tr>
           <td><strong>1. 新生代（<code>New Space</code>）</strong><br>（平分为 <code>From</code> 与 <code>To</code> 两个半区）</td>
           <td><code>1MB ~ 64MB</code><br>（空间小）</td>
-          <td>所有刚创建出来的普通小对象（<code>new Object</code>、局部数组、短字符串等）第一时间都分配在这里。</td>
+          <td>普通小对象通常优先分配在新生代；预晋升、分配站点反馈及对象类型可能改变分配位置。</td>
           <td>• <strong>副垃圾回收器（Minor GC / Scavenge 算法）</strong>；<br>• 触发极频繁，但由于只复制极少数（通常 &lt;10%）存活对象，每次回收耗时仅 <strong><code>1~2ms</code></strong>。</td>
         </tr>
         <tr>
@@ -126,8 +126,8 @@ console.<span class="c-fn">table</span>({
         <tr>
           <td><strong>3. 大对象空间（<code>Large Object Space</code>）</strong></td>
           <td>按需分配</td>
-          <td>单个体积超过新生代半区容量的大数组或大字符串（例如几 MB 的 JSON 对象）。</td>
-          <td>• <strong>直接在此分配，不经过新生代</strong>（避免在新生代 `From/To` 之间来回复制大块内存的开销），由 Major GC 统一回收。</td>
+          <td>超过对应分配路径大对象阈值的对象；阈值不是整个新生代半区容量。</td>
+          <td>• <strong>分配到年轻代或老年代大对象空间，取决于对象类型与分配策略</strong>（避免在新生代 `From/To` 之间来回复制大块内存的开销），年轻代大对象也参与相应的年轻代回收与晋升，不能一概归为 Major GC。</td>
         </tr>
       </tbody>
     </table>
@@ -141,111 +141,51 @@ console.<span class="c-fn">table</span>({
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 04.3 新生代 <code>Scavenge</code> 复制算法与老生代 <code>三色标记 + 写屏障</code> 全流程拆解 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#http-fetch-client">实战篇 05.4</a> 与 <a href="index.html#online-troubleshooting">08.5 内存治理</a> —— 服务每秒创建销毁上万个短命请求对象为什么耗时不到 2ms？老生代并发标记时 JS 代码还在改引用，V8 怎么靠写屏障保证不误删活对象？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#http-fetch-client">实战篇 05.4</a> 与 <a href="index.html#online-troubleshooting">08.5 内存治理</a> —— 为什么分代 GC 能减少短命对象的回收成本？老生代并发标记时 JS 代码还在改引用，V8 怎么靠写屏障保证不误删活对象？
   </p>
 
   <!-- 第一部分：新生代 Scavenge 4 步详解 -->
   <p>
-    <strong>一、新生代 Minor GC：<code>Scavenge</code>（Cheney 半空间复制算法）是怎么一步步工作的？</strong><br>
-    新生代虽然总大小只有几十 MB，但里面绝大部分对象在几毫秒后就会变成垃圾。为了做到<strong>“分配极快、回收极快且永远不产生内存碎片”</strong>，V8 将新生代一分为二，切成两个完全等大的半区——<strong><code>From-Space</code>（当前正在使用的半区）</strong>与 <strong><code>To-Space</code>（平时完全闲置的空白半区）</strong>，按以下 4 个步骤循环运作：
+    <strong>一、以 Node.js 24.11 内置 V8 的半空间 Scavenger 路径解释复制与晋升。</strong><br>
+    新生代并非在所有构建和模式下都使用同一算法。下面仅解释半空间复制：图中的源半区与目标半区指本次 GC 疏散方向，V8 会在回收准备阶段翻转角色，不能把名称当成固定地址。
   </p>
+  <ol style="margin:0 0 12px; padding-left:20px; font-size:13.4px; line-height:1.7;">
+    <li><strong>分配与存活判定</strong>：小对象通常在活跃的新生代分配；回收时从根及老到新引用等入口追踪存活对象，不可达对象不再保留。</li>
+    <li><strong>复制或晋升</strong>：<code>ShouldBePromoted</code> 使用年龄标记识别较老对象；未达到该条件的对象先尝试复制到目标半区。复制分配失败时也会尝试晋升到老生代。</li>
+    <li><strong>空间复用</strong>：更新指向迁移对象的引用并复用疏散后的空间；复用不是承诺将每个物理字节清零。存活比例和暂停耗时依负载而变。</li>
+  </ol>
+  <p style="font-size:13.3px;">这里没有固定的“目标半区超过 25% 就晋升”规则。核对源码时应锁定 Node 与 V8 版本：<a href="https://github.com/nodejs/node/blob/v24.11.0/deps/v8/src/heap/new-spaces-inl.h">年龄标记判断</a>与<a href="https://github.com/nodejs/node/blob/v24.11.0/deps/v8/src/heap/scavenger-inl.h">复制失败后的晋升路径</a>。</p>
 
-  <ul style="margin:0 0 12px; padding-left:20px; font-size:13.4px; line-height:1.7;">
-    <li><strong>Step 1 · 平时顺序分配（碰撞指针）</strong>：新对象不断往 <code>From-Space</code> 里紧密排列写入，只需把分配游标往后移动即可，速度与栈分配几乎一样快；此时 <code>To-Space</code> 完全空着。</li>
-    <li><strong>Step 2 · <code>From-Space</code> 写满触发 Scavenge，只把“活对象”搬去 <code>To-Space</code></strong>：当 <code>From-Space</code> 装满时，暂停执行约 1 毫秒，从 GC Roots 出发找出 <code>From-Space</code> 里还活着的少量对象（如图中的 <code>存活A</code>、<code>存活B</code>），将它们<strong>挨个紧凑地复制到 <code>To-Space</code> 的最开头</strong>（中间死掉的垃圾对象根本不管，复制完后自然消除了所有内存空隙）。</li>
-    <li><strong>Step 3 · 搬家途中检查“晋升（Promotion）”条件（满足任一即直接搬去老生代）</strong>：
-      <br>• <strong>条件 ①（年龄达标）</strong>：如果某个活对象之前已经经历过 <strong>1 次</strong> Scavenge 回收，这次是第 2 次活下来，说明它是长寿对象，不再复制到 <code>To-Space</code>，而是直接迁入<strong>老生代（Old Space）</strong>；
-      <br>• <strong>条件 ②（<code>To-Space</code> 占用超过 <code>25%</code> 水位线）</strong>：如果把对象往 <code>To-Space</code> 复制时，发现 <code>To-Space</code> 已经被占用了超过 <strong><code>25%</code></strong>，后续活对象也直接晋升去老生代——<strong>为什么是 25%？</strong>因为下一步 <code>To-Space</code> 马上就要翻转变成新的 <code>From-Space</code> 用来接收新对象，如果一上来就已经占了七八成，刚运行几毫秒又会立刻塞满触发 GC。
-    </li>
-    <li><strong>Step 4 · 清空原 <code>From-Space</code> 并翻转角色（Flip）</strong>：活对象全部安置好后，原 <code>From-Space</code> 里剩下的全是死垃圾，整块直接一键清空；最后把 <strong><code>From-Space</code> 和 <code>To-Space</code> 两个半区的身份对调</strong>，继续接收新对象。</li>
-  </ul>
-
-  <!-- SVG 1：新生代 Scavenge 半空间复制、翻转与 25% 晋升老生代图解 -->
-  <svg viewBox="0 0 940 232" style="width:100%; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px; margin:12px 0;" role="img" aria-label="V8 新生代 Scavenge 四步半空间复制与晋升老生代图解">
-    <defs>
-      <marker id="arr-scav-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-        <path d="M 0 1 L 9 5 L 0 9 z" fill="#15803D"/>
-      </marker>
-      <marker id="arr-scav-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-        <path d="M 0 1 L 9 5 L 0 9 z" fill="#D2381E"/>
-      </marker>
-    </defs>
-
-    <!-- 先画正交连线 -->
-    <!-- From -> To 复制连线 -->
-    <path d="M 294 98 L 336 98" fill="none" stroke="#15803D" stroke-width="2.4" marker-end="url(#arr-scav-green)"/>
-    <!-- To -> Old Space 晋升连线 -->
-    <path d="M 614 98 L 656 98" fill="none" stroke="#D2381E" stroke-width="2.4" stroke-dasharray="5 3" marker-end="url(#arr-scav-red)"/>
-
-    <!-- 1. 左侧：From-Space (使用区写满) -->
-    <g transform="translate(18, 16)">
-      <rect x="0" y="0" width="274" height="148" rx="9" fill="#EEF3FF" stroke="var(--plop-ink)" stroke-width="2"/>
-      <rect x="10" y="10" width="254" height="24" rx="5" fill="var(--plop-ink)"/>
-      <text x="137" y="26" text-anchor="middle" fill="#FFFFFF" font-family="var(--font-mono)" font-size="10.6" font-weight="900">① From-Space (使用半区写满)</text>
-
-      <!-- 块排布 -->
-      <rect x="12" y="44" width="56" height="44" rx="5" fill="#DCFCE7" stroke="#15803D" stroke-width="1.8"/>
-      <text x="40" y="64" text-anchor="middle" fill="#15803D" font-size="10" font-weight="900">存活 A</text>
-      <text x="40" y="80" text-anchor="middle" fill="#15803D" font-size="9">(第1次)</text>
-
-      <rect x="72" y="44" width="60" height="44" rx="5" fill="#FFE8E5" stroke="#D2381E" stroke-width="1.4" stroke-dasharray="3 2"/>
-      <text x="102" y="64" text-anchor="middle" fill="#D2381E" font-size="10" font-weight="800">死对象</text>
-      <text x="102" y="80" text-anchor="middle" fill="#D2381E" font-size="9">(原地丢弃)</text>
-
-      <rect x="136" y="44" width="56" height="44" rx="5" fill="#DCFCE7" stroke="#15803D" stroke-width="1.8"/>
-      <text x="164" y="64" text-anchor="middle" fill="#15803D" font-size="10" font-weight="900">存活 B</text>
-      <text x="164" y="80" text-anchor="middle" fill="#15803D" font-size="9">(第1次)</text>
-
-      <rect x="196" y="44" width="66" height="44" rx="5" fill="#FFF6E5" stroke="#D2381E" stroke-width="1.8"/>
-      <text x="229" y="64" text-anchor="middle" fill="#D2381E" font-size="10" font-weight="900">存活 C</text>
-      <text x="229" y="80" text-anchor="middle" fill="#D2381E" font-size="9" font-weight="800">(第2次存活)</text>
-
-      <text x="137" y="112" text-anchor="middle" fill="var(--plop-ink-text)" font-size="10" font-weight="700">90% 临时对象死掉无需遍历清理</text>
-      <text x="137" y="132" text-anchor="middle" fill="var(--plop-ink-soft)" font-size="9.8" font-weight="700">搬完活对象后，整块区域一键清零</text>
-    </g>
-
-    <!-- 2. 中间：To-Space (空闲半区紧凑排列 + 25% 水位线) -->
-    <g transform="translate(338, 16)">
-      <rect x="0" y="0" width="274" height="148" rx="9" fill="#F0FDF4" stroke="#15803D" stroke-width="2"/>
-      <rect x="10" y="10" width="254" height="24" rx="5" fill="#15803D"/>
-      <text x="137" y="26" text-anchor="middle" fill="#FFFFFF" font-family="var(--font-mono)" font-size="10.6" font-weight="900">② To-Space (紧凑复制 + 翻转)</text>
-
-      <rect x="12" y="44" width="56" height="44" rx="5" fill="#DCFCE7" stroke="#15803D" stroke-width="1.8"/>
-      <text x="40" y="64" text-anchor="middle" fill="#15803D" font-size="10" font-weight="900">存活 A</text>
-      <text x="40" y="80" text-anchor="middle" fill="#15803D" font-size="9">紧凑排头</text>
-
-      <rect x="72" y="44" width="56" height="44" rx="5" fill="#DCFCE7" stroke="#15803D" stroke-width="1.8"/>
-      <text x="100" y="64" text-anchor="middle" fill="#15803D" font-size="10" font-weight="900">存活 B</text>
-      <text x="100" y="80" text-anchor="middle" fill="#15803D" font-size="9">消除碎片</text>
-
-      <!-- 25% 晋升红线 -->
-      <line x1="138" y1="40" x2="138" y2="94" stroke="#D2381E" stroke-width="2" stroke-dasharray="3 2"/>
-      <rect x="144" y="44" width="118" height="44" rx="5" fill="#FFFFFF" stroke="var(--plop-ink)" stroke-width="1.4" stroke-dasharray="4 2"/>
-      <text x="203" y="64" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="9.6" font-weight="900">⬅️ 25% 容量警戒线</text>
-      <text x="203" y="80" text-anchor="middle" fill="var(--plop-ink-soft)" font-size="9.2" font-weight="700">超线对象直接晋升</text>
-
-      <text x="137" y="112" text-anchor="middle" fill="#15803D" font-size="10" font-weight="800">Step 4：From 与 To 身份互换 (Flip)</text>
-      <text x="137" y="132" text-anchor="middle" fill="var(--plop-ink-soft)" font-size="9.8" font-weight="700">以空间换时间：一半空间常年留空</text>
-    </g>
-
-    <!-- 3. 右侧：晋升至老生代 Old Space -->
-    <g transform="translate(658, 16)">
-      <rect x="0" y="0" width="264" height="148" rx="9" fill="#FFF6E5" stroke="#D2381E" stroke-width="2"/>
-      <rect x="10" y="10" width="244" height="24" rx="5" fill="#D2381E"/>
-      <text x="132" y="26" text-anchor="middle" fill="#FFFFFF" font-family="var(--font-mono)" font-size="10.6" font-weight="900">③ 晋升至老生代 (Promotion)</text>
-
-      <rect x="14" y="44" width="236" height="44" rx="5" fill="#FFFFFF" stroke="#D2381E" stroke-width="1.6"/>
-      <text x="132" y="63" text-anchor="middle" fill="#D2381E" font-family="var(--font-mono)" font-size="10.2" font-weight="900">存活 C 已迁入老生代 Old Space</text>
-      <text x="132" y="80" text-anchor="middle" fill="var(--plop-ink-text)" font-size="9.6" font-weight="700">后续归入 Major GC 管理，不再来回复制</text>
-
-      <text x="132" y="112" text-anchor="middle" fill="var(--plop-ink-text)" font-size="9.8" font-weight="800">条件 ①：历经 1 次 GC 后第 2 次仍存活</text>
-      <text x="132" y="132" text-anchor="middle" fill="var(--plop-ink-text)" font-size="9.8" font-weight="800">条件 ②：To-Space 已用空间超过 25%</text>
-    </g>
-
-    <!-- 底部一句话总结条 -->
-    <rect x="18" y="176" width="904" height="40" rx="7" fill="#F8FAFC" stroke="var(--plop-ink)" stroke-width="1.6"/>
-    <text x="470" y="200" text-anchor="middle" fill="var(--plop-ink-text)" font-family="var(--font-mono)" font-size="10.5" font-weight="800">💡 为什么新生代这么快？因为 Scavenge 只遍历和复制那 &lt;10% 的存活对象，90% 死掉的临时对象直接随原 From 区整块丢弃。</text>
-  </svg>
+  <!-- Scavenger：版本限定的三个阶段摘要 -->
+  <div style="max-width:100%; overflow-x:auto; margin:12px 0;">
+    <svg viewBox="0 0 940 232" style="width:100%; min-width:940px; box-sizing:border-box; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="nd-scav-title nd-scav-desc">
+      <title id="nd-scav-title">半空间 Scavenger 的存活判定、迁移与空间复用</title>
+      <desc id="nd-scav-desc">以 Node.js 24.11 内置 V8 为例：先追踪存活对象，再按年龄标记选择复制或晋升；复制分配失败也会尝试晋升。最后更新引用并复用源半区，不表示逐字节清零。图中没有固定容量百分比阈值。</desc>
+      <defs>
+        <marker id="nd-scav-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#4f5d75"/></marker>
+      </defs>
+      <path d="M300 92 H324" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#nd-scav-arrow)"/>
+      <path d="M616 92 H640" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#nd-scav-arrow)"/>
+      <rect x="16" y="24" width="284" height="132" rx="6" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.4"/>
+      <text x="36" y="52" font-size="12" font-weight="700" fill="#4f5d75">01 · 判定存活</text>
+      <text x="36" y="84" font-size="17" font-weight="600" fill="#2d3142">追踪仍可达的年轻对象</text>
+      <text x="36" y="112" font-size="13" fill="#4f5d75">从根与老到新引用等入口出发</text>
+      <text x="36" y="136" font-size="13" fill="#4f5d75">不可达对象无需迁移</text>
+      <rect x="324" y="24" width="292" height="132" rx="6" fill="#FFFDF7"/>
+      <rect x="324" y="24" width="292" height="132" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.6"/>
+      <text x="344" y="52" font-size="12" font-weight="700" fill="#bf4520">02 · 复制或晋升</text>
+      <text x="344" y="84" font-size="17" font-weight="600" fill="#2d3142">年龄标记决定迁移路径</text>
+      <text x="344" y="112" font-size="13" fill="#4f5d75">较年轻对象先尝试半空间复制</text>
+      <text x="344" y="136" font-size="13" fill="#4f5d75">复制分配失败时也可尝试晋升</text>
+      <rect x="640" y="24" width="284" height="132" rx="6" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.4"/>
+      <text x="660" y="52" font-size="12" font-weight="700" fill="#4f5d75">03 · 更新引用</text>
+      <text x="660" y="84" font-size="17" font-weight="600" fill="#2d3142">复用疏散后的空间</text>
+      <text x="660" y="112" font-size="13" fill="#4f5d75">更新迁移对象的引用</text>
+      <text x="660" y="136" font-size="13" fill="#4f5d75">空间复用不等于逐字节清零</text>
+      <line x1="16" y1="180" x2="924" y2="180" stroke="#bfc0c0"/>
+      <text x="24" y="208" font-size="13" fill="#4f5d75">版本范围：Node.js 24.11 的半空间 Scavenger 路径；GC 模式、阈值与耗时须按版本及负载核对。</text>
+    </svg>
+  </div>
 
   <!-- 第二部分：老生代 Major GC 详解（为什么不用复制算法 + 三色标记 + 清除vs整理 + 写屏障） -->
   <p style="margin:16px 0 8px;">
@@ -401,14 +341,17 @@ console.<span class="c-fn">table</span>({
         <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> heap_diagnose.sh · 导出堆快照命令与 Chrome DevTools 对比流程</span>
         <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('cmd-node-heap', this)">复制命令</button>
       </div>
-      <pre class="plop-code-pre" id="cmd-node-heap"><code><span class="c-cm"># 1. 启动时开启信号触发堆快照参数（进程收到 SIGUSR2 时自动写出 .heapsnapshot 文件）</span>
+      <pre class="plop-code-pre" id="cmd-node-heap"><code># 1. 启动时开启信号触发堆快照参数（进程收到 SIGUSR2 时自动写出 .heapsnapshot 文件）
 node --heapsnapshot-signal=SIGUSR2 --max-old-space-size=4096 app.js
 
-<span class="c-cm"># 2. 线上间隔 5 分钟执行两次信号发送，获取两份不同时间点的堆快照：</span>
+# 2. 线上间隔 5 分钟执行两次信号发送，获取两份不同时间点的堆快照：
 kill -USR2 &lt;PID&gt;
 
-<span class="c-cm"># 3. 或在代码中通过内置 node:v8 模块按需导出堆快照：</span>
-node -e <span class="c-str">"const v8 = require('node:v8'); console.log(v8.writeHeapSnapshot());"</span></code></pre>
+# 3. 或在代码中通过内置 node:v8 模块按需导出堆快照：
+# 必须在目标服务进程内部执行（例如在受控诊断入口中）：
+# <span class="c-kw">import</span> { writeHeapSnapshot } <span class="c-kw">from</span> <span class="c-str">'node:v8'</span>;
+# console.log(writeHeapSnapshot());
+# 单独运行 node -e 会创建新进程，只能抓到新进程自身的快照。</code></pre>
     </div>
   </div>
 

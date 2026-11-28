@@ -35,46 +35,58 @@
 
 <span class="c-kw">const</span> articles = [{ id: 1, title: <span class="c-str">'Node.js 入门'</span> }];
 
-<span class="c-cm">// 辅助函数：从可读流 req 中收集 JSON 请求体（带 1MB 体积保护防撑爆内存）</span>
-<span class="c-kw">async function</span> <span class="c-fn">readJsonBody</span>(req, maxBytes = 1024 * 1024) {
+<span class="c-cm">// 限制缓冲大小；提前退出迭代时保留 Socket，以便返回 413 后关闭连接。</span>
+<span class="c-kw">async</span> <span class="c-kw">function</span> readJsonBody(req, maxBytes = 1024 * 1024) {
   <span class="c-kw">const</span> chunks = [];
   <span class="c-kw">let</span> size = 0;
-  <span class="c-kw">for await</span> (<span class="c-kw">const</span> chunk <span class="c-kw">of</span> req) {
+  <span class="c-kw">for</span> <span class="c-kw">await</span> (<span class="c-kw">const</span> chunk <span class="c-kw">of</span> req.iterator({ destroyOnReturn: <span class="c-kw">false</span> })) {
     size += chunk.length;
-    <span class="c-kw">if</span> (size &gt; maxBytes) <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">'Payload Too Large'</span>);
-    chunks.<span class="c-fn">push</span>(chunk);
+    <span class="c-kw">if</span> (size &gt; maxBytes) {
+      <span class="c-kw">throw</span> Object.assign(<span class="c-kw">new</span> Error(<span class="c-str">'请求体超过 1MB 限制'</span>), { statusCode: 413 });
+    }
+    chunks.push(chunk);
   }
-  <span class="c-kw">const</span> raw = Buffer.<span class="c-fn">concat</span>(chunks).<span class="c-fn">toString</span>(<span class="c-str">'utf8'</span>);
-  <span class="c-kw">return</span> raw ? JSON.<span class="c-fn">parse</span>(raw) : {};
+  <span class="c-kw">const</span> raw = Buffer.concat(chunks).toString(<span class="c-str">'utf8'</span>);
+  <span class="c-kw">try</span> {
+    <span class="c-kw">return</span> raw ? JSON.parse(raw) : {};
+  } <span class="c-kw">catch</span> {
+    <span class="c-kw">throw</span> Object.assign(<span class="c-kw">new</span> Error(<span class="c-str">'请求体不是合法 JSON'</span>), { statusCode: 400 });
+  }
 }
 
-<span class="c-kw">const</span> server = http.<span class="c-fn">createServer</span>(<span class="c-kw">async</span> (req, res) =&gt; {
-  res.<span class="c-fn">setHeader</span>(<span class="c-str">'Content-Type'</span>, <span class="c-str">'application/json; charset=utf-8'</span>);
-  <span class="c-kw">const</span> urlObj = <span class="c-kw">new</span> <span class="c-fn">URL</span>(req.url, <span class="c-str">`http://${req.headers.host}`</span>);
-
-  <span class="c-cm">// 1. GET /api/articles?page=1</span>
-  <span class="c-kw">if</span> (req.method === <span class="c-str">'GET'</span> &amp;&amp; urlObj.pathname === <span class="c-str">'/api/articles'</span>) {
-    <span class="c-kw">const</span> page = <span class="c-fn">Number</span>(urlObj.searchParams.<span class="c-fn">get</span>(<span class="c-str">'page'</span>) || 1);
-    res.<span class="c-fn">writeHead</span>(200);
-    res.<span class="c-fn">end</span>(JSON.<span class="c-fn">stringify</span>({ code: 0, page, list: articles }));
-    <span class="c-kw">return</span>;
+<span class="c-kw">const</span> server = http.createServer(<span class="c-kw">async</span> (req, res) =&gt; {
+  res.setHeader(<span class="c-str">'Content-Type'</span>, <span class="c-str">'application/json; charset=utf-8'</span>);
+  <span class="c-kw">try</span> {
+    <span class="c-kw">const</span> urlObj = <span class="c-kw">new</span> URL(req.url, <span class="c-str">'http://localhost'</span>);
+    <span class="c-kw">if</span> (req.method === <span class="c-str">'GET'</span> &amp;&amp; urlObj.pathname === <span class="c-str">'/api/articles'</span>) {
+      <span class="c-kw">const</span> page = Number(urlObj.searchParams.get(<span class="c-str">'page'</span>) || 1);
+      res.writeHead(200);
+      <span class="c-kw">return</span> res.end(JSON.stringify({ code: 0, page, list: articles }));
+    }
+    <span class="c-kw">if</span> (req.method === <span class="c-str">'POST'</span> &amp;&amp; urlObj.pathname === <span class="c-str">'/api/articles'</span>) {
+      <span class="c-kw">const</span> body = <span class="c-kw">await</span> readJsonBody(req);
+      <span class="c-kw">if</span> (!body || typeof body.title !== <span class="c-str">'string'</span> || !body.title.trim()) {
+        <span class="c-kw">throw</span> Object.assign(<span class="c-kw">new</span> Error(<span class="c-str">'title 必须是非空字符串'</span>), { statusCode: 400 });
+      }
+      <span class="c-kw">const</span> created = { id: articles.length + 1, title: body.title };
+      articles.push(created);
+      res.writeHead(201);
+      <span class="c-kw">return</span> res.end(JSON.stringify({ code: 0, data: created }));
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ code: 404, message: <span class="c-str">'接口不存在'</span> }));
+  } <span class="c-kw">catch</span> (err) {
+    <span class="c-kw">if</span> (res.destroyed) <span class="c-kw">return</span>; <span class="c-cm">// 客户端已断开时无需再响应</span>
+    <span class="c-kw">if</span> (res.headersSent) <span class="c-kw">return</span> res.destroy();
+    <span class="c-kw">const</span> status = err.statusCode || 500;
+    <span class="c-kw">if</span> (status === 500) console.error(err);
+    <span class="c-cm">// 错误时不再复用连接，避免未读完的请求体影响后续请求。</span>
+    res.writeHead(status, { Connection: <span class="c-str">'close'</span> });
+    res.end(JSON.stringify({ code: status, message: status === 500 ? <span class="c-str">'服务器内部错误'</span> : err.message }));
   }
-
-  <span class="c-cm">// 2. POST /api/articles</span>
-  <span class="c-kw">if</span> (req.method === <span class="c-str">'POST'</span> &amp;&amp; urlObj.pathname === <span class="c-str">'/api/articles'</span>) {
-    <span class="c-kw">const</span> body = <span class="c-kw">await</span> <span class="c-fn">readJsonBody</span>(req);
-    <span class="c-kw">const</span> created = { id: articles.length + 1, title: body.title };
-    articles.<span class="c-fn">push</span>(created);
-    res.<span class="c-fn">writeHead</span>(201);
-    res.<span class="c-fn">end</span>(JSON.<span class="c-fn">stringify</span>({ code: 0, data: created }));
-    <span class="c-kw">return</span>;
-  }
-
-  res.<span class="c-fn">writeHead</span>(404);
-  res.<span class="c-fn">end</span>(JSON.<span class="c-fn">stringify</span>({ code: 404, message: <span class="c-str">'接口不存在'</span> }));
 });
 
-server.<span class="c-fn">listen</span>(3000);</code></pre>
+server.listen(3000);</code></pre>
     </div>
 
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:14px 16px; display:flex; flex-direction:column; justify-content:center;">
@@ -206,54 +218,58 @@ app.<span class="c-fn">post</span>(<span class="c-str">'/api/articles'</span>, <
 <span class="c-kw">import</span> cors <span class="c-kw">from</span> <span class="c-str">'@fastify/cors'</span>;
 <span class="c-kw">import</span> { z, ZodError } <span class="c-kw">from</span> <span class="c-str">'zod'</span>;
 
-<span class="c-kw">const</span> app = <span class="c-fn">Fastify</span>({ logger: <span class="c-kw">true</span> });
+<span class="c-kw">const</span> app = Fastify({ logger: <span class="c-kw">true</span> });
 
 <span class="c-cm">// 1. 配置 CORS 跨域白名单（注意：当 credentials: true 允许带 Cookie 时，origin 绝不能写 '*'）</span>
-<span class="c-kw">await</span> app.<span class="c-fn">register</span>(cors, {
+<span class="c-kw">await</span> app.register(cors, {
   origin: [<span class="c-str">'http://localhost:5173'</span>, <span class="c-str">'https://app.example.com'</span>],
   methods: [<span class="c-str">'GET'</span>, <span class="c-str">'POST'</span>, <span class="c-str">'PUT'</span>, <span class="c-str">'DELETE'</span>],
   credentials: <span class="c-kw">true</span>,
 });
 
 <span class="c-cm">// 2. 自定义可预期的业务异常类（携带 HTTP 状态码与业务错误码）</span>
-<span class="c-kw">class</span> <span class="c-fn">AppError</span> <span class="c-kw">extends</span> Error {
-  <span class="c-fn">constructor</span>(statusCode, message) {
-    <span class="c-kw">super</span>(message);
-    <span class="c-kw">this</span>.statusCode = statusCode;
+<span class="c-kw">class</span> AppError <span class="c-kw">extends</span> Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
   }
 }
 
 <span class="c-cm">// 3. 全局统一错误处理：集中收敛 Zod 校验错、业务 AppError 与未知 500 崩溃</span>
-app.<span class="c-fn">setErrorHandler</span>((err, request, reply) =&gt; {
-  <span class="c-kw">if</span> (err <span class="c-kw">instanceof</span> ZodError) {
-    <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(400).<span class="c-fn">send</span>({
+app.setErrorHandler((err, request, reply) =&gt; {
+  <span class="c-kw">if</span> (err instanceof ZodError) {
+    <span class="c-kw">return</span> reply.code(400).send({
       code: 400,
       message: <span class="c-str">'请求参数校验未通过'</span>,
-      details: err.issues.<span class="c-fn">map</span>((i) =&gt; ({ field: i.path.<span class="c-fn">join</span>(<span class="c-str">'.'</span>), reason: i.message })),
+      details: err.issues.map((i) =&gt; ({ field: i.path.join(<span class="c-str">'.'</span>), reason: i.message })),
     });
   }
-  <span class="c-kw">if</span> (err <span class="c-kw">instanceof</span> AppError) {
-    <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(err.statusCode).<span class="c-fn">send</span>({ code: err.statusCode, message: err.message });
+  <span class="c-kw">if</span> (err instanceof AppError) {
+    <span class="c-kw">return</span> reply.code(err.statusCode).send({ code: err.statusCode, message: err.message });
+  }
+  <span class="c-cm">// 保留框架解析/校验错误的 4xx 状态码，不泄露未知 5xx 详情</span>
+  <span class="c-kw">if</span> (Number.isInteger(err.statusCode) &amp;&amp; err.statusCode &gt;= 400 &amp;&amp; err.statusCode &lt; 500) {
+    <span class="c-kw">return</span> reply.code(err.statusCode).send({ code: err.statusCode, message: err.message });
   }
   <span class="c-cm">// 未知系统异常：服务端记录完整堆栈与 reqId 供排障，对外只返回脱敏提示</span>
-  request.log.<span class="c-fn">error</span>({ err }, <span class="c-str">'未预期的服务端内部错误'</span>);
-  <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(500).<span class="c-fn">send</span>({ code: 500, message: <span class="c-str">'服务器开小差了，请稍后重试'</span>, reqId: request.id });
+  request.log.error({ err }, <span class="c-str">'未预期的服务端内部错误'</span>);
+  <span class="c-kw">return</span> reply.code(500).send({ code: 500, message: <span class="c-str">'服务器开小差了，请稍后重试'</span>, reqId: request.id });
 });
 
 <span class="c-cm">// 4. 在路由中使用 zod 校验请求体</span>
-<span class="c-kw">const</span> CreateOrderSchema = z.<span class="c-fn">object</span>({
-  skuId: z.<span class="c-fn">string</span>().<span class="c-fn">min</span>(1, <span class="c-str">'商品编码不能为空'</span>),
-  count: z.<span class="c-fn">number</span>().<span class="c-fn">int</span>().<span class="c-fn">min</span>(1).<span class="c-fn">max</span>(99),
+<span class="c-kw">const</span> CreateOrderSchema = z.object({
+  skuId: z.string().min(1, <span class="c-str">'商品编码不能为空'</span>),
+  count: z.number().int().min(1).max(99),
 });
 
-app.<span class="c-fn">post</span>(<span class="c-str">'/api/orders'</span>, <span class="c-kw">async</span> (request, reply) =&gt; {
+app.post(<span class="c-str">'/api/orders'</span>, <span class="c-kw">async</span> (request, reply) =&gt; {
   <span class="c-cm">// parse 校验不通过会直接抛出 ZodError，自动进入上方的 setErrorHandler 返回 400</span>
-  <span class="c-kw">const</span> { skuId, count } = CreateOrderSchema.<span class="c-fn">parse</span>(request.body);
-  <span class="c-kw">if</span> (skuId === <span class="c-str">'SOLD_OUT'</span>) <span class="c-kw">throw new</span> <span class="c-fn">AppError</span>(409, <span class="c-str">'该商品已售罄'</span>);
-  <span class="c-kw">return</span> reply.<span class="c-fn">code</span>(201).<span class="c-fn">send</span>({ code: 0, data: { skuId, count } });
+  <span class="c-kw">const</span> { skuId, count } = CreateOrderSchema.parse(request.body);
+  <span class="c-kw">if</span> (skuId === <span class="c-str">'SOLD_OUT'</span>) <span class="c-kw">throw</span> <span class="c-kw">new</span> AppError(409, <span class="c-str">'该商品已售罄'</span>);
+  <span class="c-kw">return</span> reply.code(201).send({ code: 0, data: { skuId, count } });
 });
 
-<span class="c-kw">await</span> app.<span class="c-fn">listen</span>({ host: <span class="c-str">'0.0.0.0'</span>, port: 3000 });</code></pre>
+<span class="c-kw">await</span> app.listen({ host: <span class="c-str">'0.0.0.0'</span>, port: 3000 });</code></pre>
   </div>
 </div>
 
