@@ -252,13 +252,13 @@
     <li><strong>三种复制同步模式对比</strong>：
       <ul style="margin:4px 0 8px; padding-left:18px;">
         <li><strong>异步复制（Asynchronous，默认）</strong>：主库执行完事务立即向客户端返回成功，不关心从库是否收到 Binlog。主库宕机切换时可能丢失尚未传到从库的最新事务。</li>
-        <li><strong>无损半同步复制（Lossless Semi-Synchronous，<code>rpl_semi_sync_master_wait_point = AFTER_SYNC</code>）</strong>：主库在写完本地 Binlog 后、<strong>执行引擎层 Commit 之前（<code>AFTER_SYNC</code>）</strong>暂停等待，直到至少<strong>一个从库的 I/O 线程接收到该 Binlog 并写入 Relay Log 返回 ACK</strong> 后，主库才执行引擎层 Commit（此时对主库其他会话才可见）并返回给客户端。相比 5.6 的 <code>AFTER_COMMIT</code>，<code>AFTER_SYNC</code> 消除了主库崩溃前其他会话读到未同步数据的幻影读风险。</li>
-        <li><strong>组复制（MGR，MySQL Group Replication）</strong>：基于分布式 <strong>Paxos 协议</strong> 的多节点复制插件，事务在提交时由组内多数派节点（Majority Quorum）进行冲突认证（Certify）与广播决议，实现自动选主与故障强一致自愈。</li>
+        <li><strong>无损半同步复制（Lossless Semi-Synchronous，<code>rpl_semi_sync_source_wait_point = AFTER_SYNC</code>，8.0.26 前用 <code>master</code> 旧名）</strong>：主库刷本地 Binlog 后、引擎 Commit 前等待从库将事件写入并刷盘到 Relay Log 后返回 ACK；<strong>ACK 不代表从库已经应用事务</strong>。该顺序避免正常半同步期间出现已对其他会话可见、却尚未同步的提交；但等待超过 <code>rpl_semi_sync_source_timeout</code> 会退化为异步复制，不能无条件承诺切换零丢失，仍须监控同步状态并选择持有所需日志的候选从库。</li>
+        <li><strong>组复制（MGR，MySQL Group Replication）</strong>：通过基于 Paxos 的组通信对事务消息排序，各成员再执行冲突认证；不能简化为“多数节点认证即所有节点应用完成”。读可见性由 <code>group_replication_consistency</code> 决定：<code>EVENTUAL</code> 不保证跨节点立即读到最新提交，按需求选择 <code>BEFORE / AFTER / BEFORE_AND_AFTER</code> 等等待语义。8.0 默认 <code>EVENTUAL</code>，8.4 默认 <code>BEFORE_ON_PRIMARY_FAILOVER</code>，后者主要约束主节点切换期间的积压应用。</li>
       </ul>
     </li>
     <li><strong>MySQL × Redis 缓存双写一致性标准工程实践</strong>：
       <ul style="margin:4px 0 0; padding-left:18px;">
-        <li>首选 <strong>Cache-Aside（旁路缓存）模式：「先更新 MySQL 数据库，成功后直接删除（Invalidate）Redis 缓存，绝不直接更新缓存」</strong>。之所以不采用「先删缓存再更新数据库」，是因为在并发读写下，请求 A 删完缓存还没来得及提交数据库修改时，请求 B 就读到了数据库旧值并重新回填进 Redis，造成缓存长期脏数据；而「先更库、再删缓存」即便在极端时序下发生并发污染，概率也低两个数量级（因为写数据库的耗时远大于读缓存）。</li>
+        <li>首选 <strong>Cache-Aside（旁路缓存）模式：「先更新 MySQL 数据库，成功后直接删除（Invalidate）Redis 缓存，绝不直接更新缓存」</strong>。之所以不采用「先删缓存再更新数据库」，是因为在并发读写下，请求 A 删完缓存还没来得及提交数据库修改时，请求 B 就读到了数据库旧值并重新回填进 Redis，造成缓存长期脏数据；而「先提交数据库、再删缓存」仍可能遇到旧值回填或删除失败的窗口，需配合 TTL、重试与必要的版本校验，不能保证实时强一致。</li>
         <li>如果第 2 步「删除 Redis 缓存」因为网络抖动失败，可通过 <strong>Canal / Debezium 伪装成 MySQL 从库订阅主库的 ROW 格式 Binlog</strong>，将变更事件投递到消息队列（Kafka / RocketMQ）进行异步重试失效缓存，实现最终强收敛。</li>
       </ul>
     </li>
@@ -306,7 +306,7 @@
   <details class="plop-drawer">
     <summary>05. 请定量推算：一棵高度 h = 3 的 InnoDB B+ 树聚簇索引大约能容纳多少行数据？</summary>
     <div class="drawer-body">
-      <p><strong>参考解析</strong>：在 16 KiB 页中扣除页头页尾开销后约剩 15 KiB 可用空间。假设主键为 <code>BIGINT (8B)</code>，在非叶子内节点中每条目录项由「8B 主键 + 6B 子页号 = 14B」加 5B 记录头组成（约 13~19B），单页扇出阶数约为 <code>15360 / 13 ≈ 1170</code>；高度 <code>h = 2</code> 的两层非叶子节点可寻址 <code>1170 × 1170 ≈ 1,368,900</code> 个叶子页。若叶子页单行记录平均长 1 KiB（每页存 16 行），则 3 层 B+ 树可容纳约 <strong><code>136.89 万 × 16 ≈ 2190 万行</code></strong>；若单行仅 500B（每页存 30 行），则可容纳超过 <strong>4100 万行</strong>。</p>
+      <p><strong>参考解析</strong>：按 16 KiB 页中 15 KiB 可用预算估算，非叶目录项为 <code>8B BIGINT 主键 + 4B 子页号 + 5B 记录头 = 17B</code>，<code>15360 / 17 ≈ 903</code>，预留空间取扇出 <code>900</code>。三层树含两层非叶节点，约有 <code>900² = 810000</code> 个叶子页；平均每行含开销 1 KiB 时每页约 15 行，共约 <strong>1215 万行</strong>；500B 时每页约 30 行，共约 <strong>2430 万行</strong>。这是简化估算，页目录、填充率和记录结构均会影响实际容量，不能把两千万当作固定上限。</p>
     </div>
   </details>
 
@@ -318,9 +318,9 @@
   </details>
 
   <details class="plop-drawer">
-    <summary>07. 某列明明建了二级索引，为什么当 WHERE 范围过滤出的行数超过全表 20%~30% 时，优化器宁可放弃索引改走全表扫描？</summary>
+    <summary>07. 某列明明建了二级索引，为什么 WHERE 范围较宽时，优化器可能放弃二级索引改走全表扫描？</summary>
     <div class="drawer-body">
-      <p><strong>参考解析</strong>：因为如果查询不是覆盖索引，走二级索引每命中一行都需要拿主键值去聚簇索引做一次<strong>回表（Random I/O）</strong>。在 CBO 成本模型中，优化器默认认为每次回表相当于读取一个离散的 16 KiB 页（哪怕同一页被回表 10 次也按 10 次页读取计费）；而全表扫描聚簇索引是按区（Extent）连续顺序读取，只需扫描总页数即可拿到全部列。因此当预估匹配行数达到全表 20%~30% 时，<strong>「二级索引扫描 + 海量离散回表」的估算总成本就会反超「聚簇索引全表顺序扫描」</strong>。</p>
+      <p><strong>参考解析</strong>：非覆盖查询走二级索引时，还要按主键取回其余列；匹配行数较多时，累计扫描与回表成本可能超过全表扫描。但<strong>没有固定的命中百分比阈值</strong>，也不能将每次回表一律算成一次真实磁盘随机读。计划选择还受行宽、覆盖索引、缓存估计、统计信息与排序等因素影响，应以执行计划和实测为准。</p>
     </div>
   </details>
 
@@ -334,7 +334,7 @@
   <details class="plop-drawer">
     <summary>09. MySQL 执行 ORDER BY 触发 Using filesort 时，全字段单路排序与 rowid 双路排序是如何切换的？ORDER BY ... LIMIT N 又做了什么优化？</summary>
     <div class="drawer-body">
-      <p><strong>参考解析</strong>：优化器会比较 <code>SELECT</code> 查询所需列的总字节长度与系统参数 <strong><code>max_length_for_sort_data</code>（8.0 默认 4096B）</strong>：若单行总长不超过阈值，采用<strong>全字段单路排序</strong>（把所有查询列一起放入 <code>sort_buffer</code>，排完直接返回，无需二次回表）；若单行包含大字段超过阈值，则退化为<strong><code>rowid</code> 双路排序</strong>（<code>sort_buffer</code> 中只放「排序字段 + 主键 ID」，排完序后再拿前 N 个主键去聚簇索引二次回表取其余列）。此外，对于带 <code>LIMIT N</code> 的排序，若前 N 行能装入 <code>sort_buffer</code>，MySQL 会采用<strong>大小为 N 的优先队列（大根堆/小根堆）</strong>，无需对全量数据做快速排序即可选出 Top-N。</p>
+      <p><strong>参考解析</strong>：Filesort 可保存「排序键 + 附加结果列」，排完直接输出；也可保存「排序键 + 行引用」，排完再取其他列。不能继续用 <code>max_length_for_sort_data</code> 阈值解释现代版本：该参数自 <strong>8.0.20 起已无效并弃用</strong>。带 <code>LIMIT N</code> 时，优化器在内存与成本条件合适时可选优先队列维护 Top-N；并非所有 LIMIT 都使用堆排序。应查看 <code>optimizer_trace</code> 中的 <code>sort_mode</code> 与优先队列选择结果。</p>
     </div>
   </details>
 

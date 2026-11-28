@@ -205,7 +205,7 @@
         <tr>
           <td><strong>7. <code>OR</code> 连接了未建索引的列</strong></td>
           <td><code>WHERE id = 1 OR age = 25</code>（<code>age</code> 无单列索引）</td>
-          <td>只要 <code>OR</code> 一侧没有索引就必须全表扫描，导致另一侧有索引也白费。<br><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> <strong>改写</strong>：为两侧列都建索引（触发 <code>index_merge</code>）或改写为 <code>UNION ALL</code>。</td>
+          <td><code>OR</code> 一侧缺少可用索引时，通常难以通过两侧索引合并完成；具体计划由成本决定。<br><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> <strong>改写</strong>：建合适索引后用 <code>EXPLAIN</code> 验证，不保证选择 <code>index_merge</code>。拆成 <code>UNION ALL</code> 要保证分支互斥：假设 <code>id</code> 为主键，可写 <code>WHERE id=1</code> 与 <code>WHERE age=25 AND id&lt;&gt;1</code>，避免同一行返回两次。</td>
         </tr>
       </tbody>
     </table>
@@ -274,7 +274,7 @@
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么范围查询命中率超过约 20%~30% 时优化器宁愿放弃索引选全表扫描 <code>ALL</code>？可按需查阅 <a href="principles.html#mysql-cbo-icp-mrr">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 03.1 CBO 成本模型与 ICP/MRR》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么范围查询的估算回表成本较高时，优化器可能放弃二级索引选全表扫描 <code>ALL</code>（没有固定比例阈值）？可按需查阅 <a href="principles.html#mysql-cbo-icp-mrr">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 03.1 CBO 成本模型与 ICP/MRR》</a>。
   </p>
 </div>
 
@@ -415,7 +415,7 @@ err := gormDB.<span class="c-fn">WithContext</span>(ctx).
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">3. 发现表上有一个几年前建的老索引疑似没人用了，想删掉省磁盘和写开销，但又怕某个冷门定时任务还在用它，怎么安全操作？</span></summary>
     <div class="drawer-body">
-      <p>利用 MySQL 8.0+ 的<strong>不可见索引（Invisible Index）</strong>做灰度下线：先执行 <code>ALTER TABLE orders ALTER INDEX idx_old INVISIBLE;</code>，观察几天慢查询日志；若一切平稳再真正 <code>DROP INDEX</code>，万一发现某报表变慢，执行一条 <code>VISIBLE</code> 就能在一毫秒内立刻恢复，省去大表耗时几十分钟重建索引的风险。</p>
+      <p>利用 MySQL 8.0+ 的<strong>不可见索引（Invisible Index）</strong>做灰度下线：先执行 <code>ALTER TABLE orders ALTER INDEX idx_old INVISIBLE;</code>，观察几天慢查询日志；若一切平稳再真正 <code>DROP INDEX</code>，万一发现某报表变慢，执行一条 <code>VISIBLE</code> 即可让优化器重新考虑该索引（仍可能等待 MDL），省去大表耗时几十分钟重建索引的风险。</p>
     </div>
   </details>
 

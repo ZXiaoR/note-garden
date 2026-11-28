@@ -23,7 +23,7 @@
         <summary><span class="plop-drawer-title">01. 订单列表翻到第 1000 页（<code>LIMIT 20000, 20</code>）很慢要 3 秒怎么办？下拉加载和跳页码分别怎么改？</span></summary>
         <div class="drawer-body">
           <p><strong>慢的原因</strong>：引擎顺着二级索引扫出 <code>20020</code> 个主键并回表 <code>20020</code> 次取整行，再由 Server 层扔掉前 20000 行。<br>
-          ① <strong>App 下拉瀑布流 / 批量导出</strong>：改<strong>游标分页</strong>——建立联合索引 <code>(shop_id, id)</code>，前端传上一页末尾 <code>last_id</code>，查 <code>WHERE shop_id = ? AND id &lt; ? ORDER BY id DESC LIMIT 20</code>，翻到第几万页都是恒定毫秒级。<br>
+          ① <strong>App 下拉瀑布流 / 批量导出</strong>：改<strong>游标分页</strong>——建立联合索引 <code>(shop_id, id)</code>，前端传上一页末尾 <code>last_id</code>，查 <code>WHERE shop_id = ? AND id &lt; ? ORDER BY id DESC LIMIT 20</code>，在索引与过滤条件匹配时，扫描量主要取决于每页条数，实际耗时仍受缓存、负载等影响。<br>
           ② <strong>PC 后台必须跳页码</strong>：改<strong>延迟关联</strong>——子查询 <code>SELECT id FROM orders WHERE shop_id = ? ORDER BY id DESC LIMIT 20000, 20</code> 走纯覆盖索引零回表拿到 20 个 ID，再与外层原表 <code>INNER JOIN</code> 仅回表 20 次（回顾 <a href="#sc-pagination">06.2</a>）。</p>
         </div>
       </details>
@@ -50,7 +50,7 @@
         <summary><span class="plop-drawer-title">04. 明明给查询字段加了索引，SQL 执行还是很慢，你的标准排查清单是什么？</span></summary>
         <div class="drawer-body">
           <p>先在该 SQL 前加 <strong><code>EXPLAIN</code>（或 <code>EXPLAIN ANALYZE</code>）</strong> 看 <code>type</code>、<code>key</code>、<code>key_len</code>、<code>rows</code> 与 <code>Extra</code>，对照排查：<br>
-          ① <strong>索引根本没选上（<code>key = NULL, type = ALL</code>）</strong>：排查是否违背联合索引最左前缀、对索引列套了函数/运算（如 <code>DATE(created_at)</code>）、发生了隐式类型转换（<code>VARCHAR</code> 手机号传了数字）、使用了左模糊 <code>LIKE '%xx'</code>，或范围太宽命中超全表 20%~30% 被优化器主动放弃；<br>
+          ① <strong>索引根本没选上（<code>key = NULL, type = ALL</code>）</strong>：排查是否违背联合索引最左前缀、对索引列套了函数/运算（如 <code>DATE(created_at)</code>）、发生了隐式类型转换（<code>VARCHAR</code> 手机号传了数字）、使用了左模糊 <code>LIKE '%xx'</code>，或范围较宽使估算回表成本高于全表扫描，被优化器主动放弃（没有固定命中比例阈值）；<br>
           ② <strong>选上了索引但依然慢</strong>：检查是否深分页回表百万次、<code>Extra</code> 出现大结果集 <code>Using filesort / Using temporary</code>，或统计信息过期（跑 <code>ANALYZE TABLE</code>），又或者在等行锁（看慢日志 <code>Lock_time</code>）（回顾 <a href="#mysql-leftmost-and-anti">05.2</a> / <a href="#mysql-explain-guide">05.3</a>）。</p>
         </div>
       </details>
@@ -94,12 +94,12 @@
       </details>
 
       <details class="plop-drawer">
-        <summary><span class="plop-drawer-title">09. 运维脚本写错变量执行了 <code>DELETE FROM coupons;</code> 把优惠券表清空了，已开启每日全备和 Binlog，怎么恢复到误删前一秒？</span></summary>
+        <summary><span class="plop-drawer-title">09. 运维脚本写错变量执行了 <code>DELETE FROM coupons;</code> 把优惠券表清空了，已开启每日全备和 Binlog，怎么恢复到误删事务之前？</span></summary>
         <div class="drawer-body">
           <p>切忌直接在生产原库乱导覆盖，按标准 <strong>PITR</strong> 三步走：<br>
-          ① 新建一个独立临时恢复库，先把最近一次凌晨全量备份导入，记下全备时刻对应的 Binlog 文件与起始位点；<br>
-          ② 用 <code>mysqlbinlog --base64-output=DECODE-ROWS -vv</code> 定位出误删 <code>DELETE</code> 事务起始前的精确位点（<code>stop-position</code>）；<br>
-          ③ 用 <code>mysqlbinlog --start-position=... --stop-position=...</code> 把全备之后直到误删前一刻的所有正常增量日志重放到临时库，校验行数和金额无误后，将 <code>coupons</code> 表导回线上库（回顾 <a href="#mysql-backup-pitr">07.5</a>）。</p>
+          ① 启动<strong>独立隔离恢复实例，保留原库名</strong>，导入最近一次全量备份并核对其中记录的 Binlog 文件与起始位点；不能靠同实例中新建库或 mysql 默认库名重定向 ROW 日志；<br>
+          ② 用 <code>mysqlbinlog --base64-output=DECODE-ROWS -vv</code> 定位误删 <code>DELETE</code> 整个事务的起点（含 GTID/BEGIN，作为 <code>stop-position</code>），不截断事务；<br>
+          ③ 用 <code>mysqlbinlog --start-position=... --stop-position=...</code> 将全备位点之后、误删事务之前的连续日志按顺序重放到隔离实例的原库名，校验业务数据并制定回迁方案后再回迁；生产仍有后续写入时，不能直接覆盖整表（回顾 <a href="#mysql-backup-pitr">07.5</a>）。</p>
         </div>
       </details>
 
@@ -161,7 +161,7 @@
         </tr>
         <tr>
           <td><strong>8. ACID 在 InnoDB 底层分别靠什么实现？</strong></td>
-          <td><strong>A 原子性</strong>靠 <code>Undo Log</code> 回滚；<strong>I 隔离性</strong>靠 <code>MVCC</code>（快照读）+ 行锁/临键锁（当前读）；<strong>D 持久性</strong>靠 <code>Redo Log</code>（WAL）+ <code>Doublewrite</code> 双写缓冲；三者共同兜底 <strong>C 一致性</strong>（<a href="#mysql-trx-basics">04.1</a> / <a href="principles.html#mysql-three-logs-2pc">原理篇 06.1</a>）。</td>
+          <td><strong>A 原子性</strong>靠 <code>Undo Log</code> 回滚；<strong>I 隔离性</strong>靠 <code>MVCC</code>（快照读）+ 行锁/临键锁（当前读）；<strong>D 持久性</strong>靠 <code>Redo Log</code>（WAL）+ <code>Doublewrite</code> 双写缓冲；<strong>C 一致性</strong>还依赖数据库约束与正确的业务校验，不能仅靠事务自动保证账目守恒（<a href="#mysql-trx-basics">04.1</a> / <a href="principles.html#mysql-three-logs-2pc">原理篇 06.1</a>）。</td>
         </tr>
         <tr>
           <td><strong>9. RC 与默认 RR 隔离级别的核心区别？</strong></td>
@@ -169,7 +169,7 @@
         </tr>
         <tr>
           <td><strong>10. InnoDB 行锁到底锁的是什么？</strong></td>
-          <td><strong>锁加在索引项与索引间隙上</strong>（记录锁 + 间隙锁 = 左开右闭的<strong>临键锁 Next-Key Lock</strong>）；若 <code>UPDATE / FOR UPDATE</code> 没走索引退化全表扫描，会把整张表所有行和间隙全锁死（<a href="#mysql-lock-diag">07.4</a> / <a href="principles.html#mysql-row-lock-types">原理篇 05.2</a>）。</td>
+          <td><strong>锁加在索引项与索引间隙上</strong>（记录锁 + 间隙锁 = 左开右闭的<strong>临键锁 Next-Key Lock</strong>）；默认 RR 下 <code>UPDATE / FOR UPDATE</code> 全表扫描可能锁住扫描到的记录与间隙，影响整表并发写入；RC 普通搜索通常不加间隙锁，且 UPDATE / DELETE 会释放不匹配记录的锁（<a href="#mysql-lock-diag">07.4</a> / <a href="principles.html#mysql-row-lock-types">原理篇 05.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>11. <code>Redo Log</code> 与 <code>Binlog</code> 差在哪，为何要两阶段提交？</strong></td>
@@ -177,7 +177,7 @@
         </tr>
         <tr>
           <td><strong>12. 大表怎么在线安全加字段或建索引？</strong></td>
-          <td>先执行 <strong><code>SET SESSION lock_wait_timeout = 3;</code></strong> 防 MDL 锁排队雪崩；8.0+ 加删列优先指定 <code>ALGORITHM=INSTANT</code>（毫秒级只改元数据），建索引指定 <code>ALGORITHM=INPLACE, LOCK=NONE</code>，改列类型用 <code>gh-ost</code>（<a href="#mysql-online-ddl">07.3</a>）。</td>
+          <td>先执行 <strong><code>SET SESSION lock_wait_timeout = 3;</code></strong> 防 MDL 锁排队雪崩；先查版本与操作支持矩阵：末尾加列自 8.0.12、任意位置加列及删列自 8.0.29 起可用 <code>INSTANT</code>（仍有表结构限制与 MDL 等待）；普通二级索引在支持时指定 <code>ALGORITHM=INPLACE, LOCK=NONE</code>，改列类型用 <code>gh-ost</code>（<a href="#mysql-online-ddl">07.3</a>）。</td>
         </tr>
         <tr>
           <td><strong>13. 读写分离「刚写完读到旧数据」怎么解？</strong></td>
@@ -210,5 +210,7 @@
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://dev.mysql.com/doc/refman/8.4/en/optimization.html" target="_blank" rel="noopener">MySQL 8.4 查询优化与 EXPLAIN 官方指南</a> · <a href="https://dev.mysql.com/doc/refman/8.4/en/point-in-time-recovery.html" target="_blank" rel="noopener">Binlog 按时间点恢复（PITR）手册</a></li>
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://github.com/go-sql-driver/mysql" target="_blank" rel="noopener">go-sql-driver/mysql 官方仓库（DSN 参数 parseTime / loc / timeout 说明）</a></li>
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://sidorares.github.io/node-mysql2/docs" target="_blank" rel="noopener">Node.js mysql2 官方文档（连接池与 Prepared Statements 预编译）</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://dev.mysql.com/doc/refman/8.0/en/order-by-optimization.html" target="_blank" rel="noopener">Filesort 模式、优先队列与 8.0.20 参数变化</a> · <a href="https://dev.mysql.com/doc/refman/8.4/en/mysqlbinlog.html" target="_blank" rel="noopener">mysqlbinlog 回放与多文件位点规则</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://dev.mysql.com/doc/refman/8.4/en/replication-options-source.html" target="_blank" rel="noopener">半同步等待点与超时退化</a> · <a href="https://dev.mysql.com/doc/refman/8.4/en/group-replication-configuring-consistency-guarantees.html" target="_blank" rel="noopener">MGR 事务一致性配置</a></li>
   </ul>
 </div>

@@ -28,7 +28,7 @@
         <li><strong><code>io_block_read_cost = 1.0</code></strong>：从磁盘读取一个 16KB 页的基准 I/O 成本；</li>
         <li><strong><code>memory_block_read_cost = 0.25</code></strong>：从 Buffer Pool 内存读取一个已缓存 16KB 页的成本（仅为磁盘读的 1/4）；</li>
         <li><strong><code>row_evaluate_cost = 0.1</code></strong>：在 Server 层对一条记录检验一次 <code>WHERE</code> 条件的 CPU 成本。</li>
-        <li><strong>为什么范围过宽时优化器主动弃用二级索引</strong>：因为二级索引每命中一行，在最坏情况下都要算一次<strong>随机回表读聚簇页（<code>1.0</code> 成本）</strong>。一旦估算命中行数超过全表的约 <strong><code>20% ~ 30%</code></strong>，累计回表随机 I/O 成本就会超过直接顺序扫一遍聚簇索引全表，优化器便会主动放弃二级索引改走 <code>ALL</code>。</li>
+        <li><strong>为什么范围过宽时优化器可能弃用二级索引</strong>：非覆盖查询命中越多行，二级索引扫描与回表成本通常越高；但<strong>没有固定的 20% 或 30% 切换阈值</strong>。优化器还会考虑行宽、覆盖情况、估算缓存命中、统计信息与排序等成本，不能把每次回表都等同为一次真实磁盘读。用 <code>EXPLAIN</code> 与 <code>EXPLAIN ANALYZE</code> 对照实际访问路径和耗时。</li>
       </ul>
     </div>
 
@@ -97,7 +97,7 @@
   </p>
 
   <p>
-    当 <code>ORDER BY</code> 的列无法直接复用索引的天然有序性时，<code>EXPLAIN</code> 的 <code>Extra</code> 列会出现 <strong><code>Using filesort</code></strong>（注意名字虽带 <code>file</code>，但只要数据量不超过线程独占的排序内存缓冲区 <strong><code>sort_buffer_size</code>（默认 <code>256 KB</code>）</strong>，排序就完全在内存中通过快速排序完成；只有超出 <code>sort_buffer_size</code> 时才会借助磁盘临时文件做多路外部归并排序）。
+    当 <code>ORDER BY</code> 的列无法直接复用索引的天然有序性时，<code>EXPLAIN</code> 的 <code>Extra</code> 列会出现 <strong><code>Using filesort</code></strong>（注意名字虽带 <code>file</code>，但只要数据量不超过线程独占的排序内存缓冲区 <strong><code>sort_buffer_size</code>（默认 <code>256 KB</code>）</strong>，排序可在内存中完成，具体算法由执行路径决定；只有超出 <code>sort_buffer_size</code> 时才会借助磁盘临时文件做多路外部归并排序）。
   </p>
 
   <!-- Editorial SVG: Single-Pass (Full Columns) vs Two-Pass (Rowid) Filesort -->
@@ -105,7 +105,7 @@
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
       <svg viewBox="0 0 920 270" style="width:100%; min-width:780px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="fs-title fs-desc">
         <title id="fs-title">MySQL Filesort 全字段排序与 rowid 双路排序流程对比图</title>
-        <desc id="fs-desc">上半部分展示全字段排序（单路排序 Single-Pass）：当查询列总长 ≤ max_length_for_sort_data 时，把 SELECT 所需全部列一次性放进 sort_buffer 按 age 排序后直接返回，无需二次回表；下半部分展示 rowid 排序（双路排序 Two-Pass）：当单行过宽时，sort_buffer 只放 (age, id) 排序，排完后再拿 id 二次回表取完整列。</desc>
+        <desc id="fs-desc">两种排序元组：附加字段排序把排序键和结果列一起保存，排完直接输出；rowid 排序保存排序键与行引用，排完再取其他列。具体模式由优化器决定，LIMIT 的优先队列优化也需满足成本与内存条件。</desc>
         <defs>
           <marker id="fs-arr-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
             <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#1F1F23"/>
@@ -117,7 +117,7 @@
 
         <!-- Mode 1: Single-Pass (Full-Field Sort) -->
         <rect x="24" y="20" width="872" height="106" rx="10" fill="#E8F5E9" stroke="#1F1F23" stroke-width="1.8"/>
-        <text x="42" y="42" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#1b5e20">模式一：全字段排序 / 单路排序（Single-Pass · 默认优先采用：当查询列总字节 ≤ max_length_for_sort_data）</text>
+        <text x="42" y="42" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#1b5e20">模式一：附加字段排序 / 单路排序（将结果列与排序键一起保存）</text>
 
         <!-- Connectors in Mode 1 -->
         <line x1="274" y1="82" x2="322" y2="82" stroke="#1F1F23" stroke-width="1.8" marker-end="url(#fs-arr-ink)"/>
@@ -128,24 +128,24 @@
         <text x="158" y="94" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="9.5" fill="#5A5860">取出全部列 (city, name, age)</text>
 
         <rect x="324" y="54" width="288" height="56" rx="6" fill="#FFFDF7" stroke="#1b5e20" stroke-width="1.8"/>
-        <text x="468" y="74" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#1b5e20">② 装入 sort_buffer 按排序键快排</text>
+        <text x="468" y="74" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#1b5e20">② 装入 sort_buffer 按排序键排序</text>
         <text x="468" y="94" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="9.5" fill="#1F1F23">sort_tuple = [age(排序键) │ city, name(载荷)]</text>
 
         <rect x="662" y="54" width="216" height="56" rx="6" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.6"/>
         <text x="770" y="74" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#1b5e20">③ 直接返回结果集（0 次二次回表）</text>
-        <text x="770" y="94" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#5A5860">若带 LIMIT K 则使用堆排序仅维护 K 条</text>
+        <text x="770" y="94" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#5A5860">LIMIT K 满足条件时可用优先队列</text>
 
         <!-- Mode 2: Two-Pass (Rowid Sort) -->
         <rect x="24" y="144" width="872" height="106" rx="10" fill="#F4EFE6" stroke="#1F1F23" stroke-width="1.8"/>
-        <text x="42" y="166" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">模式二：rowid 排序 / 双路排序（Two-Pass · 当 SELECT * 包含超宽字段导致单行字节过大时退化触发）</text>
+        <text x="42" y="166" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">模式二：rowid 排序 / 双路排序（排序后按行引用取回其余列）</text>
 
         <!-- Connectors in Mode 2 -->
         <line x1="254" y1="206" x2="294" y2="206" stroke="#bf4520" stroke-width="1.8" marker-end="url(#fs-arr-coral)"/>
         <line x1="564" y1="206" x2="604" y2="206" stroke="#bf4520" stroke-width="1.8" marker-end="url(#fs-arr-coral)"/>
 
         <rect x="42" y="178" width="212" height="56" rx="6" fill="#FFFDF7" stroke="#1F1F23" stroke-width="1.6"/>
-        <text x="148" y="198" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#1F1F23">① 第一次扫描仅取排序键+主键</text>
-        <text x="148" y="218" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="9.5" fill="#5A5860">只取 (age, id) 两个极短字段</text>
+        <text x="148" y="198" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#1F1F23">① 保存排序键与行引用</text>
+        <text x="148" y="218" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="9.5" fill="#5A5860">示例用主键 id 表示行引用</text>
 
         <rect x="296" y="178" width="268" height="56" rx="6" fill="#FBE9E7" stroke="#bf4520" stroke-width="2"/>
         <text x="430" y="198" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#bf4520">② 在 sort_buffer 中按 age 排序</text>
@@ -153,14 +153,14 @@
 
         <rect x="606" y="178" width="272" height="56" rx="6" fill="#FFFDF7" stroke="#bf4520" stroke-width="1.8"/>
         <text x="742" y="198" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10.5" font-weight="800" fill="#bf4520">③ 遍历排好序的 id 二次回表取完整列</text>
-        <text x="742" y="218" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#1F1F23">产生大量额外随机回表 I/O（严禁无脑 SELECT *）</text>
+        <text x="742" y="218" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#1F1F23">可能增加随机取行 I/O，取决于缓存命中</text>
       </svg>
     </div>
   </figure>
 
   <div class="plop-callout tip" style="margin-bottom:0;">
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 从 Filesort 原理得出的两条 SQL 编写准则：</strong><br>
-    1. <strong>带 <code>ORDER BY</code> 的查询切忌写 <code>SELECT *</code></strong>：因为一旦查询列总长度超过阈值或挤满 <code>sort_buffer_size</code>，不仅会让内存装不下触发磁盘临时文件外部归并排序（Merge Sort），还会迫使优化器退化为需二次回表的 <code>rowid</code> 排序。<br>
-    2. <strong><code>ORDER BY ... LIMIT K</code> 的优先队列（堆排序）优化</strong>：自 MySQL 5.6 起，当执行 <code>ORDER BY age LIMIT 20</code> 时，无需将全部 10 万行排好序，执行器直接在 <code>sort_buffer</code> 中维护一个容量为 <code>20</code> 的大顶堆/小顶堆（Priority Queue），遍历一遍即可取出 Top 20，完全不会产生磁盘临时文件。
+    1. <strong>只查询需要的列</strong>：减少排序元组宽度有助于节省内存；是否外排还取决于候选行数和 <code>sort_buffer_size</code>，不能断言 <code>SELECT *</code> 一定触发 <code>rowid</code>。旧版用过的 <code>max_length_for_sort_data</code> 自 <strong>8.0.20 起已无效并弃用</strong>，不应继续作为现代版本的模式切换公式。<br>
+    2. <strong><code>ORDER BY ... LIMIT K</code> 可采用优先队列优化</strong>：满足内存与成本条件时，只维护前 K 个候选结果；否则仍可能采用常规排序及磁盘归并。需要扫描多少候选行另由访问路径决定。用 <code>optimizer_trace</code> 的 <code>sort_mode</code> 与优先队列选择记录核对实际行为，不能把所有带 LIMIT 的排序都视为堆排序。
   </div>
 </div>

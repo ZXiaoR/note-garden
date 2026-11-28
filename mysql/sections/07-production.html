@@ -58,7 +58,7 @@
             </tr>
             <tr>
               <td><code>innodb_flush_log_at_trx_commit = 1</code><br><code>sync_binlog = 1</code></td>
-              <td>俗称<strong>「双 1」安全配置</strong>（MySQL 8.0+ 默认已双双为 <code>1</code>）：每次事务提交都强制把 <code>Redo Log</code> 和 <code>Binlog</code> 刷入磁盘物理介质，保证主机断电零数据丢失。</td>
+              <td>俗称<strong>「双 1」安全配置</strong>（MySQL 8.0+ 默认已双双为 <code>1</code>）：每次事务提交都强制把 <code>Redo Log</code> 和 <code>Binlog</code> 刷入磁盘物理介质，在操作系统与存储正确兑现刷盘语义时保护已提交事务；不能兜底磁盘损毁或异步复制故障切换丢数据。</td>
             </tr>
             <tr>
               <td><code>max_connections</code></td>
@@ -89,8 +89,8 @@
       <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> Go (go-sql-driver/mysql) 与 Java (JDBC) 标准生产连接串格式</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-mysql-dsn', this)">复制连接串</button>
     </div>
-    <pre class="plop-code-pre" id="code-mysql-dsn"><code><span class="c-cm"># 1. Go DSN 标准格式（必带 charset=utf8mb4、parseTime=true、loc 时区与三项网络超时）</span>
-<span class="c-fn">app_rw</span>:<span class="c-str">AppPass_2026#</span>@<span class="c-kw">tcp</span>(<span class="c-fn">db.internal</span>:<span class="c-num">3306</span>)/<span class="c-str">shop_db</span>?<span class="c-flag">charset</span>=<span class="c-str">utf8mb4</span>&amp;<span class="c-flag">parseTime</span>=<span class="c-num">true</span>&amp;<span class="c-flag">loc</span>=<span class="c-str">Asia%2FShanghai</span>&amp;<span class="c-flag">timeout</span>=<span class="c-num">3s</span>&amp;<span class="c-flag">readTimeout</span>=<span class="c-num">5s</span>&amp;<span class="c-flag">writeTimeout</span>=<span class="c-num">5s</span>
+    <pre class="plop-code-pre" id="code-mysql-dsn"><code><span class="c-cm"># 1. Go DSN（本例按东八区业务时间；loc 是 Go Location，time_zone 才设置 SQL 会话时区）</span>
+<span class="c-fn">app_rw</span>:<span class="c-str">AppPass_2026#</span>@<span class="c-kw">tcp</span>(<span class="c-fn">db.internal</span>:<span class="c-num">3306</span>)/<span class="c-str">shop_db</span>?<span class="c-flag">charset</span>=<span class="c-str">utf8mb4</span>&amp;<span class="c-flag">parseTime</span>=<span class="c-num">true</span>&amp;<span class="c-flag">loc</span>=<span class="c-str">Asia%2FShanghai</span>&amp;<span class="c-flag">time_zone</span>=<span class="c-str">%27%2B08%3A00%27</span>&amp;<span class="c-flag">timeout</span>=<span class="c-num">3s</span>&amp;<span class="c-flag">readTimeout</span>=<span class="c-num">5s</span>&amp;<span class="c-flag">writeTimeout</span>=<span class="c-num">5s</span>
 
 <span class="c-cm"># 2. Java JDBC URL 标准格式（MySQL Connector/J 8.0+）</span>
 <span class="c-kw">jdbc:mysql://</span><span class="c-fn">db.internal</span>:<span class="c-num">3306</span>/<span class="c-str">shop_db</span>?<span class="c-flag">characterEncoding</span>=<span class="c-str">utf8</span>&amp;<span class="c-flag">serverTimezone</span>=<span class="c-str">Asia/Shanghai</span>&amp;<span class="c-flag">connectTimeout</span>=<span class="c-num">3000</span>&amp;<span class="c-flag">socketTimeout</span>=<span class="c-num">5000</span>&amp;<span class="c-flag">rewriteBatchedStatements</span>=<span class="c-num">true</span></code></pre>
@@ -133,7 +133,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.3 Online DDL 大表改结构规范（适用 MySQL 8.0 / 8.4）</h3>
 
   <p>
-    在千万行级的线上生产表上直接执行裸 <code>ALTER TABLE</code>，最怕两件事：一是触发全表锁写拷贝重建，二是被慢查询卡住触发 <strong>MDL（Metadata Lock，元数据锁）排队雪崩，几秒内把全站普通 <code>SELECT</code> 全部堵死</strong>。MySQL 8.0 提供了三种 DDL 算法，推荐在语句末尾显式声明 <code>ALGORITHM</code>（若不支持无锁算法会立即报错中止，不会静默退化锁表）：
+    在千万行级的线上生产表上直接执行裸 <code>ALTER TABLE</code>，最怕两件事：一是触发全表锁写拷贝重建，二是被慢查询卡住触发 <strong>MDL（Metadata Lock，元数据锁）排队雪崩，几秒内把全站普通 <code>SELECT</code> 全部堵死</strong>。MySQL 8.0 提供了三种 DDL 算法，推荐在语句末尾显式声明 <code>ALGORITHM</code>（不支持指定算法会报错；要求并发 DML 时还需在支持的操作上指定 <code>LOCK=NONE</code>，各算法仍可能等待 MDL）：
   </p>
 
   <div class="table-wrap" style="margin-bottom:14px;">
@@ -148,22 +148,22 @@
       </thead>
       <tbody>
         <tr>
-          <td><strong>1. <code>INSTANT</code></strong><br>（秒级瞬时完成）</td>
-          <td><strong>仅修改数据字典元数据</strong>，不碰任何 16KB 数据页，1 亿行表也在<strong>毫秒级</strong>完成</td>
-          <td>• 新增列（8.0.12 支持末尾加列，<strong>8.0.29+ 支持任意位置加列与秒级删列 <code>DROP COLUMN</code></strong>）<br>• 修改列默认值、重命名列</td>
+          <td><strong>1. <code>INSTANT</code></strong><br>（元数据变更）</td>
+          <td><strong>不重写已有行数据</strong>，通常很快；仍可能因 MDL 等待而耗时，不能保证毫秒完成</td>
+          <td>• 新增列（8.0.12 支持末尾加列，<strong>8.0.29+ 支持任意位置加列与元数据删列 <code>DROP COLUMN</code></strong>）<br>• 修改列默认值、重命名列</td>
           <td><strong>日常加字段首选</strong>。注意：含全文索引或 <code>COMPRESSED</code> 行格式的表不支持 <code>INSTANT</code>。</td>
         </tr>
         <tr>
-          <td><strong>2. <code>INPLACE</code></strong><br>（原地构建，不拷表）</td>
-          <td>直接在 InnoDB 引擎内部构建索引或原地重组，期间允许正常并发读写（<code>LOCK=NONE</code>）</td>
+          <td><strong>2. <code>INPLACE</code></strong><br>（引擎内执行，可能重建表）</td>
+          <td>在 InnoDB 内部执行，部分操作需要重建表；是否支持并发读写（<code>LOCK=NONE</code>）取决于具体操作</td>
           <td>• <strong>新增或删除二级索引（<code>ADD INDEX / DROP INDEX</code>）</strong><br>• 扩展 <code>VARCHAR</code> 长度（未跨 255 字节长度头边界时）</td>
-          <td>业务低峰期执行。建大表索引会吃磁盘 I/O，但不会阻塞线上增删改查。</td>
+          <td>业务低峰期执行。建大表索引会吃磁盘 I/O，主执行阶段可允许并发 DML，但准备/提交阶段仍涉及短暂 MDL，须防锁等待。</td>
         </tr>
         <tr>
           <td><strong>3. <code>COPY</code></strong><br>（锁写拷贝重建）</td>
           <td>建临时新表逐行拷贝全表数据，期间<strong>阻塞所有并发写入（仅可读）</strong>，空间翻倍且主从延迟剧增</td>
-          <td>• <strong>修改列数据类型（如 <code>INT</code> 改 <code>BIGINT</code>）</strong><br>• 修改表字符集（<code>utf8mb3</code> 改 <code>utf8mb4</code>）、改主键</td>
-          <td>千万级大表严禁高峰期直跑，应使用开源工具 <strong><code>gh-ost</code></strong> 在线无锁影子表迁移。</td>
+          <td>• <strong>修改列数据类型（如 <code>INT</code> 改 <code>BIGINT</code>）</strong><br>• 其他不支持 <code>INPLACE</code> 的变更；改主键、改字符集须查操作矩阵，可能走 <code>INPLACE</code> 重建，不能一律归为 <code>COPY</code></td>
+          <td>千万级大表严禁高峰期直跑，应使用开源工具 <strong><code>gh-ost</code></strong> 影子表迁移，并评估其限制、切表 MDL 与复制影响。</td>
         </tr>
       </tbody>
     </table>
@@ -178,7 +178,7 @@
 <span class="c-cm">-- 万一表上正跑着未提交慢查询，3 秒拿不到锁就立刻主动放弃，绝不卡在队列里堵死后面的普通 SELECT</span>
 <span class="c-kw">SET SESSION</span> `lock_wait_timeout` = <span class="c-num">3</span>;
 
-<span class="c-cm">-- 1. 毫秒级新增列（强制要求走 INSTANT）</span>
+<span class="c-cm">-- 1. 元数据新增列（强制 INSTANT，仍须防 MDL 等待）</span>
 <span class="c-kw">ALTER TABLE</span> `orders`
   <span class="c-kw">ADD COLUMN</span> `source_channel` <span class="c-fn">TINYINT UNSIGNED</span> <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-num">1</span> <span class="c-kw">COMMENT</span> <span class="c-str">'下单渠道'</span>,
   <span class="c-kw">ALGORITHM</span>=INSTANT;
@@ -269,7 +269,7 @@
           <td><strong>逻辑备份</strong><br>（导出 SQL 文本）</td>
           <td>官方自带 <strong><code>mysqldump</code></strong>（或多线程 <code>mydumper</code>）：把库表数据查出来转成可读的 <code>CREATE + INSERT</code> 语句</td>
           <td>适合 <strong><code>50 GB</code> 以内</strong>中小型库；恢复时需逐条重跑 SQL 重建索引，大库恢复较慢</td>
-          <td>InnoDB 库<strong>必须加 <code>--single-transaction</code></strong>（开启 RR 快照读，全程不锁业务读写）与 <code>--source-data=2</code>（在备份头部注释记下此刻的 Binlog 文件名与位点；8.0.26 前旧名为 <code>--master-data=2</code>）。</td>
+          <td>InnoDB 库<strong>必须加 <code>--single-transaction</code></strong>（InnoDB 数据导出使用 RR 快照；配合位点采集时会短暂获取全局读锁，备份期间避免并发 DDL）与 <code>--source-data=2</code>（在备份头部注释记下此刻的 Binlog 文件名与位点；8.0.26 前旧名为 <code>--master-data=2</code>）。</td>
         </tr>
         <tr>
           <td><strong>物理热备</strong><br>（直接拷数据文件）</td>
@@ -283,23 +283,29 @@
 
   <div class="plop-code-box" style="margin-bottom:10px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> pitr_workflow.sh · 误删数据后「凌晨全备 + 增量 Binlog」恢复到误删前一秒的 3 步实操</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> pitr_workflow.sh · 误删数据后「凌晨全备 + 增量 Binlog」恢复到误删事务之前的 3 步实操</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-mysql-pitr', this)">复制命令</button>
     </div>
-    <pre class="plop-code-pre" id="code-mysql-pitr"><code><span class="c-cm"># 【背景假设】凌晨 03:00 跑过全量备份（当时位点 binlog.000012 pos=157）；</span>
-<span class="c-cm">#            下午 14:30:05 有人误删了 orders 表数据。注意：先在全新的临时库 restore_db 操作，别直接覆盖线上库！</span>
+    <pre class="plop-code-pre" id="code-mysql-pitr"><code><span class="c-cm"># 【前提】备份 shop_db，并用 --single-transaction --source-data=2 记录一致的起始位点。</span>
+<span class="c-cm"># 本例假设日志中的事务只涉及 shop_db；多库事务应整体备份与恢复。
+# 示例位点 binlog.000012:157；误删事务从 98420 开始。实际值必须从备份和日志核实。</span>
+<span class="c-cm"># 恢复目标是独立隔离实例 127.0.0.1:3307，保留原库名 shop_db；不能是生产端口转发！</span>
+<span class="c-kw">set</span> -euo pipefail
+<span class="c-fn">mysql_config_editor</span> set <span class="c-flag">--login-path</span>=restore <span class="c-flag">--host</span>=127.0.0.1 <span class="c-flag">--port</span>=3307 <span class="c-flag">--user</span>=root <span class="c-flag">--password</span>
 
-<span class="c-cm"># 第 1 步：把凌晨 03:00 的全量备份导入临时库（数据回到 03:00 状态）</span>
-<span class="c-fn">mysql</span> <span class="c-flag">-u</span> root <span class="c-flag">-p</span> restore_db &lt; <span class="c-str">backup_0300.sql</span>
+<span class="c-cm"># 第 1 步：在隔离实例创建原库名并导入备份；不能靠指定 restore_db 重定向 ROW 日志。</span>
+<span class="c-fn">mysql</span> <span class="c-flag">--login-path</span>=restore <span class="c-flag">-e</span> <span class="c-str">'CREATE DATABASE shop_db CHARACTER SET utf8mb4;'</span>
+<span class="c-fn">mysql</span> <span class="c-flag">--login-path</span>=restore shop_db &lt; <span class="c-str">backup_0300.sql</span>
 
-<span class="c-cm"># 第 2 步：解析查看 binlog，找到 14:30:05 那条误删事务开始前的精确位点（假设查出是 pos=98420）</span>
-<span class="c-fn">mysqlbinlog</span> <span class="c-flag">--no-defaults</span> <span class="c-flag">--base64-output</span>=DECODE-ROWS <span class="c-flag">-vv</span> \
-  <span class="c-flag">--start-datetime</span>=<span class="c-str">"2026-11-28 14:29:00"</span> <span class="c-flag">--stop-datetime</span>=<span class="c-str">"2026-11-28 14:31:00"</span> \
-  <span class="c-str">/var/lib/mysql/binlog.000012</span> | <span class="c-fn">less</span>
+<span class="c-cm"># 第 2 步：只读解码归档日志，定位误删事务起点（含 GTID/BEGIN），不能截在事务中间。</span>
+<span class="c-fn">mysqlbinlog</span> <span class="c-flag">--no-defaults</span> --base64-output=DECODE-ROWS -vv \
+  <span class="c-str">/archive/binlog.000012</span> | <span class="c-fn">less</span>
 
-<span class="c-cm"># 第 3 步：截取 [157, 98420) 之间的所有正常增量变更重放进临时库，核对无误后将表导回生产库</span>
-<span class="c-fn">mysqlbinlog</span> <span class="c-flag">--no-defaults</span> <span class="c-flag">--start-position</span>=<span class="c-num">157</span> <span class="c-flag">--stop-position</span>=<span class="c-num">98420</span> \
-  <span class="c-str">/var/lib/mysql/binlog.000012</span> | <span class="c-fn">mysql</span> <span class="c-flag">-u</span> root <span class="c-flag">-p</span> restore_db</code></pre>
+<span class="c-cm"># 第 3 步：重放 [157, 98420) 的完整正常事务；可执行回放不要带 DECODE-ROWS。</span>
+<span class="c-fn">mysqlbinlog</span> <span class="c-flag">--no-defaults</span> <span class="c-flag">--start-position</span>=157 <span class="c-flag">--stop-position</span>=98420 \
+  <span class="c-str">/archive/binlog.000012</span> | <span class="c-fn">mysql</span> <span class="c-flag">--login-path</span>=restore
+<span class="c-cm"># 本例假设增量全在同一个文件。跨文件需按顺序传入连续日志，一次调用并在同一连接重放；</span>
+<span class="c-cm"># start-position 作用于首文件，stop-position 作用于末文件。恢复后先核对数据，再制定回迁方案。</span></code></pre>
   </div>
 
   <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:0;">
@@ -330,7 +336,7 @@
         <tr>
           <td><strong>1. 关键读强制走主库<br>（Force Primary，最常用）</strong></td>
           <td>后端维护 <code>primaryPool</code> 与 <code>replicaPool</code>（或在 ORM 加 <code>db.Clauses(dbresolver.Write)</code> 注解）：登录校验、支付结果查询、扣款前查状态<strong>一律显式走主库</strong></td>
-          <td><strong>零外部依赖、100% 强一致</strong>。只把商品列表、历史报表、热门帖子这类“晚 1 秒更新无所谓”的高频只读接口放去从库即可。</td>
+          <td><strong>避开从库复制延迟</strong>。已有 RR 旧快照仍可能读旧值，应使用合适的新事务或当前读。只把商品列表、历史报表、热门帖子这类“晚 1 秒更新无所谓”的高频只读接口放去从库即可。</td>
         </tr>
         <tr>
           <td><strong>2. 写后短时缓存路由标记</strong></td>
@@ -423,7 +429,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">2. 用户刚完成实名认证（写主库），页面自动跳转去领新手礼包，礼包接口查从库却提示“您尚未实名认证”，最简单稳妥的改法是什么？</span></summary>
     <div class="drawer-body">
-      <p>这是典型的<strong>主从异步复制延迟导致的写后读不一致</strong>。领礼包这种强依赖前置实名状态的写前校验查询，绝不能走只读从库，直接在代码中将该查询显式指定路由到<strong>主库连接池（Force Primary）</strong>即可 100% 读到刚刚提交的实名状态。</p>
+      <p>这是典型的<strong>主从异步复制延迟导致的写后读不一致</strong>。领礼包这种强依赖前置实名状态的写前校验查询，绝不能走只读从库，直接在代码中将该查询显式指定路由到<strong>主库连接池（Force Primary）</strong>以避开复制延迟；同时确保没有沿用写入前建立的 RR 快照，必要时新开事务或使用当前读。</p>
     </div>
   </details>
   <details class="plop-drawer">

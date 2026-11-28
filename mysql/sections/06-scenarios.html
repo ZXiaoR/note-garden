@@ -90,7 +90,7 @@
 <span class="c-kw">FROM</span> `orders`
 <span class="c-kw">WHERE</span> `shop_id` = <span class="c-num">88</span> <span class="c-kw">ORDER BY</span> `id` <span class="c-kw">DESC LIMIT</span> <span class="c-num">1000000</span>, <span class="c-num">20</span>;
 
-<span class="c-cm">-- ✅ 方案一：游标分页 / Seek Method（App 下拉加载与全表分批导出首选，恒定 &lt; 2ms）</span>
+<span class="c-cm">-- ✅ 方案一：游标分页 / Seek Method（App 下拉加载与分批导出常用，避免扫描越来越大的 OFFSET）</span>
 <span class="c-cm">-- 前端传回上一页最后一条订单的 id（如 last_id = 420580），直接从该位置顺着 B+ 树往后取 20 条：</span>
 <span class="c-kw">SELECT</span> `id`, `order_no`, `buyer_id`, `pay_amount`, `status`
 <span class="c-kw">FROM</span> `orders`
@@ -146,7 +146,7 @@
         <tr>
           <td><strong>日常普通商品下单</strong><br>（单 SKU 并发每秒几十~几百）</td>
           <td>在下单事务中直接执行单条条件更新：<br><code>UPDATE sku_stock SET stock = stock - ? WHERE sku_id = ? AND stock &gt;= ?</code>，检查 <code>affectedRows == 1</code></td>
-          <td>① <strong><code>WHERE</code> 条件中的 <code>sku_id</code> 必须有主键或唯一索引</strong>，否则无索引 <code>UPDATE</code> 会锁死整张库存表；② 在事务中把热点 <code>UPDATE sku_stock</code> 放在最后一步（紧贴 <code>COMMIT</code>），最大限度缩短行锁持有毫秒数。</td>
+          <td>① <strong><code>WHERE</code> 条件中的 <code>sku_id</code> 必须有主键或唯一索引</strong>，否则全表扫描会扩大锁范围，默认 RR 下可能阻塞整表并发写入；RC 下锁行为不同；② 在事务中把热点 <code>UPDATE sku_stock</code> 放在最后一步（紧贴 <code>COMMIT</code>），最大限度缩短行锁持有毫秒数。</td>
         </tr>
         <tr>
           <td><strong>取消订单退回库存</strong><br>（防重复退库存多加）</td>
@@ -184,7 +184,7 @@
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-softdel', this)">复制 SQL</button>
       </div>
       <pre class="plop-code-pre" id="code-sc-softdel"><code><span class="c-cm">-- 【表设计】用 deleted_id 代替布尔 is_deleted：</span>
-<span class="c-cm">-- 活跃记录固定为 0；软删除时将其更新为自身唯一的自增主键 id（或毫秒时间戳）</span>
+<span class="c-cm">-- 活跃记录固定为 0；软删除时将其更新为自身唯一的自增主键 id（避免时间戳碰撞）</span>
 <span class="c-kw">CREATE TABLE</span> `users` (
   `id`         <span class="c-fn">BIGINT UNSIGNED</span> <span class="c-kw">NOT NULL AUTO_INCREMENT PRIMARY KEY</span>,
   `phone`      <span class="c-fn">VARCHAR</span>(<span class="c-num">20</span>)     <span class="c-kw">NOT NULL</span>,
@@ -206,7 +206,7 @@
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 为什么不推荐用 <code>deleted_at DEFAULT NULL</code> 拼唯一索引？</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.66; color:var(--plop-ink-text);">
-        <li><strong><code>NULL != NULL</code> 会让活跃记录失去唯一约束</strong>：在 MySQL 唯一索引中，多个 <code>NULL</code> 互不相等。如果把活跃记录设为 <code>deleted_at = NULL</code> 并建 <code>UNIQUE(phone, deleted_at)</code>，那么<strong>两个未注销的正常用户可以同时插入两条 <code>('13800138000', NULL)</code> 而不报错</strong>，彻底把防重废掉了！因此活跃态必须用非空确定值 <code>0</code>。</li>
+        <li><strong>唯一索引允许多个 <code>NULL</code></strong>：这不等于 <code>NULL != NULL</code> 为真；该表达式的结果是 <code>UNKNOWN</code>。如果把活跃记录设为 <code>deleted_at = NULL</code> 并建 <code>UNIQUE(phone, deleted_at)</code>，那么<strong>两个未注销的正常用户可以同时插入两条 <code>('13800138000', NULL)</code> 而不报错</strong>，彻底把防重废掉了！因此活跃态必须用非空确定值 <code>0</code>。</li>
         <li><strong>防漏写过滤条件</strong>：全库引入软删除后，任何业务查询和 <code>JOIN</code> 一旦漏写 <code>AND deleted_id = 0</code> 就会把已删除数据漏给前端；若软删比例极高拖慢索引，更干净的做法是“物理删除原表行 + 同事务写入 <code>users_deleted_archive</code> 历史归档表”。</li>
       </ul>
       <p style="font-size:12.8px; color:var(--plop-ink-soft); margin:10px 0 0;">
@@ -527,7 +527,7 @@
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 后台投递与清理的 3 个关键坑</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.66; color:var(--plop-ink-text);">
-        <li><strong>多实例并发轮询防重复捞取</strong>：如果部署了多台投递 Worker，捞取待发记录时可使用 MySQL 8.0+ 的 <code>SELECT ... FROM outbox_messages WHERE status = 0 AND next_retry_at &lt;= NOW() LIMIT 100 FOR UPDATE SKIP LOCKED</code>，互不阻塞各自认领一批。</li>
+        <li><strong>多实例并发轮询防重复捞取</strong>：MySQL 8.0+ 可在<strong>显式事务</strong>中执行 <code>SELECT ... FROM outbox_messages WHERE status = 0 AND next_retry_at &lt;= NOW() LIMIT 100 FOR UPDATE SKIP LOCKED</code>。锁只保持到事务结束；若选完就提交、再到事务外发送，其他 Worker 仍可捞到同一批。生产可在锁内写入「投递中 + 租约截止时间 + 认领令牌」后提交，事务外发送，再凭令牌确认成功；超时租约允许重新认领，需相应扩展示例中的状态字段。若采用持锁发送的简化实现，必须控制批次与网络超时，防止长事务。</li>
         <li><strong>下游消费者必须做幂等</strong>：若 Worker 发 MQ 成功但准备将 <code>status</code> 改为 <code>1</code> 时断电重启，恢复后会重发一次该消息，下游必须按 <code>biz_key</code> 唯一索引做消费幂等（呼应 <a href="#sc-dedup">06.1</a>）。</li>
         <li><strong>定期归档已发送记录</strong>：<code>outbox_messages</code> 每天只留最近 3~7 天已发送记录（分批 <code>DELETE ... LIMIT 2000</code>），防止消息表无限膨胀。</li>
       </ul>

@@ -185,8 +185,8 @@
 )
 
 <span class="c-kw">func</span> <span class="c-fn">main</span>() {
-  <span class="c-cm">// DSN 必带 parseTime=true 与 loc=Asia%2FShanghai，否则 DATETIME 会差 8 小时</span>
-  dsn := <span class="c-str">"root:Secret_2026@tcp(127.0.0.1:3306)/shop_db?charset=utf8mb4&amp;parseTime=true&amp;loc=Asia%2FShanghai"</span>
+  <span class="c-cm">// 示例按东八区业务时间约定：parseTime 解析日期，loc 指定 Go Location；time_zone 设置 SQL 会话时区</span>
+  dsn := <span class="c-str">"root:Secret_2026@tcp(127.0.0.1:3306)/shop_db?charset=utf8mb4&amp;parseTime=true&amp;loc=Asia%2FShanghai&amp;time_zone=%27%2B08%3A00%27"</span>
   db, err := sql.<span class="c-fn">Open</span>(<span class="c-str">"mysql"</span>, dsn)
   <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
     log.<span class="c-fn">Fatal</span>(err)
@@ -229,8 +229,8 @@
       <pre class="plop-code-pre" id="code-qs-node"><code><span class="c-cm">// 安装驱动：npm install mysql2</span>
 <span class="c-kw">import</span> mysql <span class="c-kw">from</span> <span class="c-str">'mysql2/promise'</span>;
 
-<span class="c-cm">// 1. 创建全局连接池（decimalNumbers: true 避免金额或大整数精度问题可按需配置，</span>
-<span class="c-cm">// 涉及精确金额运算推荐保留默认字符串返回，交给 decimal.js 计算）</span>
+<span class="c-cm">// 1. 创建全局连接池：DECIMAL 默认返回字符串；decimalNumbers: true 转为 Number 可能丢精度</span>
+<span class="c-cm">// 金额交给 decimal.js；BIGINT 单独按字符串返回，避免超过 Number 安全整数范围</span>
 <span class="c-kw">const</span> pool = mysql.<span class="c-fn">createPool</span>({
   host: <span class="c-str">'127.0.0.1'</span>,
   port: <span class="c-num">3306</span>,
@@ -238,7 +238,10 @@
   password: <span class="c-str">'Secret_2026'</span>,
   database: <span class="c-str">'shop_db'</span>,
   charset: <span class="c-str">'utf8mb4'</span>,
+  <span class="c-cm">// timezone 只控制驱动转换；本例假设服务端会话 time_zone 已配置为 +08:00</span>
   timezone: <span class="c-str">'+08:00'</span>,
+  supportBigNumbers: <span class="c-kw">true</span>,
+  bigNumberStrings: <span class="c-kw">true</span>,
   connectionLimit: <span class="c-num">20</span>,
   maxIdle: <span class="c-num">10</span>,
   idleTimeout: <span class="c-num">60000</span>,
@@ -386,7 +389,7 @@ console.<span class="c-fn">table</span>(rows);
             <tr>
               <td><strong>数据字典与 Online DDL</strong></td>
               <td>表结构散落在外部 <code>.frm</code> 文件中；加字段往往需要锁写重建整张表</td>
-              <td>消除 <code>.frm</code> 文件，元数据统一存入 InnoDB 事务表支持<strong>原子 DDL</strong>；新增 <strong><code>ALGORITHM=INSTANT</code> 毫秒级加列/删列</strong>。</td>
+              <td>消除 <code>.frm</code> 文件，元数据统一存入 InnoDB 事务表支持<strong>原子 DDL</strong>；新增 <strong><code>ALGORITHM=INSTANT</code> 元数据加列（8.0.12+，起初仅末尾）/删列（8.0.29+）</strong>。</td>
             </tr>
           </tbody>
         </table>
@@ -398,7 +401,7 @@ console.<span class="c-fn">table</span>(rows);
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">1. Go 后端往 MySQL 的 <code>DATETIME</code> 字段插入北京时间 <code>15:00</code>，读出来却变成了 <code>23:00</code> 或相差 8 小时，问题出在哪？</span></summary>
     <div class="drawer-body">
-      <p><strong>连接串漏配了时区参数。</strong>Go 的 <code>go-sql-driver/mysql</code> 在未指定 <code>loc</code> 参数时默认按零时区（<code>UTC</code>）解析 <code>DATETIME</code> 字面量。只需在连接串（DSN）末尾补齐 <code>parseTime=true&amp;loc=Asia%2FShanghai</code>（Node.js <code>mysql2</code> 对应配置 <code>timezone: '+08:00'</code>），全链路读写即可严格对齐东八区时间。</p>
+      <p><strong>先核对时间约定与两端配置。</strong>检查字段是 <code>DATETIME</code> 还是 <code>TIMESTAMP</code>、数据存的是本地时间还是 UTC，以及 <code>SELECT @@session.time_zone</code>、驱动解析和最终展示时区。Go 的 <code>parseTime=true</code> 将日期解析为 <code>time.Time</code>，<code>loc</code> 指定其 Location，<strong>不会修改 MySQL 会话时区</strong>；上方 DSN 另用 <code>time_zone</code> 显式设置会话为 <code>+08:00</code>。Node.js 的 <code>timezone</code> 同样只是驱动转换配置，连接初始化时还需保证 SQL 会话时区符合业务约定，不能只补一个参数就认为全链路已对齐。</p>
     </div>
   </details>
   <details class="plop-drawer">

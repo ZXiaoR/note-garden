@@ -8,17 +8,17 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>熟练写出批量与幂等写入 SQL，避开 <code>NOT IN</code> 含 <code>NULL</code> 返回空集和 <code>LEFT JOIN</code> 条件放错位置的常见坑，并用窗口函数和递归查询解决分组排名与树形遍历问题。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>熟练写出批量写入、冲突更新与幂等 SQL，避开 <code>NOT IN</code> 含 <code>NULL</code> 返回空集和 <code>LEFT JOIN</code> 条件放错位置的常见坑，并用窗口函数和递归查询解决分组排名与树形遍历问题。
 </div>
 
-<!-- 03.1 · 标准增删改（INSERT / UPDATE / DELETE）与幂等写入（UPSERT） -->
+<!-- 03.1 · 标准增删改（INSERT / UPDATE / DELETE）与冲突更新（UPSERT） -->
 <div class="wb-card" id="mysql-crud-upsert" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 03.1 · 写操作全集：单行与批量 INSERT、关联 UPDATE、安全 DELETE 与 ON DUPLICATE KEY UPDATE 幂等写入</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 03.1 标准增删改（<code>INSERT / UPDATE / DELETE</code>）与幂等写入（UPSERT）</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 03.1 · 写操作全集：单行与批量 INSERT、关联 UPDATE、安全 DELETE 与 ON DUPLICATE KEY UPDATE 冲突更新</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 03.1 标准增删改（<code>INSERT / UPDATE / DELETE</code>）与冲突更新（UPSERT）</h3>
 
   <p>
-    SQL 按职责分为四大类：<strong>DDL（Data Definition Language，数据定义语言：<code>CREATE / ALTER / DROP / TRUNCATE</code>）</strong>、<strong>DML（Data Manipulation Language，数据操作语言：<code>INSERT / UPDATE / DELETE</code>）</strong>、<strong>DQL（Data Query Language，数据查询语言：<code>SELECT</code>）</strong> 与 <strong>DCL（Data Control Language，数据控制语言：<code>GRANT / REVOKE</code>）</strong>。在日常业务开发中，数据写入与修改涵盖了从基础单行/批量操作到唯一键冲突幂等更新（<strong>UPSERT，Update + Insert 的合称，存在则更新、不存在则插入</strong>）的完整模式：
+    SQL 按职责分为四大类：<strong>DDL（Data Definition Language，数据定义语言：<code>CREATE / ALTER / DROP / TRUNCATE</code>）</strong>、<strong>DML（Data Manipulation Language，数据操作语言：<code>INSERT / UPDATE / DELETE</code>）</strong>、<strong>DQL（Data Query Language，数据查询语言：<code>SELECT</code>）</strong> 与 <strong>DCL（Data Control Language，数据控制语言：<code>GRANT / REVOKE</code>）</strong>。在日常业务开发中，数据写入与修改涵盖了从基础单行/批量操作到唯一键冲突更新（<strong>UPSERT，Update + Insert 的合称，存在则更新、不存在则插入</strong>）的完整模式：
   </p>
 
   <div class="wb-grid-2">
@@ -43,13 +43,20 @@
 <span class="c-kw">SET</span> `e`.`bonus` = `e`.`bonus` + <span class="c-num">500.00</span>
 <span class="c-kw">WHERE</span> `d`.`city` = <span class="c-str">'杭州'</span> <span class="c-kw">AND</span> `e`.`status` = <span class="c-num">1</span>;
 
-<span class="c-cm">-- 4. 幂等写入（UPSERT）：若唯一键 (stat_date, item_id) 不存在则插入，已存在则累加</span>
-<span class="c-cm">-- 注：MySQL 8.0.20+ 推荐使用 AS new 行别名引用待插入的新值</span>
+<span class="c-cm">-- 4. 原子累加（UPSERT，非幂等）：唯一键 (stat_date, item_id) 冲突时累加，重试会重复计数</span>
+<span class="c-cm">-- 注：行别名自 8.0.19 起支持；VALUES(col) 引用新值的写法自 8.0.20 起弃用</span>
 <span class="c-kw">INSERT INTO</span> `daily_stats` (`stat_date`, `item_id`, `view_cnt`, `pay_amt`)
 <span class="c-kw">VALUES</span> (<span class="c-str">'2026-11-15'</span>, <span class="c-num">1001</span>, <span class="c-num">1</span>, <span class="c-num">99.00</span>) <span class="c-kw">AS</span> `new`
 <span class="c-kw">ON DUPLICATE KEY UPDATE</span>
   `view_cnt` = `daily_stats`.`view_cnt` + `new`.`view_cnt`,
   `pay_amt`  = `daily_stats`.`pay_amt`  + `new`.`pay_amt`;
+
+<span class="c-cm">-- 同一完整统计快照的幂等覆盖：重复执行结果相同（不是把增量事件覆盖进去）</span>
+<span class="c-kw">INSERT INTO</span> `daily_stats` (`stat_date`, `item_id`, `view_cnt`, `pay_amt`)
+<span class="c-kw">VALUES</span> (<span class="c-str">'2026-11-15'</span>, <span class="c-num">1001</span>, <span class="c-num">100</span>, <span class="c-num">9900.00</span>) <span class="c-kw">AS</span> `new`
+<span class="c-kw">ON DUPLICATE KEY UPDATE</span>
+  `view_cnt` = `new`.`view_cnt`, `pay_amt` = `new`.`pay_amt`;
+<span class="c-cm">-- 快照乱序还需版本守卫；增量事件则用唯一 event_id 消费记录与累加放在同一事务内防重</span>
 
 <span class="c-cm">-- 5. 清理百万级历史数据时，按索引加 LIMIT 分批小事务删除（防锁表与主从延迟）</span>
 <span class="c-kw">DELETE FROM</span> `audit_logs`

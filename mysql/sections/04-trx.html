@@ -18,43 +18,55 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 04.1 事务 ACID 特性与显式事务控制语法</h3>
 
   <p>
-    事务（Transaction）是将多步数据库读写操作捆绑成一个不可分割的逻辑工作单元。InnoDB 存储引擎完整实现了事务的 <strong>ACID 四大特性</strong>：<strong>原子性（Atomicity，靠 <code>Undo Log</code> 回滚日志实现要么全成功要么全回滚）、一致性（Consistency，事务前后业务账目约束守恒）、隔离性（Isolation，靠 <code>MVCC（Multi-Version Concurrency Control，多版本并发控制）+ 锁</code> 防止并发事务互相干扰）、持久性（Durability，靠 <code>Redo Log</code> 重做日志与双写缓冲保证提交后掉电不丢）</strong>。
+    事务（Transaction）是将多步数据库读写操作捆绑成一个不可分割的逻辑工作单元。InnoDB 存储引擎完整实现了事务的 <strong>ACID 四大特性</strong>：<strong>原子性（Atomicity，靠 <code>Undo Log</code> 回滚日志实现要么全成功要么全回滚）、一致性（Consistency，事务前后满足完整性约束，业务账目守恒仍需正确的业务校验）、隔离性（Isolation，靠 <code>MVCC（Multi-Version Concurrency Control，多版本并发控制）+ 锁</code> 防止并发事务互相干扰）、持久性（Durability，靠 <code>Redo Log</code> 重做日志与双写缓冲保证提交后掉电不丢）</strong>。
   </p>
 
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span>💸 transfer_trx.sql · 标准显式事务与 SAVEPOINT 保存点控制</span>
+        <span>💸 transfer_trx.sql · 受影响行数校验与异常回滚</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-mysql-trx', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="code-mysql-trx"><code><span class="c-cm">-- 1. 显式开启事务（START TRANSACTION 与 BEGIN 等价）</span>
-<span class="c-cm">-- 如需开启事务瞬间立即拍下一致性读快照，可使用：</span>
-<span class="c-cm">-- START TRANSACTION WITH CONSISTENT SNAPSHOT;</span>
-<span class="c-kw">START TRANSACTION</span>;
+      <pre class="plop-code-pre" id="code-mysql-trx"><code><span class="c-cm">-- 在练习库运行：用存储过程演示 IF 分支，不能把 IF 直接写进普通 SQL 批次。</span>
+<span class="c-cm">-- 前提：users 是 InnoDB 表，id 为主键，balance 为 DECIMAL NOT NULL。</span>
+<span class="c-kw">DELIMITER</span> $$
+<span class="c-kw">CREATE PROCEDURE</span> <span class="c-fn">transfer_demo</span>()
+<span class="c-kw">BEGIN</span>
+  <span class="c-cm">-- 任意 SQL 异常（包括下方主动 SIGNAL）都整体回滚，并向调用方返回错误。</span>
+  <span class="c-kw">DECLARE EXIT HANDLER FOR SQLEXCEPTION</span>
+  <span class="c-kw">BEGIN</span>
+    <span class="c-kw">ROLLBACK</span>;
+    <span class="c-kw">RESIGNAL</span>;
+  <span class="c-kw">END</span>;
 
-<span class="c-cm">-- 2. 第一步：扣减转出方（id=1）余额 50 元，同时校验余额充足防扣成负数</span>
-<span class="c-kw">UPDATE</span> `users` <span class="c-kw">SET</span> `balance` = `balance` - <span class="c-num">50.00</span>
-<span class="c-kw">WHERE</span> `id` = <span class="c-num">1</span> <span class="c-kw">AND</span> `balance` &gt;= <span class="c-num">50.00</span>;
+  <span class="c-kw">START TRANSACTION</span>;
+  <span class="c-cm">-- 1. 扣款；更新 0 行不算 SQL 异常，必须立即检查，失败不能继续入账。</span>
+  <span class="c-kw">UPDATE</span> `users` <span class="c-kw">SET</span> `balance` = `balance` - <span class="c-num">50.00</span>
+  <span class="c-kw">WHERE</span> `id` = <span class="c-num">1</span> <span class="c-kw">AND</span> `balance` &gt;= <span class="c-num">50.00</span>;
+  <span class="c-kw">IF</span> <span class="c-fn">ROW_COUNT</span>() &lt;&gt; <span class="c-num">1</span> <span class="c-kw">THEN</span>
+    <span class="c-kw">SIGNAL SQLSTATE</span> <span class="c-str">'45000'</span> <span class="c-kw">SET MESSAGE_TEXT</span> = <span class="c-str">'付款账户不存在或余额不足'</span>;
+  <span class="c-kw">END IF</span>;
 
-<span class="c-cm">-- 3. 第二步：增加转入方（id=2）余额 50 元</span>
-<span class="c-kw">UPDATE</span> `users` <span class="c-kw">SET</span> `balance` = `balance` + <span class="c-num">50.00</span>
-<span class="c-kw">WHERE</span> `id` = <span class="c-num">2</span>;
+  <span class="c-cm">-- 2. 入账；收款账户不存在时也必须回滚前面的扣款。</span>
+  <span class="c-kw">UPDATE</span> `users` <span class="c-kw">SET</span> `balance` = `balance` + <span class="c-num">50.00</span>
+  <span class="c-kw">WHERE</span> `id` = <span class="c-num">2</span>;
+  <span class="c-kw">IF</span> <span class="c-fn">ROW_COUNT</span>() &lt;&gt; <span class="c-num">1</span> <span class="c-kw">THEN</span>
+    <span class="c-kw">SIGNAL SQLSTATE</span> <span class="c-str">'45000'</span> <span class="c-kw">SET MESSAGE_TEXT</span> = <span class="c-str">'收款账户不存在'</span>;
+  <span class="c-kw">END IF</span>;
+  <span class="c-kw">COMMIT</span>;
+<span class="c-kw">END</span>$$
+<span class="c-kw">DELIMITER</span> ;
 
-<span class="c-cm">-- 4. 可选：为非核心支线操作（如写积分日志）设立保存点 SAVEPOINT</span>
-<span class="c-kw">SAVEPOINT</span> `sp_bonus`;
-<span class="c-kw">INSERT INTO</span> `bonus_logs` (`user_id`, `points`) <span class="c-kw">VALUES</span> (<span class="c-num">1</span>, <span class="c-num">5</span>);
-<span class="c-cm">-- 若积分发放失败，可仅回滚到保存点而不影响前面的主转账逻辑：</span>
-<span class="c-cm">-- ROLLBACK TO SAVEPOINT sp_bonus;</span>
-
-<span class="c-cm">-- 5. 全部成功后提交事务（若中途异常则执行 ROLLBACK; 整体回滚）</span>
-<span class="c-kw">COMMIT</span>;</code></pre>
+<span class="c-cm">-- 在当前没有活动事务的会话中调用；示例将 id=1 的 50 元转给 id=2。</span>
+<span class="c-kw">CALL</span> <span class="c-fn">transfer_demo</span>();</code></pre>
     </div>
 
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
-      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 日常事务控制的 3 个关键注意事项</div>
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 日常事务控制的 4 个关键注意事项</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.65; color:var(--plop-ink-text);">
+        <li><strong>事务成功不等于业务成功</strong>：<code>UPDATE</code> 匹配 0 行通常不报错。后端应在同一事务连接上检查每一步 <code>affectedRows == 1</code>，不满足就回滚退出；<code>ROW_COUNT()</code> 要紧接对应的更新读取。示例中 <code>DELIMITER</code> 是 mysql 客户端的分隔符命令，<code>BEGIN ... END</code> 是过程体，<code>SIGNAL</code> 主动抛错，<code>RESIGNAL</code> 向外传递错误。创建过程属于 DDL，不要放入已有业务事务；实际支付重试还需唯一流水号防重。</li>
         <li><strong><code>autocommit = 1</code>（默认开启）</strong>：如果不写 <code>BEGIN / START TRANSACTION</code>，你发出的每一条单独的 <code>INSERT / UPDATE / DELETE</code> 都会被 MySQL 自动包裹成一个独立的小事务并在执行完毕后立即提交。</li>
-        <li><strong>与 PostgreSQL 的报错差异</strong>：在 MySQL 的同一个 <code>BEGIN ... COMMIT</code> 事务块内，<strong>如果中间某条普通 SQL 报错（例如唯一键冲突 <code>Duplicate entry</code>），MySQL 默认只回滚报错的那一条语句，而不会自动中止整个事务</strong>；若应用层捕获异常后忘记执行 <code>ROLLBACK</code> 而是直接调了 <code>COMMIT</code>，前面已成功的语句依然会被提交。因此后端代码的 <code>catch / defer</code> 分支中必须显式执行 <code>ROLLBACK</code>（注：唯独发生<strong>死锁</strong>或 <code>innodb_rollback_on_timeout=ON</code> 时，InnoDB 会主动回滚整个事务）。</li>
+        <li><strong>与 PostgreSQL 的报错差异</strong>：在 MySQL 的同一个 <code>BEGIN ... COMMIT</code> 事务块内，<strong>如果中间某条普通 SQL 报错（例如唯一键冲突 <code>Duplicate entry</code>），MySQL 默认只回滚报错的那一条语句，而不会自动中止整个事务</strong>；若应用层捕获异常后忘记执行 <code>ROLLBACK</code> 而是直接调了 <code>COMMIT</code>，前面已成功的语句依然会被提交。因此后端代码的异常分支应显式 <code>ROLLBACK</code>。死锁会回滚整个事务；锁等待超时默认只回滚当前语句，启用 <code>innodb_rollback_on_timeout=ON</code> 才会整体回滚。可用 <code>SAVEPOINT sp_bonus</code> 保存支线操作前的位置，再用 <code>ROLLBACK TO SAVEPOINT sp_bonus</code> 撤销其后变更；它不会提交主事务，也不能恢复一个已被整体回滚的事务。</li>
         <li><strong>严禁在事务块内夹杂远程 RPC（Remote Procedure Call，远程过程调用）或 HTTP 请求</strong>：先在事务外完成第三方风控或支付查询，最后只把纯粹的 SQL 操作放进毫秒级短事务中提交，防止外部接口超时把数据库行锁与连接池一起拖死。</li>
       </ul>
     </div>
@@ -164,9 +176,9 @@
 <span class="c-kw">UPDATE</span> `users` <span class="c-kw">SET</span> `balance` = `balance` - <span class="c-num">50.00</span> <span class="c-kw">WHERE</span> `id` = <span class="c-num">1</span>;
 <span class="c-kw">COMMIT</span>;
 
-<span class="c-cm">-- ========= 模式三：version 版本号乐观锁（读多写少、短平快无锁重试） =========</span>
+<span class="c-cm">-- ========= 模式三：version 版本号乐观锁（读多写少、不提前加锁，UPDATE 仍会加记录锁） =========</span>
 <span class="c-cm">-- 1. 先普通查询拿到当前余额与版本号（假设读出 balance=100, version=3）</span>
-<span class="c-cm">-- 2. 更新时校验 version 仍为 3，并将 version + 1；若 Affected Rows = 0 则重试</span>
+<span class="c-cm">-- 2. 更新时校验 version 仍为 3，并将 version + 1；若 Affected Rows = 0，先重查区分版本冲突、余额不足或行不存在，仅冲突时有界重试</span>
 <span class="c-kw">UPDATE</span> `users`
 <span class="c-kw">SET</span> `balance` = `balance` - <span class="c-num">50.00</span>, `version` = `version` + <span class="c-num">1</span>
 <span class="c-kw">WHERE</span> `id` = <span class="c-num">1</span> <span class="c-kw">AND</span> `version` = <span class="c-num">3</span> <span class="c-kw">AND</span> `balance` &gt;= <span class="c-num">50.00</span>;</code></pre>

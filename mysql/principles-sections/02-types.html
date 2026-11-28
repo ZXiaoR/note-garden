@@ -18,15 +18,15 @@
   </p>
 
   <p>
-    在机械硬盘或云盘上，一次跨页随机磁盘 I/O 耗时约 <code>0.5 ~ 10ms</code>。如果索引树有 20 层高（如平衡二叉树 AVL / 红黑树，<code>log₂(2000万) ≈ 24</code> 层），查一行数据就要做 24 次磁盘 I/O。为了<strong>把树的高度死死压在 3 ~ 4 层以内</strong>，InnoDB 采用了高扇出（High Fan-out）的多叉平衡搜索树 —— <strong>B+ 树</strong>，其核心设计在于：<strong>非叶子节点完全不存放真实行数据，只存放轻量的“主键值 + 子页页号（目录项记录）”，让单个 16 KiB 根节点能指向上千个子页</strong>：
+    在机械硬盘或云盘上，一次跨页随机磁盘 I/O 耗时约 <code>0.5 ~ 10ms</code>。二叉树查询 2000 万条记录约需 <code>log₂(2000万) ≈ 24</code> 层比较；实际磁盘 I/O 还取决于页布局与缓存命中。为了<strong>利用高扇出降低树高和跨页访问</strong>，InnoDB 采用了高扇出（High Fan-out）的多叉平衡搜索树 —— <strong>B+ 树</strong>，其核心设计在于：<strong>非叶子节点完全不存放真实行数据，只存放轻量的“主键值 + 子页页号（目录项记录）”，让单个 16 KiB 根节点能指向数百至上千个子页（取决于主键长度与填充率）</strong>：
   </p>
 
   <!-- Editorial SVG: 3-Level B+Tree Fanout & Page Capacity Math -->
   <figure style="margin:16px 0;">
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
       <svg viewBox="0 0 920 330" style="width:100%; min-width:780px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="bt-math-title bt-math-desc">
-        <title id="bt-math-title">InnoDB 3 层聚簇索引 B+ 树扇出阶数与两千万行容量推导图</title>
-        <desc id="bt-math-desc">展示第 1 层 Root 页（常驻内存，16KB 存约 1170 个目录项：8B BIGINT 主键 + 4B 页号 + 5B 头 ≈ 14B）、第 2 层 1170 个非叶子节点页（共指向 1170×1170 ≈ 136.89 万个叶子页）、第 3 层叶子页（每页假设存 16 行 1KB 记录），总计 1170 × 1170 × 16 ≈ 2190 万行数据。</desc>
+        <title id="bt-math-title">InnoDB 3 层聚簇索引 B+ 树扇出阶数与千万级容量估算图</title>
+        <desc id="bt-math-desc">简化估算：16 KiB 页按 15 KiB 可用预算，BIGINT 主键 8B、子页号 4B、记录头 5B 共 17B，取扇出 900。3 层树有约 81 万叶子页，平均每行含开销 1 KiB 时每页 15 行，约 1215 万行；500B 时每页 30 行，约 2430 万行。实际容量取决于页目录、填充率及记录结构。</desc>
         <defs>
           <marker id="bm-arr-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
             <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#1F1F23"/>
@@ -53,41 +53,42 @@
 
         <!-- Level 1: Root Page (x=150, y=24, w=620, h=74) -->
         <rect x="150" y="24" width="620" height="74" rx="10" fill="#FBE9E7" stroke="#bf4520" stroke-width="2.2"/>
-        <text x="460" y="46" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">Level 1 · 根节点页 Root Page（16 KiB，常驻 Buffer Pool 内存 · 0 次磁盘 I/O）</text>
-        <text x="460" y="66" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10.5" font-weight="700" fill="#1F1F23">单条目录项 = BIGINT主键(8B) + 页号指针(4B) + 记录头(5B) ≈ 14 Bytes</text>
-        <text x="460" y="84" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10.5" font-weight="800" fill="#1b5e20">单页扇出阶数 M ≈ 16000B / 14B ≈ 1,170 个子页指针</text>
+        <text x="460" y="46" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#bf4520">Level 1 · 根节点页 Root Page（16 KiB，热点缓存命中时无需读盘）</text>
+        <text x="460" y="66" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10.5" font-weight="700" fill="#1F1F23">单条目录项 = BIGINT主键(8B) + 页号指针(4B) + 记录头(5B) = 17 Bytes</text>
+        <text x="460" y="84" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10.5" font-weight="800" fill="#1b5e20">按 15 KiB 预算：15360B / 17B ≈ 903，取扇出 M = 900 估算</text>
 
         <!-- Level 2: Non-Leaf Internal Pages (y=142, h=62) -->
         <rect x="54" y="142" width="252" height="62" rx="8" fill="#F4EFE6" stroke="#1F1F23" stroke-width="1.8"/>
         <text x="180" y="164" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#1F1F23">Internal Page #1 (16 KiB)</text>
-        <text x="180" y="184" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#5A5860">存放 1,170 个叶子页指针</text>
+        <text x="180" y="184" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#5A5860">存放 900 个叶子页指针</text>
 
         <rect x="334" y="142" width="252" height="62" rx="8" fill="#FFFDF7" stroke="#bf4520" stroke-width="2"/>
-        <text x="460" y="164" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#bf4520">Internal Page #k (共 1,170 页)</text>
-        <text x="460" y="184" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10" font-weight="700" fill="#1F1F23">1,170 × 1,170 = 1,368,900 个叶子页</text>
+        <text x="460" y="164" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#bf4520">Internal Page #k (共 900 页)</text>
+        <text x="460" y="184" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10" font-weight="700" fill="#1F1F23">900 × 900 = 810,000 个叶子页</text>
 
         <rect x="614" y="142" width="252" height="62" rx="8" fill="#F4EFE6" stroke="#1F1F23" stroke-width="1.8"/>
-        <text x="740" y="164" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#1F1F23">Internal Page #1170 (16 KiB)</text>
-        <text x="740" y="184" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#5A5860">存放 1,170 个叶子页指针</text>
+        <text x="740" y="164" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#1F1F23">Internal Page #900 (16 KiB)</text>
+        <text x="740" y="184" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#5A5860">存放 900 个叶子页指针</text>
 
         <!-- Level 3: Leaf Pages (y=238, h=68) -->
         <rect x="54" y="238" width="252" height="68" rx="8" fill="#E8F5E9" stroke="#1F1F23" stroke-width="1.8"/>
         <text x="180" y="260" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#1b5e20">Leaf Page (16 KiB · 存完整行)</text>
-        <text x="180" y="278" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#1F1F23">假定单行 1KB → 每页约装 16 行</text>
-        <text x="180" y="294" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#5A5860">假定单行 500B → 每页约装 32 行</text>
+        <text x="180" y="278" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#1F1F23">单行含开销 1 KiB → 每页约 15 行</text>
+        <text x="180" y="294" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#5A5860">单行含开销 500B → 每页约 30 行</text>
 
         <rect x="334" y="238" width="252" height="68" rx="8" fill="#E8F5E9" stroke="#bf4520" stroke-width="2.2"/>
-        <text x="460" y="260" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#bf4520">3 层总容量 = 1170² × 16 行</text>
-        <text x="460" y="280" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#1b5e20">≈ 2,190 万行 ~ 4,380 万行</text>
+        <text x="460" y="260" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#bf4520">3 层总容量 = 900² × 15 行</text>
+        <text x="460" y="280" text-anchor="middle" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="12.5" font-weight="800" fill="#1b5e20">≈ 1,215 万行 ~ 2,430 万行</text>
         <text x="460" y="296" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" fill="#1F1F23">双向链表连接相邻叶子页，范围扫描极速</text>
 
         <rect x="614" y="238" width="252" height="68" rx="8" fill="#E8F5E9" stroke="#1F1F23" stroke-width="1.8"/>
-        <text x="740" y="260" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#1b5e20">Leaf Page #1,368,900</text>
+        <text x="740" y="260" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="800" fill="#1b5e20">Leaf Page #810,000</text>
         <text x="740" y="278" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="10" fill="#1F1F23">前两层热目录页常驻内存时，</text>
-        <text x="740" y="294" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" font-weight="700" fill="#bf4520">按主键点查最多仅需 1 次叶子页磁盘 I/O</text>
+        <text x="740" y="294" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="9.5" font-weight="700" fill="#bf4520">叶子页未命中时，约需 1 次页读</text>
       </svg>
     </div>
   </figure>
+  <p style="font-size:12.8px; color:var(--plop-ink-soft);">以上仅为统一预算下的简化估算，15 KiB 还需容纳页目录及空闲空间；实际容量受填充率、变长字段和记录结构影响，不是三层树的固定上限。</p>
 
   <div class="table-wrap" style="margin-bottom:0;">
     <table class="plop-table">
@@ -102,7 +103,7 @@
         <tr>
           <td><strong>B 树（B-Tree）</strong></td>
           <td>非叶子节点既存键也存完整的行记录 Value</td>
-          <td>1. 非叶子节点被大体积的行记录塞满，导致单个 16KB 页能装的子节点指针从 1170 个骤降到十几个，<strong>树高大幅增加，磁盘 I/O 次数变多</strong>；<br>2. 叶子节点未串成双向链表，做范围查询时必须频繁跨层中序回溯。</td>
+          <td>1. 非叶子节点被大体积的行记录塞满，导致单个 16KB 页能装的子节点指针从约 900 个降到更少，<strong>树高大幅增加，磁盘 I/O 次数变多</strong>；<br>2. 叶子节点未串成双向链表，做范围查询时必须频繁跨层中序回溯。</td>
         </tr>
         <tr>
           <td><strong>哈希表（Hash）</strong></td>
@@ -169,6 +170,6 @@
   </p>
   <ul>
     <li><strong>MySQL 8.0 统一数据字典与 <code>innodb_ddl_log</code></strong>：MySQL 8.0 彻底废除了所有 <code>.frm</code> 文件，将全部数据字典表（如 <code>mysql.tables</code>、<code>mysql.columns</code>、<code>mysql.indexes</code>）统一存储在系统表空间 <code>mysql.ibd</code> 的 InnoDB 事务表中，并引入了专门的 <strong><code>mysql.innodb_ddl_log</code>（DDL 日志表）</strong>。当执行一条 DDL 时，内核将“数据字典表修改 + 物理文件创建/重命名/删除操作日志”捆绑在同一个内部事务中：若中途掉电，重启恢复时会根据 <code>innodb_ddl_log</code> 自动重做或完整回滚这单条 DDL，保证<strong>单条 DDL 语句 100% 原子生效或原子回滚（Atomic DDL）</strong>。</li>
-    <li><strong>为什么 MySQL 的 DDL 仍会触发隐式提交（不能像 PostgreSQL 那样放在 <code>BEGIN ... ROLLBACK</code> 里回滚）</strong>：因为 MySQL 的原子 DDL 仅针对<strong>单条 DDL 语句自身崩溃恢复的原子性</strong>；为了清理之前持有的行锁与事务状态并独立记录 <code>innodb_ddl_log</code>，MySQL 在开始执行任何 <code>CREATE / ALTER / DROP / TRUNCATE</code> 语句前，都会在 Server 层先强制执行一次隐式 <code>COMMIT</code> 提交掉当前未结束的用户事务。</li>
+    <li><strong>为什么 MySQL 的 DDL 仍会触发隐式提交（不能像 PostgreSQL 那样放在 <code>BEGIN ... ROLLBACK</code> 里回滚）</strong>：因为 MySQL 的原子 DDL 仅针对<strong>单条 DDL 语句自身崩溃恢复的原子性</strong>；为了清理之前持有的行锁与事务状态并独立记录 <code>innodb_ddl_log</code>，多数 <code>CREATE / ALTER / DROP / TRUNCATE</code> 操作会隐式提交当前用户事务。<strong><code>CREATE TEMPORARY TABLE</code> 与 <code>DROP TEMPORARY TABLE</code> 是例外：不触发隐式提交，但临时表的创建/删除本身也不能被 <code>ROLLBACK</code> 撤销</strong>；不要据此推断所有临时表 DDL 都不会提交。</li>
   </ul>
 </div>
