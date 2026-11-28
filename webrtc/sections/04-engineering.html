@@ -7,200 +7,295 @@
   <span class="plop-tag tomato">STAGE ⑤ · VUE 3 COMPOSABLE × REALTIME AI</span>
 </div>
 
-<!-- 04.1 · 海外 1v1 视频社交场景的 Vue 3 生产级封装 -->
+<!-- 04.1 · 海外 1v1 视频社交场景的 Vue 3 工程示例封装 -->
 <div class="wb-card" id="vue3-composable" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 04.1 · Vue 3 实战：封装支持候选暂存队列、断网重连、弱网提示与秒切下一位的 <code>useWebRTCCall</code></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 04.1 · Vue 3 实战：封装支持候选暂存队列、断网重连、弱网提示与切换下一位的 <code>useWebRTCCall</code></div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 04.1 Vue 3 视频通话组合式函数封装（<code>useWebRTCCall.ts</code>）</h3>
 
   <p>
-    在 Vue 3 项目（如海外 1v1 视频匹配、在线视频客服）中落地原生 WebRTC 时，有四个直接决定线上稳定性的工程细节需要封装进 Composable：
+    在 Vue 3 项目（如海外 1v1 视频匹配、在线视频客服）中落地原生 WebRTC 时，有四个影响稳定性的工程细节需要封装进 Composable：
   </p>
 
   <ul style="margin:6px 0 14px; padding-left:20px; font-size:13.5px; line-height:1.68;">
-    <li><strong>① 用 <code>shallowRef</code> 隔离浏览器原生对象：</strong><code>RTCPeerConnection</code> 与 <code>MediaStream</code> 带有内部 C++ 绑定插槽，不能放进 Vue 的深层 <code>ref() / reactive()</code> Proxy 代理，否则调用原生方法可能触发非法调用异常。</li>
-    <li><strong>② <code>pendingCandidates</code> 暂存队列消除信令竞态：</strong>网络异步传输时，对端发来的 <code>ice-candidate</code> 有可能比 <code>offer / answer</code> 更早到达本地，或者本地正在异步执行 <code>setRemoteDescription</code> 尚未完成；此时直接调用 <code>addIceCandidate</code> 会抛 <code>InvalidStateError</code>。先推入队列、待远端 SDP 就绪后统一冲刷即可彻底解决。</li>
-    <li><strong>③ 左滑「切换下一位」复用本地 <code>MediaStream</code>：</strong>在 1v1 随机匹配场景中，用户连续划走换人时，只关闭并重建轻量的 <code>RTCPeerConnection</code>，保留已打开的本地摄像头流不调用 <code>stop()</code>，可省去移动端每次重启硬件镜头的 <code>400~800ms</code> 黑屏闪烁；只有退出匹配页时才彻底关闭硬件。</li>
-    <li><strong>④ 定时采样 <code>pc.getStats()</code> 感知弱网：</strong>每 2 秒读取一次真实往返延迟（<code>RTT</code>）与视频近期丢包率，驱动 UI 弹出「当前网络较差，建议关闭视频保持语音畅通」提示条。</li>
+    <li><strong>① 用 <code>shallowRef</code> 表达原生对象引用：</strong>流和连接由浏览器管理，UI 主要关心引用是否更换。Vue 会跳过不支持响应式代理的原生类型，因此不应宣称普通 <code>ref()</code> 必然导致非法调用；<code>shallowRef</code> 是清晰表达持有方式的选择。</li>
+    <li><strong>② 会话隔离 + 串行协商 + 候选分代：</strong>先核对 <code>callId</code>，再用每通电话独立的 Promise 队列串行处理 SDP 与候选。候选按 <code>revision</code> 暂存，并校验 ICE <code>usernameFragment</code>；固定 Caller 负责所有 Offer，被叫用 <code>restart-request</code> 请求重启。</li>
+    <li><strong>③ 切换下一位复用本地 <code>MediaStream</code>：</strong>先 <code>hangupCall(false)</code> 通知服务端解散配对，再用仍存活的本地流调用 <code>join(stream)</code> 等待新 <code>callId</code>。旧连接的异步回调只能访问自身会话；完整退出时停止轨道。</li>
+    <li><strong>④ 按实际传输与轨道采样 <code>getStats()</code>：</strong>读取 transport 选中的候选对 RTT；按 inbound-rtp 的统计 ID 求近期丢包增量，新会话与新统计对象重新建立基线。示例阈值仅用于 UI 提示，应结合业务实测调整。</li>
   </ul>
 
+    <div class="plop-callout info" style="margin:0 0 12px;">
+      <strong>运行约定：</strong>配合上一章的信令服务；<code>joinId</code> 对应一次入房请求，<code>callId</code> 对应一次配对，<code>revision</code> 对应一次 SDP 协商；在 Vue <code>setup</code> 内创建 Hook，等待 WebSocket 的 <code>open</code>，用户点击按钮后采集媒体，再调用 <code>call.join(stream)</code>。将返回的 <code>localStream / remoteStream</code> 绑定给视频元素，本机预览保持 <code>muted</code>，远端播放按 01.1 处理自动播放拦截。保留连接后动态增删轨道也必须通过 Caller 协商；若要双方自由发起协商，可改用 <a href="https://www.w3.org/TR/webrtc/#perfect-negotiation-example" target="_blank" rel="noopener">Perfect Negotiation</a>。示例为 Caller 的每轮应答设置 15 秒超时，最多请求三次网络恢复；信令断开后提示重新入房，不承诺自动恢复所有断网场景。
+    </div>
   <div class="plop-code-box">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> src/composables/useWebRTCCall.ts · 生产级 Vue 3 双人音视频通话 Hook</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> src/composables/useWebRTCCall.ts · 带会话隔离的 Vue 3 双人音视频通话 Hook</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-vue-rtc', this)">复制完整代码</button>
     </div>
     <pre class="plop-code-pre" id="code-vue-rtc"><code><span class="c-kw">import</span> { ref, shallowRef, onBeforeUnmount } <span class="c-kw">from</span> <span class="c-str">'vue'</span>;
 
-<span class="c-kw">export interface</span> CallQualityStats {
-  rttMs: number;          <span class="c-cm">// 往返延迟 (ms)</span>
-  packetLossRate: number; <span class="c-cm">// 近期丢包率 (0 ~ 1)</span>
-  isWeakNetwork: boolean; <span class="c-cm">// 是否触发前端弱网提示</span>
+<span class="c-kw">interface</span> Signal {
+  type: string;
+  roomId?: string;
+  callId?: string;
+  joinId?: string;
+  payload?: any; <span class="c-cm">// 服务端已做基础校验；公开部署仍需完整 schema 校验</span>
+}
+<span class="c-kw">interface</span> Session {
+  id: string;
+  peer: RTCPeerConnection;
+  isCaller: boolean;
+  revision: number;
+  waitingAnswer: boolean;
+  restartRequested: boolean;
+  restarts: number;
+  pending: Map&lt;number, RTCIceCandidateInit[]&gt;;
+  chain: Promise&lt;<span class="c-kw">void</span>&gt;;
+  deadline: ReturnType&lt;<span class="c-kw">typeof</span> setTimeout&gt; | <span class="c-kw">null</span>;
 }
 
-<span class="c-kw">export function</span> <span class="c-fn">useWebRTCCall</span>(signalingWs: WebSocket, roomId: string, iceServers: RTCIceServer[]) {
-  <span class="c-kw">const</span> localStream = <span class="c-fn">shallowRef</span>&lt;MediaStream | <span class="c-kw">null</span>&gt;(<span class="c-kw">null</span>);
-  <span class="c-kw">const</span> remoteStream = <span class="c-fn">shallowRef</span>&lt;MediaStream | <span class="c-kw">null</span>&gt;(<span class="c-kw">null</span>);
-  <span class="c-kw">const</span> connectionState = <span class="c-fn">ref</span>&lt;RTCPeerConnectionState&gt;(<span class="c-str">'new'</span>);
-  <span class="c-kw">const</span> isMicMuted = <span class="c-fn">ref</span>(<span class="c-kw">false</span>);
-  <span class="c-kw">const</span> isCamOff = <span class="c-fn">ref</span>(<span class="c-kw">false</span>);
-  <span class="c-kw">const</span> quality = <span class="c-fn">ref</span>&lt;CallQualityStats&gt;({ rttMs: <span class="c-num">0</span>, packetLossRate: <span class="c-num">0</span>, isWeakNetwork: <span class="c-kw">false</span> });
+<span class="c-kw">export</span> <span class="c-kw">function</span> useWebRTCCall(ws: WebSocket, roomId: string, iceServers: RTCIceServer[]) {
+  <span class="c-kw">const</span> localStream = shallowRef&lt;MediaStream | <span class="c-kw">null</span>&gt;(<span class="c-kw">null</span>);
+  <span class="c-kw">const</span> remoteStream = shallowRef&lt;MediaStream | <span class="c-kw">null</span>&gt;(<span class="c-kw">null</span>);
+  <span class="c-kw">const</span> connectionState = ref&lt;RTCPeerConnectionState&gt;(<span class="c-str">'new'</span>);
+  <span class="c-kw">const</span> error = ref(<span class="c-str">''</span>);
+  <span class="c-kw">const</span> isMicMuted = ref(<span class="c-kw">false</span>);
+  <span class="c-kw">const</span> isCamOff = ref(<span class="c-kw">false</span>);
+  <span class="c-kw">const</span> quality = ref({ rttMs: <span class="c-num">0</span>, packetLossRate: <span class="c-num">0</span>, isWeakNetwork: <span class="c-kw">false</span> });
+  <span class="c-kw">let</span> active: Session | <span class="c-kw">null</span> = <span class="c-kw">null</span>;
+  <span class="c-kw">let</span> joinId: string | <span class="c-kw">null</span> = <span class="c-kw">null</span>;
+  <span class="c-kw">let</span> joined = <span class="c-kw">false</span>;
+  <span class="c-kw">let</span> joining = <span class="c-kw">false</span>;
+  <span class="c-kw">let</span> timer: ReturnType&lt;<span class="c-kw">typeof</span> setInterval&gt; | <span class="c-kw">null</span> = <span class="c-kw">null</span>;
+  <span class="c-kw">const</span> alive = (s: Session) =&gt; active === s;
+  <span class="c-kw">const</span> ufrags = (sdp = <span class="c-str">''</span>) =&gt; [...sdp.matchAll(/^a=ice-ufrag:(.+)\r?$/gm)].map(m =&gt; m[<span class="c-num">1</span>].trim());
 
-  <span class="c-kw">let</span> pc: RTCPeerConnection | <span class="c-kw">null</span> = <span class="c-kw">null</span>;
-  <span class="c-kw">let</span> isRemoteDescSet = <span class="c-kw">false</span>;
-  <span class="c-kw">const</span> pendingCandidates: RTCIceCandidateInit[] = [];
-  <span class="c-kw">let</span> statsTimer: ReturnType&lt;<span class="c-kw">typeof</span> setInterval&gt; | <span class="c-kw">null</span> = <span class="c-kw">null</span>;
-  <span class="c-kw">let</span> prevLost = <span class="c-num">0</span>;
-  <span class="c-kw">let</span> prevRecv = <span class="c-num">0</span>;
-
-  <span class="c-kw">function</span> <span class="c-fn">sendSignal</span>(type: string, payload: unknown) {
-    <span class="c-kw">if</span> (signalingWs.readyState === WebSocket.OPEN) {
-      signalingWs.<span class="c-fn">send</span>(JSON.<span class="c-fn">stringify</span>({ roomId, type, payload }));
-    }
+  <span class="c-kw">function</span> send(type: string, payload?: unknown, s?: Session) {
+    <span class="c-kw">if</span> (ws.readyState !== WebSocket.OPEN) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'信令已断开，请重新连接后入房'</span>);
+    ws.send(JSON.stringify({ type, roomId, joinId, callId: s?.id, payload }));
   }
-
-  <span class="c-kw">function</span> <span class="c-fn">initPeerConnection</span>() {
-    pc = <span class="c-kw">new</span> <span class="c-fn">RTCPeerConnection</span>({
-      iceServers,
-      iceCandidatePoolSize: <span class="c-num">4</span>, <span class="c-cm">// 提前预热候选地址池，缩短海外匹配首帧等待</span>
+  <span class="c-kw">function</span> report(cause: unknown) {
+    error.value = cause <span class="c-kw">instanceof</span> Error ? cause.message : String(cause);
+  }
+  <span class="c-cm">// 每通电话独立串行队列；旧异步任务只能访问自己的 peer，不能操作下一通</span>
+  <span class="c-kw">function</span> enqueue(s: Session, task: () =&gt; Promise&lt;<span class="c-kw">void</span>&gt;) {
+    s.chain = s.chain.then(<span class="c-kw">async</span> () =&gt; { <span class="c-kw">if</span> (alive(s)) <span class="c-kw">await</span> task(); }).<span class="c-kw">catch</span>(cause =&gt; {
+      <span class="c-kw">if</span> (alive(s)) report(cause);
     });
-    isRemoteDescSet = <span class="c-kw">false</span>;
-    remoteStream.value = <span class="c-kw">new</span> <span class="c-fn">MediaStream</span>();
-
-    <span class="c-cm">// 1. 注入本地已采集的音视频轨道</span>
-    localStream.value?.<span class="c-fn">getTracks</span>().<span class="c-fn">forEach</span>(track =&gt; {
-      pc!.<span class="c-fn">addTrack</span>(track, localStream.value!);
-    });
-
-    <span class="c-cm">// 2. Trickle ICE：每收集到一个候选地址，立即通过信令发给对端</span>
-    pc.onicecandidate = ({ candidate }) =&gt; {
-      <span class="c-kw">if</span> (candidate) <span class="c-fn">sendSignal</span>(<span class="c-str">'ice-candidate'</span>, candidate.<span class="c-fn">toJSON</span>());
-    };
-
-    <span class="c-cm">// 3. 收到对端轨道时合入 remoteStream，绑定到 &lt;video :srcObject.prop="remoteStream" autoplay playsinline /&gt;</span>
-    pc.ontrack = ({ track }) =&gt; {
-      remoteStream.value?.<span class="c-fn">addTrack</span>(track);
-    };
-
-    <span class="c-cm">// 4. 网络切换恢复：用户从 Wi-Fi 走到室外切 4G 导致 failed 时，发起 ICE Restart 重新打洞</span>
-    pc.onconnectionstatechange = <span class="c-kw">async</span> () =&gt; {
-      <span class="c-kw">if</span> (!pc) <span class="c-kw">return</span>;
-      connectionState.value = pc.connectionState;
-      <span class="c-kw">if</span> (pc.connectionState === <span class="c-str">'failed'</span>) {
-        <span class="c-kw">const</span> restartOffer = <span class="c-kw">await</span> pc.<span class="c-fn">createOffer</span>({ iceRestart: <span class="c-kw">true</span> });
-        <span class="c-kw">await</span> pc.<span class="c-fn">setLocalDescription</span>(restartOffer);
-        <span class="c-fn">sendSignal</span>(<span class="c-str">'offer'</span>, restartOffer);
-      }
-    };
-
-    <span class="c-fn">startStatsMonitor</span>();
-    <span class="c-kw">return</span> pc;
   }
-
-  <span class="c-cm">// 主叫方入口：创建并发送 Offer SDP</span>
-  <span class="c-kw">async function</span> <span class="c-fn">startAsCaller</span>(stream: MediaStream) {
-    localStream.value = stream;
-    <span class="c-kw">const</span> peer = <span class="c-fn">initPeerConnection</span>();
-    <span class="c-kw">const</span> offer = <span class="c-kw">await</span> peer.<span class="c-fn">createOffer</span>();
-    <span class="c-kw">await</span> peer.<span class="c-fn">setLocalDescription</span>(offer);
-    <span class="c-fn">sendSignal</span>(<span class="c-str">'offer'</span>, offer);
-  }
-
-  <span class="c-cm">// 处理信令服务器转发过来的协商消息</span>
-  <span class="c-kw">async function</span> <span class="c-fn">handleSignalMessage</span>(msg: { type: string; payload: <span class="c-kw">any</span> }, stream: MediaStream) {
-    <span class="c-kw">if</span> (!localStream.value) localStream.value = stream;
-    <span class="c-kw">if</span> (!pc) <span class="c-fn">initPeerConnection</span>();
-
-    <span class="c-kw">if</span> (msg.type === <span class="c-str">'offer'</span>) {
-      <span class="c-kw">await</span> pc!.<span class="c-fn">setRemoteDescription</span>(<span class="c-kw">new</span> <span class="c-fn">RTCSessionDescription</span>(msg.payload));
-      isRemoteDescSet = <span class="c-kw">true</span>;
-      <span class="c-kw">await</span> <span class="c-fn">flushPendingCandidates</span>();
-      <span class="c-kw">const</span> answer = <span class="c-kw">await</span> pc!.<span class="c-fn">createAnswer</span>();
-      <span class="c-kw">await</span> pc!.<span class="c-fn">setLocalDescription</span>(answer);
-      <span class="c-fn">sendSignal</span>(<span class="c-str">'answer'</span>, answer);
-    } <span class="c-kw">else if</span> (msg.type === <span class="c-str">'answer'</span>) {
-      <span class="c-kw">await</span> pc!.<span class="c-fn">setRemoteDescription</span>(<span class="c-kw">new</span> <span class="c-fn">RTCSessionDescription</span>(msg.payload));
-      isRemoteDescSet = <span class="c-kw">true</span>;
-      <span class="c-kw">await</span> <span class="c-fn">flushPendingCandidates</span>();
-    } <span class="c-kw">else if</span> (msg.type === <span class="c-str">'ice-candidate'</span>) {
-      <span class="c-kw">if</span> (!isRemoteDescSet) {
-        pendingCandidates.<span class="c-fn">push</span>(msg.payload); <span class="c-cm">// 远端 SDP 未就绪，先暂存防报错</span>
-      } <span class="c-kw">else</span> {
-        <span class="c-kw">await</span> pc!.<span class="c-fn">addIceCandidate</span>(<span class="c-kw">new</span> <span class="c-fn">RTCIceCandidate</span>(msg.payload));
-      }
-    } <span class="c-kw">else if</span> (msg.type === <span class="c-str">'hangup'</span>) {
-      <span class="c-fn">cleanup</span>(<span class="c-kw">true</span>); <span class="c-cm">// 对端挂断同步：立即关闭连接、停掉硬件并清空画面</span>
-    }
-  }
-
-  <span class="c-kw">async function</span> <span class="c-fn">flushPendingCandidates</span>() {
-    <span class="c-kw">while</span> (pendingCandidates.length &gt; <span class="c-num">0</span> &amp;&amp; pc) {
-      <span class="c-kw">await</span> pc.<span class="c-fn">addIceCandidate</span>(<span class="c-kw">new</span> <span class="c-fn">RTCIceCandidate</span>(pendingCandidates.<span class="c-fn">shift</span>()!));
-    }
-  }
-
-  <span class="c-kw">function</span> <span class="c-fn">startStatsMonitor</span>() {
-    <span class="c-kw">if</span> (statsTimer) <span class="c-fn">clearInterval</span>(statsTimer);
-    statsTimer = <span class="c-fn">setInterval</span>(<span class="c-kw">async</span> () =&gt; {
-      <span class="c-kw">if</span> (!pc || pc.connectionState !== <span class="c-str">'connected'</span>) <span class="c-kw">return</span>;
-      <span class="c-kw">const</span> reports = <span class="c-kw">await</span> pc.<span class="c-fn">getStats</span>();
-      <span class="c-kw">let</span> rttMs = <span class="c-num">0</span>;
-      <span class="c-kw">let</span> lossRate = <span class="c-num">0</span>;
-      reports.<span class="c-fn">forEach</span>(r =&gt; {
-        <span class="c-kw">if</span> (r.type === <span class="c-str">'candidate-pair'</span> &amp;&amp; r.state === <span class="c-str">'succeeded'</span> &amp;&amp; r.currentRoundTripTime != <span class="c-kw">null</span>) {
-          rttMs = Math.<span class="c-fn">round</span>(r.currentRoundTripTime * <span class="c-num">1000</span>);
-        }
-        <span class="c-kw">if</span> (r.type === <span class="c-str">'inbound-rtp'</span> &amp;&amp; r.kind === <span class="c-str">'video'</span>) {
-          <span class="c-kw">const</span> dLost = (r.packetsLost || <span class="c-num">0</span>) - prevLost;
-          <span class="c-kw">const</span> dRecv = (r.packetsReceived || <span class="c-num">0</span>) - prevRecv;
-          lossRate = dLost + dRecv &gt; <span class="c-num">0</span> ? Math.<span class="c-fn">max</span>(<span class="c-num">0</span>, dLost / (dLost + dRecv)) : <span class="c-num">0</span>;
-          prevLost = r.packetsLost || <span class="c-num">0</span>;
-          prevRecv = r.packetsReceived || <span class="c-num">0</span>;
-        }
-      });
-      quality.value = { rttMs, packetLossRate: lossRate, isWeakNetwork: rttMs &gt; <span class="c-num">350</span> || lossRate &gt; <span class="c-num">0.08</span> };
-    }, <span class="c-num">2000</span>);
-  }
-
-  <span class="c-kw">function</span> <span class="c-fn">toggleMic</span>() {
-    isMicMuted.value = !isMicMuted.value;
-    localStream.value?.<span class="c-fn">getAudioTracks</span>().<span class="c-fn">forEach</span>(t =&gt; { t.enabled = !isMicMuted.value; });
-  }
-  <span class="c-kw">function</span> <span class="c-fn">toggleCamera</span>() {
-    isCamOff.value = !isCamOff.value;
-    localStream.value?.<span class="c-fn">getVideoTracks</span>().<span class="c-fn">forEach</span>(t =&gt; { t.enabled = !isCamOff.value; });
-  }
-
-  <span class="c-cm">// stopHardware=false 用于右滑秒切下一位（复用摄像头流）；stopHardware=true 用于彻底挂断退出</span>
-  <span class="c-kw">function</span> <span class="c-fn">cleanup</span>(stopHardware = <span class="c-kw">true</span>) {
-    <span class="c-kw">if</span> (statsTimer) { <span class="c-fn">clearInterval</span>(statsTimer); statsTimer = <span class="c-kw">null</span>; }
-    <span class="c-kw">if</span> (pc) {
-      pc.onicecandidate = <span class="c-kw">null</span>;
-      pc.ontrack = <span class="c-kw">null</span>;
-      pc.onconnectionstatechange = <span class="c-kw">null</span>;
-      pc.<span class="c-fn">close</span>();
-      pc = <span class="c-kw">null</span>;
-    }
-    <span class="c-kw">if</span> (stopHardware) {
-      localStream.value?.<span class="c-fn">getTracks</span>().<span class="c-fn">forEach</span>(t =&gt; t.<span class="c-fn">stop</span>());
-      localStream.value = <span class="c-kw">null</span>;
+  <span class="c-kw">function</span> cleanup(stopHardware = <span class="c-kw">true</span>) {
+    <span class="c-kw">const</span> old = active;
+    active = <span class="c-kw">null</span>; <span class="c-cm">// 先失效，再关闭对象，阻断迟到的事件与 Promise 回调</span>
+    <span class="c-kw">if</span> (timer) { clearInterval(timer); timer = <span class="c-kw">null</span>; }
+    <span class="c-kw">if</span> (old) {
+      old.peer.onicecandidate = old.peer.ontrack = old.peer.onconnectionstatechange = <span class="c-kw">null</span>;
+      <span class="c-kw">if</span> (old.deadline) clearTimeout(old.deadline);
+      old.peer.close();
+      old.pending.clear();
     }
     remoteStream.value = <span class="c-kw">null</span>;
-    pendingCandidates.length = <span class="c-num">0</span>;
-    isRemoteDescSet = <span class="c-kw">false</span>;
+    connectionState.value = <span class="c-str">'closed'</span>;
+    quality.value = { rttMs: <span class="c-num">0</span>, packetLossRate: <span class="c-num">0</span>, isWeakNetwork: <span class="c-kw">false</span> };
+    <span class="c-kw">if</span> (stopHardware) {
+      localStream.value?.getTracks().forEach(t =&gt; t.stop());
+      localStream.value = <span class="c-kw">null</span>;
+      isMicMuted.value = isCamOff.value = <span class="c-kw">false</span>;
+    }
   }
-
-  <span class="c-cm">// 主动挂断：通过 WebSocket 通知对端同步释放资源，随后清理本端连接与摄像头</span>
-  <span class="c-kw">function</span> <span class="c-fn">hangupCall</span>() {
-    <span class="c-fn">sendSignal</span>(<span class="c-str">'hangup'</span>, {});
-    <span class="c-fn">cleanup</span>(<span class="c-kw">true</span>);
+  <span class="c-kw">async</span> <span class="c-kw">function</span> makeOffer(s: Session) {
+    <span class="c-kw">if</span> (!alive(s) || !s.isCaller || s.waitingAnswer || s.peer.signalingState !== <span class="c-str">'stable'</span>) <span class="c-kw">return</span>;
+    <span class="c-kw">if</span> (s.restartRequested) {
+      s.peer.restartIce();
+      s.restartRequested = <span class="c-kw">false</span>;
+    }
+    s.revision++;
+    s.waitingAnswer = <span class="c-kw">true</span>;
+    <span class="c-kw">await</span> s.peer.setLocalDescription(<span class="c-kw">await</span> s.peer.createOffer());
+    <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+    send(<span class="c-str">'offer'</span>, { revision: s.revision, description: s.peer.localDescription }, s);
+    <span class="c-kw">const</span> revision = s.revision;
+    s.deadline = setTimeout(() =&gt; {
+      <span class="c-kw">if</span> (alive(s) &amp;&amp; s.waitingAnswer &amp;&amp; s.revision === revision) {
+        report(<span class="c-kw">new</span> Error(<span class="c-str">'SDP 应答超时，请重新入房'</span>));
+        hangupCall();
+      }
+    }, <span class="c-num">15000</span>);
   }
-
-  <span class="c-fn">onBeforeUnmount</span>(() =&gt; <span class="c-fn">cleanup</span>(<span class="c-kw">true</span>));
-
-  <span class="c-kw">return</span> {
-    localStream, remoteStream, connectionState, quality, isMicMuted, isCamOff,
-    startAsCaller, handleSignalMessage, toggleMic, toggleCamera, hangupCall, cleanup,
-  };
+  <span class="c-kw">function</span> requestRestart(s: Session) {
+    <span class="c-kw">if</span> (!alive(s) || s.restarts &gt;= <span class="c-num">3</span>) {
+      <span class="c-kw">if</span> (alive(s)) error.value = <span class="c-str">'网络恢复失败，请检查 TURN 与信令后重新入房'</span>;
+      <span class="c-kw">return</span>;
+    }
+    s.restarts++;
+    <span class="c-kw">if</span> (s.isCaller) {
+      s.restartRequested = <span class="c-kw">true</span>;
+      enqueue(s, () =&gt; makeOffer(s)); <span class="c-cm">// 若正等 Answer，收到应答后再执行</span>
+    } <span class="c-kw">else</span> {
+      <span class="c-kw">try</span> { send(<span class="c-str">'restart-request'</span>, {}, s); } <span class="c-kw">catch</span> (cause) { report(cause); }
+    }
+  }
+  <span class="c-kw">async</span> <span class="c-kw">function</span> addCandidate(s: Session, candidate: RTCIceCandidateInit) {
+    <span class="c-cm">// 重启前的 ICE 凭证不得混入新一轮；浏览器生成的候选由发送端补齐 ufrag</span>
+    <span class="c-kw">if</span> (!ufrags(s.peer.remoteDescription?.sdp).includes(candidate.usernameFragment ?? <span class="c-str">''</span>)) <span class="c-kw">return</span>;
+    <span class="c-kw">await</span> s.peer.addIceCandidate(candidate);
+  }
+  <span class="c-kw">async</span> <span class="c-kw">function</span> flush(s: Session) {
+    <span class="c-kw">const</span> candidates = s.pending.get(s.revision) ?? [];
+    s.pending.delete(s.revision);
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> revision <span class="c-kw">of</span> s.pending.keys()) <span class="c-kw">if</span> (revision &lt; s.revision) s.pending.delete(revision);
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> candidate <span class="c-kw">of</span> candidates) {
+      <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+      <span class="c-kw">await</span> addCandidate(s, candidate);
+    }
+  }
+  <span class="c-kw">function</span> monitor(s: Session) {
+    <span class="c-kw">const</span> previous = <span class="c-kw">new</span> Map&lt;string, { lost: number; received: number }&gt;();
+    <span class="c-kw">let</span> reading = <span class="c-kw">false</span>;
+    timer = setInterval(<span class="c-kw">async</span> () =&gt; {
+      <span class="c-kw">if</span> (!alive(s) || s.peer.connectionState !== <span class="c-str">'connected'</span> || reading) <span class="c-kw">return</span>;
+      reading = <span class="c-kw">true</span>;
+      <span class="c-kw">try</span> {
+        <span class="c-kw">const</span> reports = <span class="c-kw">await</span> s.peer.getStats();
+        <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+        <span class="c-kw">const</span> byId = <span class="c-kw">new</span> Map&lt;string, any&gt;();
+        reports.forEach(r =&gt; byId.set(r.id, r));
+        <span class="c-kw">let</span> rttMs = <span class="c-num">0</span>, lost = <span class="c-num">0</span>, received = <span class="c-num">0</span>;
+        <span class="c-kw">const</span> next = <span class="c-kw">new</span> Map&lt;string, { lost: number; received: number }&gt;();
+        reports.forEach(r =&gt; {
+          <span class="c-kw">if</span> (r.type === <span class="c-str">'transport'</span> &amp;&amp; r.selectedCandidatePairId) {
+            <span class="c-kw">const</span> pair = byId.get(r.selectedCandidatePairId);
+            <span class="c-kw">if</span> (pair?.currentRoundTripTime != <span class="c-kw">null</span>) rttMs = Math.round(pair.currentRoundTripTime * <span class="c-num">1000</span>);
+          }
+          <span class="c-kw">if</span> (r.type !== <span class="c-str">'inbound-rtp'</span> || r.kind !== <span class="c-str">'video'</span>) <span class="c-kw">return</span>;
+          <span class="c-kw">const</span> now = { lost: r.packetsLost ?? <span class="c-num">0</span>, received: r.packetsReceived ?? <span class="c-num">0</span> };
+          <span class="c-kw">const</span> prev = previous.get(r.id);
+          <span class="c-kw">if</span> (prev &amp;&amp; now.received &gt;= prev.received) {
+            lost += Math.max(<span class="c-num">0</span>, now.lost - prev.lost);
+            received += now.received - prev.received;
+          }
+          next.set(r.id, now);
+        });
+        previous.clear();
+        next.forEach((value, key) =&gt; previous.set(key, value));
+        <span class="c-kw">const</span> packetLossRate = lost + received &gt; <span class="c-num">0</span> ? lost / (lost + received) : <span class="c-num">0</span>;
+        quality.value = { rttMs, packetLossRate, isWeakNetwork: rttMs &gt; <span class="c-num">350</span> || packetLossRate &gt; <span class="c-num">0.08</span> };
+      } <span class="c-kw">catch</span> (cause) { <span class="c-kw">if</span> (alive(s)) report(cause); }
+      <span class="c-kw">finally</span> { reading = <span class="c-kw">false</span>; }
+    }, <span class="c-num">2000</span>);
+  }
+  <span class="c-kw">function</span> begin(id: string, isCaller: boolean) {
+    cleanup(<span class="c-kw">false</span>);
+    <span class="c-kw">const</span> peer = <span class="c-kw">new</span> RTCPeerConnection({ iceServers });
+    <span class="c-kw">const</span> s: Session = { id, peer, isCaller, revision: <span class="c-num">0</span>, waitingAnswer: <span class="c-kw">false</span>,
+      restartRequested: <span class="c-kw">false</span>, restarts: <span class="c-num">0</span>, pending: <span class="c-kw">new</span> Map(), chain: Promise.resolve(), deadline: <span class="c-kw">null</span> };
+    active = s;
+    connectionState.value = <span class="c-str">'new'</span>;
+    remoteStream.value = <span class="c-kw">new</span> MediaStream();
+    localStream.value!.getTracks().forEach(t =&gt; peer.addTrack(t, localStream.value!));
+    peer.onicecandidate = ({ candidate }) =&gt; {
+      <span class="c-kw">if</span> (!alive(s) || !candidate) <span class="c-kw">return</span>; <span class="c-cm">// 本示例省略 end-of-candidates，候选收集超时仍可结束检查</span>
+      <span class="c-kw">const</span> value = candidate.toJSON();
+      <span class="c-kw">const</span> current = ufrags(peer.localDescription?.sdp);
+      value.usernameFragment ??= current[<span class="c-num">0</span>]; <span class="c-cm">// 本示例浏览器默认 BUNDLE</span>
+      <span class="c-kw">if</span> (!current.includes(value.usernameFragment ?? <span class="c-str">''</span>)) <span class="c-kw">return</span>;
+      <span class="c-kw">try</span> { send(<span class="c-str">'ice-candidate'</span>, { revision: s.revision, candidate: value }, s); }
+      <span class="c-kw">catch</span> (cause) { report(cause); }
+    };
+    peer.ontrack = ({ track }) =&gt; { <span class="c-kw">if</span> (alive(s)) remoteStream.value?.addTrack(track); };
+    peer.onconnectionstatechange = () =&gt; {
+      <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+      connectionState.value = peer.connectionState;
+      <span class="c-kw">if</span> (peer.connectionState === <span class="c-str">'connected'</span>) s.restarts = <span class="c-num">0</span>;
+      <span class="c-kw">if</span> (peer.connectionState === <span class="c-str">'failed'</span>) requestRestart(s);
+    };
+    monitor(s);
+    <span class="c-kw">if</span> (isCaller) enqueue(s, () =&gt; makeOffer(s));
+  }
+  <span class="c-kw">async</span> <span class="c-kw">function</span> handle(s: Session, msg: Signal) {
+    <span class="c-kw">const</span> p = msg.payload;
+    <span class="c-kw">if</span> (msg.type === <span class="c-str">'restart-request'</span>) { <span class="c-kw">if</span> (s.isCaller) requestRestart(s); <span class="c-kw">return</span>; }
+    <span class="c-kw">if</span> (!p || !Number.isSafeInteger(p.revision) || p.revision &lt; <span class="c-num">1</span>) <span class="c-kw">return</span>;
+    <span class="c-kw">if</span> (msg.type === <span class="c-str">'ice-candidate'</span>) {
+      <span class="c-kw">if</span> (p.revision &lt; s.revision) <span class="c-kw">return</span>;
+      <span class="c-kw">if</span> (p.revision &gt; s.revision || !s.peer.remoteDescription || s.waitingAnswer) {
+        <span class="c-cm">// 候选可能先于 Offer；队列有界，避免异常对端无限积压</span>
+        <span class="c-kw">if</span> (p.revision &gt; s.revision + <span class="c-num">1</span>) <span class="c-kw">return</span>;
+        <span class="c-kw">const</span> list = s.pending.get(p.revision) ?? [];
+        <span class="c-kw">if</span> (list.length &lt; <span class="c-num">128</span>) list.push(p.candidate);
+        s.pending.set(p.revision, list);
+      } <span class="c-kw">else</span> <span class="c-kw">await</span> addCandidate(s, p.candidate);
+    } <span class="c-kw">else</span> <span class="c-kw">if</span> (msg.type === <span class="c-str">'offer'</span> &amp;&amp; !s.isCaller &amp;&amp; p.revision &gt; s.revision) {
+      <span class="c-kw">await</span> s.peer.setRemoteDescription(p.description);
+      <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+      s.revision = p.revision;
+      <span class="c-kw">await</span> flush(s);
+      <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+      <span class="c-kw">await</span> s.peer.setLocalDescription(<span class="c-kw">await</span> s.peer.createAnswer());
+      <span class="c-kw">if</span> (alive(s)) send(<span class="c-str">'answer'</span>, { revision: s.revision, description: s.peer.localDescription }, s);
+    } <span class="c-kw">else</span> <span class="c-kw">if</span> (msg.type === <span class="c-str">'answer'</span> &amp;&amp; s.isCaller &amp;&amp; s.waitingAnswer &amp;&amp; p.revision === s.revision) {
+      <span class="c-kw">await</span> s.peer.setRemoteDescription(p.description);
+      <span class="c-kw">if</span> (!alive(s)) <span class="c-kw">return</span>;
+      s.waitingAnswer = <span class="c-kw">false</span>;
+      <span class="c-kw">if</span> (s.deadline) { clearTimeout(s.deadline); s.deadline = <span class="c-kw">null</span>; }
+      <span class="c-kw">await</span> flush(s);
+      <span class="c-kw">if</span> (alive(s) &amp;&amp; s.restartRequested) <span class="c-kw">await</span> makeOffer(s);
+    }
+  }
+  <span class="c-kw">function</span> onMessage(event: MessageEvent) {
+    <span class="c-kw">let</span> msg: Signal;
+    <span class="c-kw">try</span> { msg = JSON.parse(event.data); } <span class="c-kw">catch</span> { <span class="c-kw">return</span>; }
+    <span class="c-kw">if</span> (!msg || <span class="c-kw">typeof</span> msg !== <span class="c-str">'object'</span>) <span class="c-kw">return</span>;
+    <span class="c-kw">if</span> (msg.type === <span class="c-str">'error'</span>) { joining = <span class="c-kw">false</span>; error.value = String(msg.payload); <span class="c-kw">return</span>; }
+    <span class="c-kw">if</span> (msg.roomId !== roomId) <span class="c-kw">return</span>;
+    <span class="c-kw">if</span> (msg.type === <span class="c-str">'joined'</span>) {
+      <span class="c-kw">if</span> (msg.joinId === joinId) { joining = <span class="c-kw">false</span>; joined = <span class="c-kw">true</span>; }
+      <span class="c-kw">return</span>;
+    }
+    <span class="c-kw">if</span> (msg.type === <span class="c-str">'peer-ready'</span>) {
+      <span class="c-kw">if</span> (msg.joinId === joinId &amp;&amp; joined &amp;&amp; localStream.value &amp;&amp; !active &amp;&amp; <span class="c-kw">typeof</span> msg.callId === <span class="c-str">'string'</span> &amp;&amp;
+          <span class="c-kw">typeof</span> msg.payload?.isCaller === <span class="c-str">'boolean'</span>) begin(msg.callId, msg.payload.isCaller);
+      <span class="c-kw">return</span>;
+    }
+    <span class="c-kw">const</span> s = active;
+    <span class="c-kw">if</span> (!s || msg.callId !== s.id) <span class="c-kw">return</span>; <span class="c-cm">// 旧通话的挂断、SDP、候选全部丢弃</span>
+    <span class="c-kw">if</span> (msg.type === <span class="c-str">'hangup'</span>) { joined = joining = <span class="c-kw">false</span>; cleanup(<span class="c-kw">true</span>); <span class="c-kw">return</span>; }
+    enqueue(s, () =&gt; handle(s, msg));
+  }
+  <span class="c-kw">function</span> join(stream: MediaStream) {
+    <span class="c-kw">if</span> (joined || joining || active) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'请先挂断当前配对'</span>);
+    <span class="c-kw">if</span> (!stream.getTracks().some(t =&gt; t.readyState === <span class="c-str">'live'</span>)) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'请先采集可用媒体'</span>);
+    <span class="c-kw">if</span> (ws.readyState !== WebSocket.OPEN) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'请等待 WebSocket open'</span>);
+    localStream.value = stream;
+    isMicMuted.value = stream.getAudioTracks().length &gt; <span class="c-num">0</span> &amp;&amp; stream.getAudioTracks().every(t =&gt; !t.enabled);
+    isCamOff.value = stream.getVideoTracks().length &gt; <span class="c-num">0</span> &amp;&amp; stream.getVideoTracks().every(t =&gt; !t.enabled);
+    error.value = <span class="c-str">''</span>;
+    joining = <span class="c-kw">true</span>;
+    joinId = crypto.randomUUID(); <span class="c-cm">// 防快速取消/重入时迟到的 joined / peer-ready 复活旧会话</span>
+    send(<span class="c-str">'join'</span>);
+  }
+  <span class="c-kw">function</span> hangupCall(stopHardware = <span class="c-kw">true</span>) {
+    <span class="c-kw">try</span> { <span class="c-kw">if</span> (joined || joining) send(<span class="c-str">'leave'</span>, {}, active ?? <span class="c-kw">undefined</span>); }
+    <span class="c-kw">catch</span> (cause) { report(cause); }
+    <span class="c-kw">finally</span> { joined = joining = <span class="c-kw">false</span>; joinId = <span class="c-kw">null</span>; cleanup(stopHardware); }
+  }
+  <span class="c-kw">function</span> toggleMic() {
+    isMicMuted.value = !isMicMuted.value;
+    localStream.value?.getAudioTracks().forEach(t =&gt; { t.enabled = !isMicMuted.value; });
+  }
+  <span class="c-kw">function</span> toggleCamera() {
+    isCamOff.value = !isCamOff.value;
+    localStream.value?.getVideoTracks().forEach(t =&gt; { t.enabled = !isCamOff.value; });
+  }
+  <span class="c-kw">const</span> onClose = () =&gt; { joined = joining = <span class="c-kw">false</span>; cleanup(<span class="c-kw">true</span>); error.value = <span class="c-str">'信令断开，请重新连接后入房'</span>; };
+  ws.addEventListener(<span class="c-str">'message'</span>, onMessage);
+  ws.addEventListener(<span class="c-str">'close'</span>, onClose);
+  onBeforeUnmount(() =&gt; {
+    hangupCall();
+    ws.removeEventListener(<span class="c-str">'message'</span>, onMessage);
+    ws.removeEventListener(<span class="c-str">'close'</span>, onClose);
+  });
+  <span class="c-kw">return</span> { localStream, remoteStream, connectionState, quality, error, isMicMuted, isCamOff,
+    join, toggleMic, toggleCamera, hangupCall };
 }</code></pre>
   </div>
 </div>
@@ -215,7 +310,7 @@
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
       <div style="font-weight:900; font-size:15px; color:var(--plop-ink); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 1. 商业与开源多人 SDK 的统一抽象</div>
       <p style="font-size:13.2px; line-height:1.68; margin:0 0 8px;">
-        当业务从 1v1 升级到 8 人语聊房或派对房时，工程团队通常接入开源 <strong>LiveKit</strong> 或商业 <strong>声网（Agora）/ 即构（ZEGO）</strong>。虽然各家包名不同，但前端状态模型完全一致，都是三层树状结构：
+        当业务从 1v1 升级到多人房时，可以接入 LiveKit、声网或即构等 SDK。它们通常都有房间、成员与媒体轨道等概念，但 API 和发布订阅模型不同；下列名称与调用<strong>以 LiveKit 为例</strong>：
       </p>
       <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.65;">
         <li><strong><code>Room</code>（房间实例）：</strong>传入后端签发的 <code>token</code> 调用 <code>room.connect(wsUrl, token)</code>，SDK 内部自动搞定信令、重连与 SFU 穿透；</li>
@@ -227,11 +322,11 @@
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
       <div style="font-weight:900; font-size:15px; color:var(--plop-ink); margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-horn"></use></svg> 2. WebRTC × AI 实时语音/数字人架构</div>
       <p style="font-size:13.2px; line-height:1.68; margin:0 0 8px;">
-        早期 AI 语音聊天用「前端录音分片发 WebSocket → ASR → LLM → TTS 分片播放」，延迟常超 2 秒且外放声音容易被手机麦克风录回去自己打断自己。主流实时多模态接口（如 <strong>OpenAI Realtime API、LiveKit Agents</strong>）已全面转向 WebRTC：
+        AI 实时语音既可用 WebSocket，也可用 WebRTC。浏览器直接接入实时服务时，WebRTC 能复用媒体采集、传输与播放管线；服务端集成仍常用 WebSocket。ASR、LLM、TTS 是否串行、模型首包速度与网络状况共同影响延迟，不能只凭传输协议推断响应速度。
       </p>
       <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.65;">
-        <li><strong>语音走原生音频轨：</strong>直接复用浏览器内置的 Opus 低延迟编码、JitterBuffer 抗抖动与硬件级 <strong>AEC 回声消除</strong>，随时插话不啸叫；</li>
-        <li><strong>字幕与工具调用走 <code>RTCDataChannel</code>：</strong>实时双语字幕流、情绪动作指令、Function Calling 结果以及用户开口打断信号（服务端 <code>VAD</code> 检测），全部通过同一连接的数据通道毫秒级同步。</li>
+        <li><strong>语音走原生音频轨：</strong>复用协商出的编码器、JitterBuffer 与可用的回声消除；AEC 可能由浏览器软件或系统实现，其效果受设备、播放路径与采集约束影响，需要实测。</li>
+        <li><strong>字幕与控制事件：</strong>可通过 <code>RTCDataChannel</code> 传输文本与工具调用事件，具体取决于服务端协议；VAD、停止生成、停止播放与工具执行需要业务配合，数据通道本身不保证毫秒级处理或自动完成插话。</li>
       </ul>
     </div>
   </div>
@@ -295,7 +390,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 04.4 双人音视频通话全链路闭环小结（WebRTC + WebSocket）</h3>
 
   <p>
-    把整篇实战内容浓缩回最核心的一条主线：<strong><code>WebSocket</code> 负责传控制指令</strong>（呼叫、接听、SDP 协商、ICE 候选同步、挂断状态），<strong><code>WebRTC</code> 负责传实时音视频流</strong>，跑通以下五个关键环节即可实现与微信视频通话一致的稳定呼叫、接听与挂断体验：
+    把整篇实战内容浓缩回最核心的一条主线：<strong><code>WebSocket</code> 负责传控制指令</strong>（呼叫、接听、SDP 协商、ICE 候选同步、挂断状态），<strong><code>WebRTC</code> 负责传实时音视频流</strong>，跑通以下五个关键环节可建立双人通话的基础闭环；上线还需鉴权、超时控制、设备兼容测试与网络实测：
   </p>
 
   <ol style="margin:8px 0 16px; padding-left:20px; font-size:13.5px; line-height:1.72; color:var(--plop-ink-text);">
@@ -303,7 +398,7 @@
     <li><strong>SDP 双向连接协商：</strong>呼叫方生成 <code>Offer</code> 设为本地描述后经 WebSocket 发给接听方；接听方收到后<strong>必须先调用 <code>setRemoteDescription(offer)</code> 写入远端参数</strong>，再生成 <code>Answer</code> 设为本地描述并回传；呼叫方最后设置远端 <code>Answer</code>，双方就此对齐音视频编解码格式与加密参数。</li>
     <li><strong>ICE 候选同步与暂存队列（防时序报错）：</strong>双方将探测到的网络穿透参数（<code>ICE Candidate</code>）通过 WebSocket 实时互发。<strong>注意必须等对端的 <code>Offer / Answer</code> 设置完成后才能调用 <code>addIceCandidate</code></strong>，否则会抛出状态异常（<code>InvalidStateError</code>）；工程上通过维护一个<strong>候选暂存队列</strong>，远端描述未就绪前先缓存，就绪后再批量冲刷添加。</li>
     <li><strong>远端流渲染上屏：</strong>监听 <code>ontrack</code> 事件拿到对端传来的实时流，挂载到 <code>videoEl.srcObject</code> 完成双向画面与声音互通。</li>
-    <li><strong>通话状态管控与资源回收：</strong>任一方点击挂断（或异常离线）时，通过 WebSocket 发送 <code>hangup</code> 指令同步状态；对端收到后同步执行 <strong><code>pc.close()</code> 关闭连接 → 遍历 <code>track.stop()</code> 停掉摄像头与麦克风硬件 → 清空 <code>videoEl.srcObject = null</code></strong>，避免硬件常亮占用与资源浪费。</li>
+    <li><strong>通话状态管控与资源回收：</strong>主动离开发送 <code>leave</code>，服务端使 <code>callId</code> 失效并发送 <code>hangup</code>；客户端只清理匹配的会话，关闭连接、按需停止所有采集轨道并清空画面。异常断线靠服务端 close/心跳通知与客户端超时处理，断网后不能指望挂断消息必达。</li>
   </ol>
 
   <!-- 手账图钉小贴纸：版本 B 连贯顺读版 -->
@@ -314,7 +409,7 @@
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('rtc-sticky-recap', this)">复制速记</button>
     </div>
     <div id="rtc-sticky-recap" style="font-weight:600; color:var(--plop-ink-text);">
-      基于 <code>WebRTC + WebSocket</code> 实现双人实时音视频通话全流程，核心解决<strong>媒体流调度、SDP 协商、ICE 候选同步与通话状态管控</strong>四个问题，跑通呼叫、接听与挂断闭环。整体分工是<strong>靠 WebRTC 传实时音视频、靠 WebSocket 传控制指令</strong>：首先通过 <code>getUserMedia</code> 调起摄像头和麦克风拿到本地流，创建带 <code>STUN / TURN</code> 配置的 <code>RTCPeerConnection</code> 帮设备寻址建连；接着做连接协商，呼叫方生成 <code>Offer</code> 凭证经 WebSocket 发给对方，对方先把 <code>Offer</code> 设为远端参数再生成 <code>Answer</code> 回传，呼叫方再设置远端 <code>Answer</code>，统一双方音视频格式；随后同步 <code>ICE</code> 网络穿透候选，由于必须等对端的 <code>Offer / Answer</code> 设置好才能添加候选否则会报错，因此用<strong>暂存队列</strong>先缓存未就绪时的候选，等远端描述就绪后再批量写入；最后做好状态同步，一方挂断时通过 WebSocket 通知对方，双方同步关闭连接、停掉摄像头麦克风并清空视频画面，避免资源浪费——重点把连接协商与网络穿透适配跑通，整条通话链路就能稳定运行。
+      基于 <code>WebRTC + WebSocket</code> 实现双人实时音视频通话全流程，核心解决<strong>媒体流调度、SDP 协商、ICE 候选同步与通话状态管控</strong>四个问题，跑通呼叫、接听与挂断闭环。整体分工是<strong>靠 WebRTC 传实时音视频、靠 WebSocket 传控制指令</strong>：首先通过 <code>getUserMedia</code> 调起摄像头和麦克风拿到本地流，创建带 <code>STUN / TURN</code> 配置的 <code>RTCPeerConnection</code> 帮设备寻址建连；接着做连接协商，呼叫方生成 <code>Offer</code> 会话描述经 WebSocket 发给对方，对方先把 <code>Offer</code> 设为远端参数再生成 <code>Answer</code> 回传，呼叫方再设置远端 <code>Answer</code>，统一双方音视频格式；随后同步 <code>ICE</code> 网络穿透候选，由于候选需要匹配当前会话、协商版本和 ICE 凭证，且需等对应远端描述就绪后添加，因此用<strong>暂存队列</strong>先缓存未就绪时的候选，等远端描述就绪后再批量写入；最后做好状态同步，一方挂断时通过 WebSocket 通知对方，双方同步关闭连接、停掉摄像头麦克风并清空视频画面，避免资源浪费——重点把连接协商与网络穿透适配跑通，再补上会话隔离、协商冲突处理与异常恢复，才能逐步提升真实网络中的稳定性。
     </div>
   </div>
 
@@ -322,3 +417,5 @@
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 进一步深挖底层原理：</strong>掌握日常 API 与 Vue 3 组件封装后，若想继续理解原始音视频压缩公式、为什么需要付费部署 TURN 对抗对称型 NAT、跨国高丢包弱网下的抗抖动算法（<code>JitterBuffer / NACK / FEC / GCC</code>）以及多人语聊房的 <code>SFU + Simulcast</code> 大小流路由机制，可继续阅读 <a href="principles.html"><strong>《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇》↗</strong></a>。
   </div>
 </div>
+
+<div class="plop-callout info"><strong>实现核对：</strong><a href="https://github.com/vuejs/core/blob/main/packages/reactivity/src/reactive.ts" target="_blank" rel="noopener">Vue reactive 对象类型筛选</a> · <a href="https://www.w3.org/TR/webrtc/" target="_blank" rel="noopener">WebRTC 协商、换轨与状态规范</a>。本章是可联调的工程骨架，完整上线仍需信令鉴权、业务呼叫/接听超时、TURN 凭证刷新与目标终端验证。</div>

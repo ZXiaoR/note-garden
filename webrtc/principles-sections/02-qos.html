@@ -14,12 +14,12 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 02.1 单端口多路复用协议栈与强制加密握手</h3>
 
   <p>
-    TCP 为了提供可靠字节流，在内核协议栈中强制实施<strong>严格按序上交（In-order Delivery）</strong>：即便只丢失了第 <code>10</code> 号分段，哪怕第 <code>11 ~ 35</code> 号最新语音帧早已抵达接收端内核缓冲区，<code>recv()</code> 系统调用也会被阻塞至少 <code>1 ~ 2 RTT</code> 等待第 10 号包重传到达，造成「先静音卡死、随后几句话挤压在一起快进播完」的队头阻塞（Head-of-Line Blocking）。WebRTC 选择直接构建在无序无连接的 <strong>UDP</strong> 之上，并在单个 UDP 端口上通过检查<strong>数据包第 1 个字节的取值范围（RFC 7983）</strong>同时承载四类协议：
+    TCP 为了提供可靠字节流，在内核协议栈中强制实施<strong>严格按序上交（In-order Delivery）</strong>：即便只丢失了第 <code>10</code> 号分段，哪怕第 <code>11 ~ 35</code> 号最新语音帧早已抵达接收端内核缓冲区，缺口之后的字节也无法按序交付，需等丢失数据恢复；等待时间取决于丢包检测、RTT 与重传超时，形成队头阻塞；播放端可能出现卡顿，恢复后的处理还取决于播放器缓冲策略（Head-of-Line Blocking）。WebRTC 选择直接构建在无序无连接的 <strong>UDP</strong> 之上，并在单个 UDP 端口上通过检查<strong>数据包第 1 个字节的取值范围（RFC 7983）</strong>分流 STUN、DTLS、SRTP/SRTCP 等协议；DataChannel 则封装在 DTLS 内部：
   </p>
 
   <ul style="margin:6px 0 14px; padding-left:20px; font-size:13.4px; line-height:1.68;">
-    <li>首字节范围 <code>[0 .. 3]</code> → 交给 <strong>STUN / TURN</strong> 处理器做连通性保活心跳；</li>
-    <li>首字节范围 <code>[20 .. 63]</code> → 交给 <strong>DTLS 1.2 / 1.3</strong> 模块完成握手（比对 SDP 中的 <code>a=fingerprint</code> 防篡改，并通过 <code>DTLS-SRTP</code> 密钥导出器在两端本地派生出对称 AES 密钥，全程不在信令里传输密钥）；</li>
+    <li>首字节范围 <code>[0 .. 3]</code> → 交给 <strong>STUN</strong> 处理器；TURN ChannelData 的首字节在 <code>[64 .. 79]</code>，不能与 STUN 混为同一范围；</li>
+    <li>首字节范围 <code>[20 .. 63]</code> → 交给 <strong>DTLS 1.2 / 1.3</strong> 模块完成握手（比对 SDP 中的 <code>a=fingerprint</code> 防篡改，并通过 <code>DTLS-SRTP</code> 密钥导出器在两端本地派生出对称 AES 密钥，不在信令里直接传输媒体对称密钥；指纹可信性仍依赖信令或独立身份验证）；</li>
     <li>首字节范围 <code>[128 .. 191]</code> → 交给 <strong>SRTP / SRTCP</strong> 引擎解密音视频帧与网络质量反馈控制包；</li>
     <li>搭载于 DTLS 加密隧道内部的 <strong>SCTP（流控制传输协议）</strong> → 支撑 <code>RTCDataChannel</code> 多通道并发，可按通道粒度独立配置有序/无序与最大重传次数。</li>
   </ul>
@@ -119,7 +119,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 02.2 跨国弱网抗抖动机制矩阵与音画同步原理</h3>
 
   <p>
-    在东南亚、中东、拉美等移动网络波动剧烈的海外市场，UDP 本身不提供任何重传与流控，WebRTC 完全依靠应用层的以下五项协同机制实现「丢包 20% 仍能清晰对话」：
+    在东南亚、中东、拉美等移动网络波动剧烈的海外市场，UDP 本身不提供任何重传与流控，WebRTC 通过以下机制改善体验；实际效果取决于丢包分布、RTT、冗余配置与设备，不能承诺固定丢包率下始终清晰：
   </p>
 
   <div class="table-wrap" style="margin-bottom:14px;">
@@ -140,21 +140,21 @@
         <tr>
           <td><strong>2. NACK 精准重传</strong><br>(Negative ACK)</td>
           <td>接收端发 <code>RTCP NACK</code> → 发送端查重传环缓冲重发</td>
-          <td><strong>适用低中 RTT（如 <code>&lt; 150ms</code>）与偶发突发丢包：</strong>零额外带宽浪费（只有真丢了包才补发），但每次重传需要消耗 <code>1 × RTT</code> 往返时间。</td>
+          <td><strong>适用低中 RTT（如 <code>&lt; 150ms</code>）与偶发突发丢包：</strong>无需持续发送 FEC 冗余，但仍有反馈、重传包及误判重传开销，但每次重传需要消耗 <code>1 × RTT</code> 往返时间。</td>
         </tr>
         <tr>
           <td><strong>3. FEC 前向纠错</strong><br>(UlpFEC / FlexFEC)</td>
           <td>发送端主动附加异或 / 矩阵冗余校验包</td>
-          <td><strong>适用跨洲高 RTT（<code>&gt; 200ms</code>）或高频随机丢包：</strong>例如每发 4 个媒体包附带 1 个 XOR 冗余包，路上任丢其中 1 个包，接收端可<strong>零等待当场算出丢失包</strong>，代价是多消耗 15%~25% 上行带宽。</td>
+          <td><strong>适用跨洲高 RTT（<code>&gt; 200ms</code>）或高频随机丢包：</strong>例如每发 4 个媒体包附带 1 个 XOR 冗余包，路上任丢其中 1 个包，接收端可<strong>在其余数据与校验包都到达后重建丢失包，无需再等一次请求重传 RTT</strong>，代价是多消耗 15%~25% 上行带宽。</td>
         </tr>
         <tr>
           <td><strong>4. PLI 关键帧恢复</strong><br>(Picture Loss Indication)</td>
           <td>接收端解码断裂时发送 <code>RTCP PLI / FIR</code></td>
-          <td>若连续丢包超过 NACK/FEC 恢复上限导致 P 帧参考链断裂（画面花屏马赛克），接收端立即发 PLI 通知发送端编码器强制插入一个完整 <code>I 帧</code> 重置参考链。</td>
+          <td>若连续丢包超过 NACK/FEC 恢复上限导致 P 帧参考链断裂（画面花屏马赛克），接收端发 PLI 请求发送端刷新解码参考；发送端按编码器能力与限频策略生成关键帧，PLI 本身不保证立即响应。</td>
         </tr>
         <tr>
           <td><strong>5. GCC 拥塞控制</strong><br>(Google Congestion Control)</td>
-          <td>接收端回传 <code>TWCC</code> 到达时间 → 发送端卡尔曼滤波估计</td>
+          <td>接收端回传到达时间反馈 → 发送端估计延迟趋势与可用码率</td>
           <td>无需等待路由器队列溢出丢包才降速，而是监测相邻包组<strong>到达间隔差（Inter-arrival Time Delta）是否持续拉大</strong>：一旦发现路由器排队变长，提前平滑下调视频目标码率、帧率与分辨率，严格遵守<span class="hl-mustard">「极端弱网优先保音频、主动降视频」</span>准则。</td>
         </tr>
       </tbody>

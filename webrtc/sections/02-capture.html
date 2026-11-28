@@ -34,13 +34,13 @@
       <tbody>
         <tr>
           <td><strong><code>track.enabled = false</code></strong><br>（软静音 / 软关画面）</td>
-          <td>摄像头与麦克风硬件保持占用，浏览器标签页小红点仍在</td>
-          <td>WebRTC 连接不断开，底层自动替换为极小体积的<strong>纯静音帧 / 纯黑画面帧</strong></td>
-          <td><strong>通话中点击「闭麦 / 关闭摄像头」按钮：</strong>再次设为 <code>track.enabled = true</code> 时毫秒级恢复声音画面，无需重新走硬件权限与信令协商。</td>
+          <td>轨道仍可恢复；浏览器可能暂时释放设备，指示灯行为取决于实现及其他使用者</td>
+          <td>WebRTC 连接不断开，轨道输出<strong>静音 / 黑画面</strong>；实际发送带宽取决于编码与 DTX 等策略</td>
+          <td><strong>通话中点击「闭麦 / 关闭摄像头」按钮：</strong>再次设为 <code>track.enabled = true</code> 时通常可较快恢复声音画面，无需重新走硬件权限与信令协商。</td>
         </tr>
         <tr>
           <td><strong><code>track.stop()</code></strong><br>（硬停止并归还系统）</td>
-          <td><strong>立即释放摄像头与麦克风驱动</strong>，电脑摄像头绿灯与标签页红点熄灭</td>
+          <td>解除该轨道对设备的使用；同源其他轨道、克隆轨道或其他页面仍可能继续占用</td>
           <td>该轨道永久进入 <code>ended</code> 终止态，停止产生任何媒体帧</td>
           <td><strong>挂断通话退出房间、或组件 <code>onBeforeUnmount</code> 销毁时：</strong>轨道一旦 <code>stop()</code> 无法重新开启，下次要再开必须重新调用 <code>getUserMedia()</code>。</td>
         </tr>
@@ -56,24 +56,24 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 02.2 权限降级、前后镜头热切换与屏幕共享代码</h3>
 
   <p>
-    在真实线上环境中，用户的设备千差万别（低端安卓机不支持 1080p、台式机没插摄像头、用户只给了麦克风权限拒绝了摄像头）。编写采集模块时遵循三条工程习惯，可以避免绝大多数进房报错：
+    在真实线上环境中，用户的设备千差万别（低端安卓机不支持 1080p、台式机没插摄像头、用户只给了麦克风权限拒绝了摄像头）。编写采集模块时遵循三条工程习惯，有助于减少常见进房报错；下面仅在设备缺失或约束不满足时重试纯音频，用户拒绝权限不会自动绕过：
   </p>
 
   <ul style="margin:6px 0 14px; padding-left:20px; font-size:13.5px; line-height:1.68;">
     <li><strong>分辨率与帧率用 <code>ideal</code> 不用 <code>exact</code>：</strong>写 <code>width: { ideal: 1280 }</code> 时，若旧手机最高只支持 <code>640×480</code>，浏览器会自动挑最接近的档位返回；若写成硬性要求 <code>exact: 1280</code>，不满足时会直接抛 <code>OverconstrainedError</code> 导致进房失败。</li>
     <li><strong>先授权再枚举设备名称：</strong>调用 <code>navigator.mediaDevices.enumerateDevices()</code> 获取麦克风/摄像头下拉列表时，为了防指纹追踪，在用户尚未授权过 <code>getUserMedia</code> 之前，返回的 <code>device.label</code> 会是空字符串；应在首次授权成功后再刷新设备列表。</li>
-    <li><strong>通话中翻转前后镜头用 <code>sender.replaceTrack()</code>：</strong>拿到新摄像头的 <code>videoTrack</code>（或 Canvas 美颜滤镜通过 <code>canvas.captureStream(24)</code> 生成的轨道）后，直接调用 <code>RTCRtpSender.replaceTrack(newTrack)</code> 即可在不断连、不重发 SDP 的情况下平滑替换画面。</li>
+    <li><strong>通话中翻转前后镜头用 <code>sender.replaceTrack()</code>：</strong>拿到新摄像头的 <code>videoTrack</code>（或 Canvas 美颜滤镜通过 <code>canvas.captureStream(24)</code> 生成的轨道）后，直接调用 <code>RTCRtpSender.replaceTrack(newTrack)</code> 通常可在无需重新协商的情况下替换画面；若超出已协商的编码范围，<code>replaceTrack</code> 可能拒绝，需重新协商。</li>
   </ul>
 
   <div class="plop-code-box">
     <div class="plop-code-head">
-      <span>🟦 TypeScript · 带无摄像头自动降级、前后摄翻转与屏幕共享的采集工具函数</span>
+      <span>🟦 TypeScript · 带设备缺失降级与屏幕共享恢复的采集工具函数</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-capture-utils', this)">复制代码</button>
     </div>
     <pre class="plop-code-pre" id="code-capture-utils"><code><span class="c-cm">// 1. 弹性采集音视频流：若无摄像头或视频受限，自动降级为纯语音流保证用户能先进房说话</span>
-<span class="c-kw">export async function</span> <span class="c-fn">acquireLocalMedia</span>(facingMode: <span class="c-str">'user'</span> | <span class="c-str">'environment'</span> = <span class="c-str">'user'</span>) {
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> acquireLocalMedia(facingMode: <span class="c-str">'user'</span> | <span class="c-str">'environment'</span> = <span class="c-str">'user'</span>) {
   <span class="c-kw">if</span> (!navigator.mediaDevices?.getUserMedia) {
-    <span class="c-kw">throw new</span> Error(<span class="c-str">'请使用 HTTPS 或 localhost 安全环境访问页面以启用音视频设备'</span>);
+    <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'请使用 HTTPS 或 localhost 安全环境访问页面以启用音视频设备'</span>);
   }
 
   <span class="c-kw">const</span> audioConstraints: MediaTrackConstraints = {
@@ -83,7 +83,7 @@
   };
 
   <span class="c-kw">try</span> {
-    <span class="c-kw">return await</span> navigator.mediaDevices.<span class="c-fn">getUserMedia</span>({
+    <span class="c-kw">return</span> <span class="c-kw">await</span> navigator.mediaDevices.getUserMedia({
       audio: audioConstraints,
       video: {
         width: { ideal: <span class="c-num">1280</span> },
@@ -92,34 +92,56 @@
         facingMode, <span class="c-cm">// 移动端 'user' 为前置自拍镜头，'environment' 为后置主摄</span>
       },
     });
-  } <span class="c-kw">catch</span> (err: <span class="c-kw">any</span>) {
-    <span class="c-cm">// NotFoundError: 未插摄像头；OverconstrainedError: 视频参数不满足 -> 退化为纯音频连麦</span>
+  } <span class="c-kw">catch</span> (err: any) {
+    <span class="c-cm">// NotFoundError: 未插摄像头；OverconstrainedError: 视频参数不满足 -&gt; 退化为纯音频连麦</span>
     <span class="c-kw">if</span> (err.name === <span class="c-str">'NotFoundError'</span> || err.name === <span class="c-str">'OverconstrainedError'</span>) {
-      <span class="c-kw">return await</span> navigator.mediaDevices.<span class="c-fn">getUserMedia</span>({ audio: audioConstraints, video: <span class="c-kw">false</span> });
+      <span class="c-kw">return</span> <span class="c-kw">await</span> navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: <span class="c-kw">false</span> });
     }
     <span class="c-kw">throw</span> err; <span class="c-cm">// NotAllowedError（用户主动点拒绝）向上抛出，由 UI 弹窗引导去浏览器设置开启权限</span>
   }
 }
 
-<span class="c-cm">// 2. 通话中无缝切换为屏幕共享（或切回前后置摄像头），无需重新协商 SDP</span>
-<span class="c-kw">export async function</span> <span class="c-fn">switchToScreenShare</span>(
+<span class="c-cm">// 用户点击按钮时调用；要求已协商过可发送视频的 sender。</span>
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> switchToScreenShare(
   pc: RTCPeerConnection,
   localVideoEl: HTMLVideoElement,
-  cameraTrackFallback: MediaStreamTrack
+  cameraTrackFallback: MediaStreamTrack,
+  onError: (cause: unknown) =&gt; <span class="c-kw">void</span> = console.error
 ) {
-  <span class="c-kw">const</span> screenStream = <span class="c-kw">await</span> navigator.mediaDevices.<span class="c-fn">getDisplayMedia</span>({ video: <span class="c-kw">true</span> });
-  <span class="c-kw">const</span> screenTrack = screenStream.<span class="c-fn">getVideoTracks</span>()[<span class="c-num">0</span>];
-
-  <span class="c-kw">const</span> videoSender = pc.<span class="c-fn">getSenders</span>().<span class="c-fn">find</span>(s =&gt; s.track?.kind === <span class="c-str">'video'</span>);
-  <span class="c-kw">if</span> (videoSender) {
-    <span class="c-kw">await</span> videoSender.<span class="c-fn">replaceTrack</span>(screenTrack);
+  <span class="c-kw">const</span> sender = pc.getSenders().find(s =&gt; s.track?.kind === <span class="c-str">'video'</span>);
+  <span class="c-kw">if</span> (!sender) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'当前为纯音频通话，请先添加视频轨并重新协商'</span>);
+  <span class="c-kw">if</span> (cameraTrackFallback.readyState !== <span class="c-str">'live'</span>) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'原摄像头轨道已停止'</span>);
+  <span class="c-kw">const</span> previousPreview = localVideoEl.srcObject;
+  <span class="c-kw">const</span> screenStream = <span class="c-kw">await</span> navigator.mediaDevices.getDisplayMedia({ video: <span class="c-kw">true</span> });
+  <span class="c-kw">const</span> screenTrack = screenStream.getVideoTracks()[<span class="c-num">0</span>];
+  <span class="c-kw">let</span> restoreTask: Promise&lt;<span class="c-kw">void</span>&gt; | <span class="c-kw">null</span> = <span class="c-kw">null</span>;
+  <span class="c-kw">const</span> stopCapture = () =&gt; screenStream.getTracks().forEach(t =&gt; t.stop());
+  <span class="c-kw">const</span> restore = () =&gt; restoreTask ??= (<span class="c-kw">async</span> () =&gt; {
+    screenTrack.onended = <span class="c-kw">null</span>;
+    <span class="c-kw">try</span> {
+      <span class="c-cm">// 不覆盖外部后续切入的其他轨道；挂断后不再恢复本地画面。</span>
+      <span class="c-kw">if</span> (pc.connectionState !== <span class="c-str">'closed'</span> &amp;&amp; sender.track === screenTrack &amp;&amp; cameraTrackFallback.readyState === <span class="c-str">'live'</span>) {
+        <span class="c-kw">await</span> sender.replaceTrack(cameraTrackFallback);
+        <span class="c-kw">if</span> (localVideoEl.srcObject === screenStream) localVideoEl.srcObject = previousPreview;
+      }
+    } <span class="c-kw">finally</span> { stopCapture(); }
+  })();
+  <span class="c-kw">try</span> {
+    <span class="c-cm">// 超出已协商编码范围时可能抛 InvalidModificationError，需要上层重新协商。</span>
+    <span class="c-kw">await</span> sender.replaceTrack(screenTrack);
+    <span class="c-kw">if</span> (pc.connectionState === <span class="c-str">'closed'</span> || screenTrack.readyState === <span class="c-str">'ended'</span>) {
+      <span class="c-kw">await</span> restore();
+      <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'连接或屏幕共享已结束'</span>);
+    }
+    localVideoEl.srcObject = screenStream;
+    screenTrack.onended = () =&gt; { <span class="c-kw">void</span> restore().<span class="c-kw">catch</span>(onError); };
+    <span class="c-kw">return</span> restore; <span class="c-cm">// 停止共享/组件卸载时调用；完整退房还应关闭 pc 并停止摄像头轨</span>
+  } <span class="c-kw">catch</span> (cause) {
+    stopCapture();
+    <span class="c-kw">throw</span> cause;
   }
-  localVideoEl.srcObject = screenStream;
-
-  <span class="c-cm">// 监听用户点击浏览器顶部的系统级「停止共享」按钮，自动切回原本的摄像头画面</span>
-  screenTrack.onended = <span class="c-kw">async</span> () =&gt; {
-    <span class="c-kw">if</span> (videoSender) <span class="c-kw">await</span> videoSender.<span class="c-fn">replaceTrack</span>(cameraTrackFallback);
-  };
 }</code></pre>
   </div>
 </div>
+
+<div class="plop-callout info"><strong>设备行为核对：</strong><a href="https://www.w3.org/TR/mediacapture-streams/" target="_blank" rel="noopener">Media Capture and Streams</a> 区分 disabled、ended 与底层设备释放；停止一条轨道不代表所有使用者都已释放设备。</div>

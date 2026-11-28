@@ -7,70 +7,120 @@
   <span class="plop-tag tomato">STAGES ② &amp; ③ · SIGNALING &amp; PEER CONNECTION</span>
 </div>
 
-<!-- 03.1 · 为什么需要信令服 + 35 行 Node.js 最小房间信令后端 -->
+<!-- 03.1 · 为什么需要信令服 + Node.js 双人房间信令后端 -->
 <div class="wb-card" id="minimal-signaling-server" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.1 · 信令牵线：WebRTC 信令与媒体传输解耦设计及 35 行最小房间转发服务实现</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.1 认识信令服务器：一个只管转交 JSON 名片的「传话人」</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.1 · 信令牵线：WebRTC 信令与媒体传输解耦设计及带校验的双人房间转发服务实现</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.1 认识信令服务器：一个校验配对后转交 JSON 名片的「传话人」</h3>
 
   <p>
     进入五步全景图的<strong>第 ② 步（信令互换名片）与第 ③ 步（候选地址传递）</strong>：WebRTC 规范之所以故意不内置信令协议，是因为不同业务有截然不同的进房前逻辑——1v1 社交有「左滑右滑随机匹配池」、企业会议有「密码入会与主持人准入」、付费咨询有「余额校验」。WebRTC 把这部分完全交由业务自己的后端（通常用 <code>WebSocket</code>）控制。
   </p>
 
   <p>
-    从代码层面看，一个双人 WebRTC 信令服务器做的事情非常单纯：<strong>维护房间里的两个 WebSocket 连接，把 A 发来的 JSON 原封不动转发给同房间的 B</strong>，完全不触碰任何音视频字节：
+    从代码层面看，双人信令服务负责<strong>校验房间成员、限制两人入房、签发本次配对的 <code>callId</code>，再转发 SDP 与候选</strong>。下面示例仅监听本机 <code>127.0.0.1:8080</code>；公开部署还需 WSS、用户身份与入房授权、限流及心跳清理，不能把可猜的房间号当作访问凭证。
   </p>
 
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> signaling-server.mjs · 35 行最小房间转发信令服务（npm i ws）</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> signaling-server.mjs · 带校验的双人房间转发信令服务（npm i ws）</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ws-server', this)">复制代码</button>
       </div>
-      <pre class="plop-code-pre" id="code-ws-server"><code><span class="c-kw">import</span> { WebSocketServer } <span class="c-kw">from</span> <span class="c-str">'ws'</span>;
+      <pre class="plop-code-pre" id="code-ws-server"><code><span class="c-kw">import</span> { WebSocketServer, WebSocket } <span class="c-kw">from</span> <span class="c-str">'ws'</span>;
+<span class="c-kw">import</span> { randomUUID } <span class="c-kw">from</span> <span class="c-str">'node:crypto'</span>;
 
-<span class="c-kw">const</span> wss = <span class="c-kw">new</span> <span class="c-fn">WebSocketServer</span>({ port: <span class="c-num">8080</span> });
-<span class="c-cm">// roomId -> Set&lt;WebSocket&gt; 保存每个房间内的在线客户端</span>
-<span class="c-kw">const</span> rooms = <span class="c-kw">new</span> <span class="c-fn">Map</span>();
+<span class="c-cm">// 本机教学服务：npm i ws &amp;&amp; node signaling-server.mjs</span>
+<span class="c-kw">const</span> wss = <span class="c-kw">new</span> WebSocketServer({ host: <span class="c-str">'127.0.0.1'</span>, port: <span class="c-num">8080</span>, maxPayload: <span class="c-num">64</span> * <span class="c-num">1024</span> });
+<span class="c-kw">const</span> rooms = <span class="c-kw">new</span> Map(); <span class="c-cm">// roomId -&gt; { peers: Set, callId: string | null }</span>
+<span class="c-kw">const</span> attempts = <span class="c-kw">new</span> Map(); <span class="c-cm">// ws -&gt; 本次入房请求 ID</span>
+<span class="c-kw">const</span> membership = <span class="c-kw">new</span> Map(); <span class="c-cm">// 连接身份由服务端记录，不相信消息里自报的 roomId</span>
+<span class="c-kw">const</span> relayTypes = <span class="c-kw">new</span> Set([<span class="c-str">'offer'</span>, <span class="c-str">'answer'</span>, <span class="c-str">'ice-candidate'</span>, <span class="c-str">'restart-request'</span>, <span class="c-str">'hangup'</span>]);
+<span class="c-kw">const</span> send = (ws, msg) =&gt; {
+  <span class="c-kw">if</span> (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+};
 
-wss.<span class="c-fn">on</span>(<span class="c-str">'connection'</span>, ws =&gt; {
-  ws.<span class="c-fn">on</span>(<span class="c-str">'message'</span>, raw =&gt; {
-    <span class="c-kw">const</span> msg = JSON.<span class="c-fn">parse</span>(raw.<span class="c-fn">toString</span>());
-    <span class="c-kw">const</span> { roomId, type, payload } = msg;
+<span class="c-kw">function</span> leave(ws) {
+  <span class="c-kw">const</span> roomId = membership.get(ws);
+  <span class="c-kw">const</span> room = rooms.get(roomId);
+  <span class="c-kw">if</span> (!room) <span class="c-kw">return</span>;
+  <span class="c-cm">// 挂断或断线使整个配对失效；双方再次 join 才能开始新的一通</span>
+  rooms.delete(roomId);
+  <span class="c-kw">for</span> (<span class="c-kw">const</span> peer <span class="c-kw">of</span> room.peers) {
+    membership.delete(peer);
+    attempts.delete(peer);
+    <span class="c-kw">if</span> (peer !== ws) send(peer, { type: <span class="c-str">'hangup'</span>, roomId, callId: room.callId });
+  }
+}
 
+wss.on(<span class="c-str">'connection'</span>, ws =&gt; {
+  ws.on(<span class="c-str">'error'</span>, () =&gt; leave(ws));
+  ws.on(<span class="c-str">'close'</span>, () =&gt; leave(ws));
+  ws.on(<span class="c-str">'message'</span>, (raw, isBinary) =&gt; {
+    <span class="c-kw">let</span> msg;
+    <span class="c-kw">try</span> {
+      <span class="c-kw">if</span> (isBinary) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'只接受 JSON 文本'</span>);
+      msg = JSON.parse(raw.toString());
+      <span class="c-kw">if</span> (!msg || <span class="c-kw">typeof</span> msg !== <span class="c-str">'object'</span> || Array.isArray(msg)) <span class="c-kw">throw</span> <span class="c-kw">new</span> Error(<span class="c-str">'消息格式错误'</span>);
+    } <span class="c-kw">catch</span> {
+      send(ws, { type: <span class="c-str">'error'</span>, payload: <span class="c-str">'无效 JSON 消息'</span> });
+      <span class="c-kw">return</span>;
+    }
+    <span class="c-kw">const</span> { type, roomId, callId, joinId, payload } = msg;
     <span class="c-kw">if</span> (type === <span class="c-str">'join'</span>) {
-      <span class="c-kw">if</span> (!rooms.<span class="c-fn">has</span>(roomId)) rooms.<span class="c-fn">set</span>(roomId, <span class="c-kw">new</span> <span class="c-fn">Set</span>());
-      <span class="c-kw">const</span> peers = rooms.<span class="c-fn">get</span>(roomId);
-      peers.<span class="c-fn">add</span>(ws);
-      ws.roomId = roomId;
-      <span class="c-cm">// 当第二个用户进房时，通知先在房里的用户担任 Caller 发起呼叫</span>
-      <span class="c-kw">if</span> (peers.size === <span class="c-num">2</span>) {
-        <span class="c-kw">const</span> [caller] = peers;
-        caller.<span class="c-fn">send</span>(JSON.<span class="c-fn">stringify</span>({ type: <span class="c-str">'peer-ready'</span> }));
+      <span class="c-kw">if</span> (membership.has(ws) || <span class="c-kw">typeof</span> joinId !== <span class="c-str">'string'</span> || joinId.length &gt; <span class="c-num">64</span> || !joinId || <span class="c-kw">typeof</span> roomId !== <span class="c-str">'string'</span> || !/^[\w-]{<span class="c-num">1</span>,<span class="c-num">64</span>}$/.test(roomId)) {
+        send(ws, { type: <span class="c-str">'error'</span>, payload: <span class="c-str">'重复入房或房间号无效'</span> });
+        <span class="c-kw">return</span>;
+      }
+      <span class="c-kw">const</span> room = rooms.get(roomId) ?? { peers: <span class="c-kw">new</span> Set(), callId: <span class="c-kw">null</span> };
+      <span class="c-kw">if</span> (room.peers.size &gt;= <span class="c-num">2</span>) {
+        send(ws, { type: <span class="c-str">'error'</span>, payload: <span class="c-str">'双人房已满'</span> });
+        <span class="c-kw">return</span>;
+      }
+      rooms.set(roomId, room);
+      room.peers.add(ws);
+      membership.set(ws, roomId);
+      attempts.set(ws, joinId);
+      send(ws, { type: <span class="c-str">'joined'</span>, roomId, joinId });
+      <span class="c-kw">if</span> (room.peers.size === <span class="c-num">2</span>) {
+        room.callId = randomUUID();
+        <span class="c-kw">const</span> [caller] = room.peers;
+        <span class="c-kw">for</span> (<span class="c-kw">const</span> peer <span class="c-kw">of</span> room.peers) {
+          send(peer, { type: <span class="c-str">'peer-ready'</span>, roomId, joinId: attempts.get(peer), callId: room.callId, payload: { isCaller: peer === caller } });
+        }
       }
       <span class="c-kw">return</span>;
     }
-
-    <span class="c-cm">// 其余消息（offer / answer / ice-candidate）直接转发给同房间对端</span>
-    <span class="c-kw">const</span> peers = rooms.<span class="c-fn">get</span>(roomId) || [];
-    <span class="c-kw">for</span> (<span class="c-kw">const</span> client <span class="c-kw">of</span> peers) {
-      <span class="c-kw">if</span> (client !== ws &amp;&amp; client.readyState === <span class="c-num">1</span>) {
-        client.<span class="c-fn">send</span>(JSON.<span class="c-fn">stringify</span>({ type, payload }));
-      }
+    <span class="c-kw">const</span> ownRoomId = membership.get(ws);
+    <span class="c-kw">const</span> room = rooms.get(ownRoomId);
+    <span class="c-kw">if</span> (type === <span class="c-str">'leave'</span> &amp;&amp; room &amp;&amp; roomId === ownRoomId &amp;&amp; joinId === attempts.get(ws)) { leave(ws); <span class="c-kw">return</span>; }
+    <span class="c-kw">if</span> (!room || roomId !== ownRoomId || !room.callId || callId !== room.callId || !relayTypes.has(type)) <span class="c-kw">return</span>;
+    <span class="c-kw">const</span> [caller] = room.peers;
+    <span class="c-cm">// 固定主叫方生成所有 Offer，包括 ICE Restart；被叫只能请求重启</span>
+    <span class="c-kw">if</span> ((type === <span class="c-str">'offer'</span> &amp;&amp; ws !== caller) || (type === <span class="c-str">'answer'</span> &amp;&amp; ws === caller) ||
+        (type === <span class="c-str">'restart-request'</span> &amp;&amp; ws === caller)) <span class="c-kw">return</span>;
+    <span class="c-kw">if</span> (type === <span class="c-str">'hangup'</span>) { leave(ws); <span class="c-kw">return</span>; }
+    <span class="c-kw">if</span> (!payload || <span class="c-kw">typeof</span> payload !== <span class="c-str">'object'</span>) <span class="c-kw">return</span>;
+    <span class="c-kw">if</span> (type === <span class="c-str">'offer'</span> || type === <span class="c-str">'answer'</span>) {
+      <span class="c-kw">if</span> (!Number.isSafeInteger(payload.revision) || payload.revision &lt; <span class="c-num">1</span> ||
+          payload.description?.type !== type || <span class="c-kw">typeof</span> payload.description.sdp !== <span class="c-str">'string'</span>) <span class="c-kw">return</span>;
+    }
+    <span class="c-kw">if</span> (type === <span class="c-str">'ice-candidate'</span> &amp;&amp; (!Number.isSafeInteger(payload.revision) || payload.revision &lt; <span class="c-num">1</span> ||
+        <span class="c-kw">typeof</span> payload.candidate?.candidate !== <span class="c-str">'string'</span> || <span class="c-kw">typeof</span> payload.candidate.usernameFragment !== <span class="c-str">'string'</span>)) <span class="c-kw">return</span>;
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> peer <span class="c-kw">of</span> room.peers) {
+      <span class="c-kw">if</span> (peer !== ws) send(peer, { type, roomId: ownRoomId, callId: room.callId, payload });
     }
   });
-
-  ws.<span class="c-fn">on</span>(<span class="c-str">'close'</span>, () =&gt; rooms.<span class="c-fn">get</span>(ws.roomId)?.<span class="c-fn">delete</span>(ws));
 });</code></pre>
     </div>
 
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
-      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 信令信道里实际只传递这 4 类轻量消息</div>
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 信令信道里实际只传递这些轻量消息</div>
       <ul style="margin:0; padding-left:18px; font-size:12.9px; line-height:1.7; color:var(--plop-ink-text);">
-        <li><strong><code>join / peer-ready</code>（房间匹配控制）：</strong>决定谁和谁配成一对，并指定其中一方担任主叫方（Caller）主动发起 <code>createOffer()</code>，避免两人同时发 Offer 撞车。</li>
-        <li><strong><code>offer</code>（主叫方的 SDP 能力名片）：</strong>主叫方生成自己的编解码与加密描述，设为本地描述（<code>setLocalDescription</code>）后发给被叫方。</li>
-        <li><strong><code>answer</code>（被叫方的 SDP 应答名片）：</strong>被叫方收下主叫方名片（<code>setRemoteDescription</code>），生成兼容的交集名片设为本地描述并回传给主叫方。</li>
-        <li><strong><code>ice-candidate</code>（增量网络候选路线）：</strong>双方浏览器在后台一边向 STUN/TURN 探测可用 IP:Port，一边触发 <code>onicecandidate</code> 通过信令发给对方，对方收到后调用 <code>addIceCandidate</code> 尝试打洞连通。</li>
+        <li><strong><code>join / joined / peer-ready</code>（配对控制）：</strong>双方先采集本地媒体再入房，请求附带唯一 <code>joinId</code>，服务端在入房确认与配对通知中原样回传，防止旧确认复活已取消的请求；服务端在凑齐两人后向双方发送相同 <code>callId</code>，并指定 <code>isCaller</code>。整个通话期间只有 Caller 发送 Offer，避免首次建连和 ICE Restart 的 Offer 冲突。</li>
+        <li><strong><code>offer / answer</code>（SDP 名片）：</strong>消息带 <code>roomId / callId</code>；<code>payload</code> 为 <code>{ revision, description }</code>，每次 Offer 递增协商版本，Answer 原样回传版本，防止旧应答串入新协商。</li>
+        <li><strong><code>restart-request / leave / hangup</code>：</strong>被叫请求 Caller 重启 ICE；主动退出发送 <code>leave</code>，服务端废弃整个配对并通知对端 <code>hangup</code>，异常断线也走相同清理流程。</li>
+        <li><strong><code>ice-candidate</code>（候选路线）：</strong><code>payload</code> 为 <code>{ revision, candidate }</code>，候选携带 <code>usernameFragment</code> 标识 ICE 凭证；接收方按协商版本暂存，并与远端 SDP 的 <code>ice-ufrag</code> 校验，避免重启前后的候选混用。</li>
       </ul>
     </div>
   </div>
@@ -83,7 +133,7 @@ wss.<span class="c-fn">on</span>(<span class="c-str">'connection'</span>, ws =&g
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 03.2 双人建连完整交互时序与数据通道用法</h3>
 
   <p>
-    把主叫方（Peer A）、WebSocket 信令服、STUN/TURN 节点与被叫方（Peer B）放在同一张时间轴上，就能看清整个呼叫建立的标准顺序：
+    下图按职责展开一次呼叫；实际 Trickle ICE 中，候选收集可与 Offer/Answer 交换交叠，双方都要做 ICE 检查，不能把图中分开的步骤理解为必须串行等待：
   </p>
 
   <figure style="margin:14px 0;">
@@ -117,10 +167,10 @@ wss.<span class="c-fn">on</span>(<span class="c-str">'connection'</span>, ws =&g
 
         <!-- Guard Label Masks & Texts (drawn AFTER lifelines, starting at x=132 well right of x=112..120 bar) -->
         <rect x="128" y="320" width="336" height="18" rx="4" fill="#FFF6E5" />
-        <text x="134" y="333" fill="#14226B" font-size="9.2" font-weight="800" font-family="ui-monospace, monospace">[分支 A · ICE 探测打洞成功：P2P 直连（约占 80%+ 流量）]</text>
+        <text x="134" y="333" fill="#14226B" font-size="9.2" font-weight="800" font-family="ui-monospace, monospace">[分支 A · ICE 探测打洞成功：P2P 直连（由连通性检查决定）]</text>
 
         <rect x="128" y="394" width="356" height="18" rx="4" fill="#FFF6E5" />
-        <text x="134" y="407" fill="#D2381E" font-size="9.2" font-weight="800" font-family="ui-monospace, monospace">[分支 B · 防火墙或对称型 NAT 拦截：自动切换 TURN 中继保底]</text>
+        <text x="134" y="407" fill="#D2381E" font-size="9.2" font-weight="800" font-family="ui-monospace, monospace">[分支 B · 直连不可达且已配置可用 TURN：选用中继候选]</text>
 
         <!-- Activation Bars -->
         <rect x="112" y="96" width="8" height="352" fill="#F6C445" stroke="#2848D8" stroke-width="1.4" />
@@ -168,7 +218,7 @@ wss.<span class="c-fn">on</span>(<span class="c-str">'connection'</span>, ws =&g
         <text x="440" y="285" fill="#2848D8" font-size="8.5" font-weight="800" font-family="ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">ADD CANDIDATE</text>
 
         <rect x="364" y="348" width="152" height="12" rx="3" fill="#FFF6E5" />
-        <text x="440" y="357" fill="#D2381E" font-size="8.5" font-weight="900" font-family="ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">7A. SRTP P2P MEDIA</text>
+        <text x="440" y="357" fill="#D2381E" font-size="8.5" font-weight="900" font-family="ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">7A. DTLS → SRTP MEDIA</text>
 
         <rect x="164" y="420" width="120" height="12" rx="3" fill="#FFF6E5" />
         <text x="224" y="429" fill="#1E7043" font-size="8.5" font-weight="800" font-family="ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">7B. TURN RELAY</text>
@@ -207,7 +257,7 @@ wss.<span class="c-fn">on</span>(<span class="c-str">'connection'</span>, ws =&g
   </figure>
 
   <p style="margin-top:14px;">
-    除了音视频轨道之外，<code>RTCPeerConnection</code> 还附带了一个非常实用的能力——<strong><code>RTCDataChannel</code>（端到端数据通道）</strong>。它复用已经打通的同一条 P2P 连接，让你像写 <code>WebSocket</code> 一样直接在两个浏览器之间收发任意 JSON 文本或二进制 <code>ArrayBuffer</code>（例如视频聊天时发送点赞爱心动效坐标、实时翻译双语字幕、点对点传文件）：
+    除了音视频轨道之外，<code>RTCPeerConnection</code> 还附带了一个非常实用的能力——<strong><code>RTCDataChannel</code>（端到端数据通道）</strong>。它复用同一个 RTCPeerConnection 的底层传输（也可能经 TURN），让你像写 <code>WebSocket</code> 一样直接在两个浏览器之间收发任意 JSON 文本或二进制 <code>ArrayBuffer</code>（例如视频聊天时发送点赞爱心动效坐标、实时翻译双语字幕、点对点传文件）：
   </p>
 
   <div class="plop-code-box">

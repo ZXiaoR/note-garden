@@ -142,22 +142,22 @@
           <td><strong>Mesh</strong></td>
           <td><code>N - 1</code> 路</td>
           <td><code>N - 1</code> 路</td>
-          <td><code>O(1)</code>（仅跑信令）</td>
-          <td>全房间连接数达 <code>O(N<sup>2</sup>)</code>，且最慢的一位弱网观众会通过拥塞反馈把发送端全局画质拉低；适合 <strong>1v1 视频匹配</strong>。</td>
+          <td>无媒体转发；信令随房间规模增长</td>
+          <td>全房间连接数达 <code>O(N<sup>2</sup>)</code>，且每条连接可独立反馈拥塞，但多路上行仍竞争本机带宽与编码资源；适合 <strong>1v1 视频匹配</strong>。</td>
         </tr>
         <tr>
           <td><strong>MCU</strong></td>
           <td><code>1</code> 路</td>
           <td><code>1</code> 路合成画面</td>
           <td>极高（全量解码 + GPU 拼图 + 重编码）</td>
-          <td>增加 <code>80~150ms</code> 转码延迟，且前端无法单独拖拽某个人的小窗或做声浪高亮；主要用于<strong>连麦 PK 旁路合流转推 CDN 直播与云端录制</strong>。</td>
+          <td>引入随编码器、分辨率与负载变化的转码延迟，前端无法直接拆开合成画面中的每一路原始视频；成员声浪仍可用额外元数据展示；主要用于<strong>连麦 PK 旁路合流转推 CDN 直播与云端录制</strong>。</td>
         </tr>
         <tr>
           <td><strong>SFU + Simulcast</strong></td>
-          <td><code>1</code> 组大小流<br><small>(约 1.35x 码率)</small></td>
+          <td><code>1</code> 组大小流<br><small>(总码率为各层之和)</small></td>
           <td><code>N - 1</code> 路按需分层流</td>
-          <td>极低（纯网络 I/O 改写 RTP 包头转发）</td>
-          <td>推流端通过 <code>sendEncodings: [{rid:'h'}, {rid:'m', scaleResolutionDownBy:2}, {rid:'l', scaleResolutionDownBy:4}]</code> 同时发高/中/低三层流；SFU 切层时向推流端发 PLI 请求目标层 <code>I 帧</code> 实现无花屏切换，是<strong>语聊房与多人派对的标准底座</strong>。</td>
+          <td>极低（无需媒体转码；仍有包处理、加密与带宽成本）</td>
+          <td>推流端可在 <code>addTransceiver</code> 的 <code>sendEncodings: [{rid:'h'}, {rid:'m', scaleResolutionDownBy:2}, {rid:'l', scaleResolutionDownBy:4}]</code> 中配置同时发高/中/低三层流；SFU 切换空间流时通常等待或用 PLI 请求目标流关键帧，并按解码依赖切换，是<strong>语聊房与多人派对的标准底座</strong>。</td>
         </tr>
       </tbody>
     </table>
@@ -172,49 +172,49 @@
 
   <div class="plop-callout info" style="margin-bottom:14px;">
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 分层编码与信令标准化演进（Simulcast / SVC / WHIP）：</strong><br>
-    • <strong>Simulcast（联播大小流）vs SVC（可伸缩视频编码，如 VP9-SVC / AV1-SVC）：</strong>Simulcast 独立编码高、中、低 3 条互不依赖的码流（总上行带宽约为单高清流的 <code>1.35x</code>），SFU 切层时必须等目标层的下一个 <code>I 帧</code>；而 SVC 在同一条码流内部划分为基础层（Base Layer）与增强层（Enhancement Layer），只多占约 <code>1.15x</code> 带宽且支持任意帧边界平滑剥离。<br>
-    • <strong>WHIP 与 WHEP 标准：</strong>IETF 制定的基于单次 <code>HTTP POST</code> 交换 SDP 的极简推流（WHIP）与拉流（WHEP）标准，正逐步替代传统 OBS 的 RTMP 推流，让直播推流到观看全链路进入亚秒级延迟。
+    • <strong>Simulcast vs SVC：</strong>Simulcast 同时发送多条独立编码，总码率等于各条码率之和，切换空间流通常需要目标流的关键帧。SVC 在码流内组织时间层/空间层及依赖关系；只能在符合相应 <code>scalabilityMode</code> 依赖规则的位置增减层，不能宣称任意帧均可无缝切层。两者都没有固定的 <code>1.35x / 1.15x</code> 带宽系数，需看编码配置与画质目标。参见 <a href="https://www.w3.org/TR/webrtc-svc/" target="_blank" rel="noopener">W3C SVC 分层依赖说明</a>。<br>
+    • <strong>WHIP 与 WHEP：</strong>WHIP 已发布为 <a href="https://www.rfc-editor.org/rfc/rfc9725.html" target="_blank" rel="noopener">RFC 9725</a>；WHEP 截至 2026-11-28 仍为 <a href="https://datatracker.ietf.org/doc/draft-ietf-wish-whep/" target="_blank" rel="noopener">IETF 草案</a>。它们用 HTTP 交换 SDP，媒体仍走 WebRTC；除首次 POST 外还涉及会话删除与可选 ICE 更新，实际延迟取决于整条媒体链路。
   </div>
 
   <details class="plop-drawer" id="qa-01" open>
     <summary><span class="plop-drawer-title">自测 1：两个人建立一次 WebRTC 通话，从点击呼叫到画面上屏经历了哪四个核心环节？</span></summary>
     <div class="drawer-body">
-      <p>① <strong>媒体采集与绑定</strong>：双方调用 <code>getUserMedia</code>（开启 3A 回声降噪与 <code>ideal</code> 约束）拿到音视频轨并通过 <code>addTrack</code> 注入 <code>RTCPeerConnection</code>；② <strong>信令交换 SDP 名片</strong>：主叫方 <code>createOffer → setLocalDescription</code> 经 WebSocket 发给被叫方，被叫方 <code>setRemoteDescription → createAnswer → setLocalDescription</code> 回传，敲定编解码器（Opus / H.264）、<code>BUNDLE</code> 单口复用与 <code>DTLS</code> 证书指纹；③ <strong>Trickle ICE 地址穿透</strong>：双方并行向 STUN/TURN 收集 <code>host / srflx / relay</code> 三类候选增量互发，在远端 SDP 设置完成前收到的候选先暂存进队列再调用 <code>addIceCandidate</code>，ICE 按优先级选出最优连通对；④ <strong>加密传输与上屏</strong>：完成 DTLS 握手导出对称密钥，SRTP 加密媒体流送达触发对端 <code>ontrack</code>，挂载到带 <code>autoplay playsinline</code> 的 <code>&lt;video&gt;</code> 渲染首帧。</p>
+      <p>① <strong>媒体采集与绑定</strong>：双方调用 <code>getUserMedia</code>（开启 3A 回声降噪与 <code>ideal</code> 约束）拿到音视频轨并通过 <code>addTrack</code> 注入 <code>RTCPeerConnection</code>；② <strong>信令交换 SDP 名片</strong>：主叫方 <code>createOffer → setLocalDescription</code> 经 WebSocket 发给被叫方，被叫方 <code>setRemoteDescription → createAnswer → setLocalDescription</code> 回传，敲定编解码器（Opus / H.264）、<code>BUNDLE</code> 单口复用与 <code>DTLS</code> 证书指纹；③ <strong>Trickle ICE 地址穿透</strong>：双方并行向 STUN/TURN 收集 <code>host / srflx / relay</code> 三类候选增量互发，在远端 SDP 设置完成前收到的候选先暂存进队列再调用 <code>addIceCandidate</code>，ICE 按优先级选出最优连通对；④ <strong>加密传输与上屏</strong>：完成 DTLS 握手导出对称密钥，SRTP 传送加密媒体；远端设置 SDP 时即可触发 <code>ontrack</code>，该事件不保证首个媒体包或画面已经到达，挂载到带 <code>autoplay playsinline</code> 的 <code>&lt;video&gt;</code> 渲染首帧。</p>
     </div>
   </details>
 
   <details class="plop-drawer" id="qa-02">
     <summary><span class="plop-drawer-title">自测 2：既然免费的 STUN 服务器就能查出公网 IP:Port，为什么生产环境还必须部署 TURN？</span></summary>
     <div class="drawer-body">
-      <p>STUN 只能反射出「客户端访问 STUN 服务器那一刻路由器分配的公网 <code>IP:Port</code>」。在家庭锥形 NAT 下，访问任何外部主机都复用同一个出口端口，对端直接往该端口发包即可打通 P2P；但在<strong>对称型 NAT（Symmetric NAT，广泛存在于 4G/5G 移动运营商网关与企业防火墙）</strong>下，路由器采用「目标 <code>IP:Port</code> 一变就重新分配新外部端口」策略——客户端转头连接对端 Peer B 时出口已变成全新端口，刚才通过 STUN 查到并告知对端的旧端口完全失效，且入站防火墙会丢弃陌生包。这部分约占真实线上流量的 <code>15% ~ 20%</code>，必须依靠拥有固定公网地址的 <code>TURN</code>（及 443 端口 <code>TURNS</code>）双向中继才能把接通率推向 <code>99%+</code>。</p>
+      <p>STUN 返回的是访问该服务器时观察到的公网地址。端点相关映射可能使访问另一个目标时使用不同映射，配合对端过滤策略时容易导致候选不可达；锥形 NAT 也不等于无需 ICE 检查即可接通。ICE 还可能发现 prflx 等路径，最终不能只凭 NAT 类型断言结果。工程上部署 TURN（必要时提供 TCP/TLS 443）作为中继兜底，接通率和中继比例应由真实地区、运营商与终端数据测量，不能套用固定 15%~20% 或保证 99%+。</p>
     </div>
   </details>
 
   <details class="plop-drawer" id="qa-03">
     <summary><span class="plop-drawer-title">自测 3：高丢包、高抖动的跨国弱网下，WebRTC 底层靠哪些协同机制保证声音不断、画面不花屏？</span></summary>
     <div class="drawer-body">
-      <p>① 传输层基于 <strong>UDP</strong> 规避 TCP 丢单包阻塞后续所有新帧的队头阻塞；② 接收端维护自适应 <strong>JitterBuffer</strong> 吸收延迟抖动并按序列号重排乱序包；③ 丢包恢复按延迟分级——低 RTT 走 <strong>RTCP NACK</strong> 精准重传丢失包，跨洲高 RTT 或随机丢包走 <strong>FEC 前向纠错</strong>冗余包零等待恢复，参考帧损坏时发 <strong>PLI</strong> 请求编码器立即插入完整 <code>I 帧</code> 消除花屏；④ 发送端运行 <strong>GCC 拥塞控制</strong>，基于 <code>TWCC</code> 到达时间梯度提前感知路由器排队并下调视频码率与分辨率，极端弱网下严格执行「保 Opus 音频、降视频画质」。</p>
+      <p>① 传输层基于 <strong>UDP</strong> 规避 TCP 丢单包阻塞后续所有新帧的队头阻塞；② 接收端维护自适应 <strong>JitterBuffer</strong> 吸收延迟抖动并按序列号重排乱序包；③ 丢包恢复按延迟分级——低 RTT 走 <strong>RTCP NACK</strong> 精准重传丢失包，跨洲高 RTT 或随机丢包走 <strong>FEC 前向纠错</strong>冗余信息到齐后无需重传往返即可恢复，参考帧损坏时发 <strong>PLI</strong> 请求编码器刷新参考帧，以恢复解码；④ 发送端运行 <strong>GCC 拥塞控制</strong>，基于 <code>TWCC</code> 到达时间梯度提前感知路由器排队并下调视频码率与分辨率，极端弱网下严格执行「保 Opus 音频、降视频画质」。</p>
     </div>
   </details>
 
   <details class="plop-drawer" id="qa-04">
-    <summary><span class="plop-drawer-title">自测 4：从 1v1 视频匹配扩展到 8 人视频派对房，为什么不能继续 P2P？SFU 与 MCU 如何取舍？</span></summary>
+    <summary><span class="plop-drawer-title">自测 4：从 1v1 视频匹配扩展到 8 人视频派对房，为什么通常转向 SFU？SFU 与 MCU 如何取舍？</span></summary>
     <div class="drawer-body">
-      <p>8 人若用 P2P Mesh 全互联，每部手机需同时编码上行推送 <code>7</code> 路视频并解码下行 <code>7</code> 路视频，移动端上行带宽瞬间打满且严重发热掉帧。多人互动房间主流选 <strong>SFU + Simulcast 三层大小流</strong>：推流端只需向 SFU 发送一次（含 720p/360p/180p 层），SFU 不做耗费 CPU 的解码重编码，只做零转码路由分发——主讲大屏发高清层，九宫格小窗或 4G 弱网观众只发 180p 小流，延迟低且前端 Vue 组件可自由定制每个麦位的 UI 挂件；而 <strong>MCU</strong> 在服务端混流重编码算力昂贵，通常仅用于将主播 PK 画面旁路合成为单路流转推给 CDN 供场外数万观众看单向直播或云端录制留存。</p>
+      <p>8 人若用 P2P Mesh 全互联，每部手机需向不同对端上行发送 <code>7</code> 路视频并解码下行 <code>7</code> 路视频，移动端上行带宽瞬间打满且严重发热掉帧。多人互动房间主流选 <strong>SFU + Simulcast 三层大小流</strong>：推流端只连接 SFU，但 Simulcast 仍同时上传多层编码（例如 720p/360p/180p），SFU 不做耗费 CPU 的解码重编码，只做零转码路由分发——主讲大屏发高清层，九宫格小窗或 4G 弱网观众只发 180p 小流，延迟低且前端 Vue 组件可自由定制每个麦位的 UI 挂件；而 <strong>MCU</strong> 在服务端混流重编码算力昂贵，通常仅用于将主播 PK 画面旁路合成为单路流转推给 CDN 供场外数万观众看单向直播或云端录制留存。</p>
     </div>
   </details>
 
   <details class="plop-drawer" id="qa-05">
     <summary><span class="plop-drawer-title">自测 5：在 Vue 3 与移动端 H5 中开发实时视频组件，有哪些关键的前端工程规范？</span></summary>
     <div class="drawer-body">
-      <p>① <strong>响应式代理隔离</strong>：<code>RTCPeerConnection</code> 与 <code>MediaStream</code> 必须用 <code>shallowRef</code> 持有，避免 Vue 深层 Proxy 破坏原生内部插槽；② <strong>ICE 候选时序队列</strong>：<code>setRemoteDescription</code> 完成前到达的 <code>ice-candidate</code> 先缓存进数组，完成后再批量冲刷防 <code>InvalidStateError</code>；③ <strong>移动端播放器规范</strong>：本机预览必加 <code>muted</code> 防啸叫，所有 <code>&lt;video&gt;</code> 必加 <code>playsinline</code> 防 iOS 全屏劫持，并捕获 <code>play()</code> 的 <code>NotAllowedError</code> 引导用户轻触解锁声音；④ <strong>1v1 连续切人优化</strong>：换人时复用已开启的本地 <code>MediaStream</code> 仅重建 <code>RTCPeerConnection</code>，消除每次唤醒硬件镜头的半秒黑屏；⑤ <strong>生命周期防泄漏</strong>：组件卸载时清理统计定时器、调用 <code>pc.close()</code> 并遍历执行 <code>track.stop()</code> 熄灭摄像头指示灯。</p>
+      <p>① <strong>响应式代理隔离</strong>：<code>RTCPeerConnection</code> 与 <code>MediaStream</code> 可用 <code>shallowRef</code> 持有，表达 UI 只跟踪引用变化；Vue 本身也会跳过不支持代理的原生类型；② <strong>ICE 候选时序队列</strong>：<code>setRemoteDescription</code> 完成前到达的 <code>ice-candidate</code> 先缓存进数组，完成后再批量冲刷防 <code>InvalidStateError</code>；③ <strong>移动端播放器规范</strong>：本机预览必加 <code>muted</code> 防啸叫，所有 <code>&lt;video&gt;</code> 必加 <code>playsinline</code> 防 iOS 全屏劫持，并捕获 <code>play()</code> 的 <code>NotAllowedError</code> 引导用户轻触解锁声音；④ <strong>1v1 连续切人优化</strong>：换人时复用已开启的本地 <code>MediaStream</code> 仅重建 <code>RTCPeerConnection</code>，减少重复唤醒硬件的等待，并按 callId 隔离旧消息与异步任务；⑤ <strong>生命周期防泄漏</strong>：组件卸载时清理统计定时器、调用 <code>pc.close()</code> 并遍历执行 <code>track.stop()</code> 熄灭摄像头指示灯。</p>
     </div>
   </details>
 
   <details class="plop-drawer" id="qa-06">
     <summary><span class="plop-drawer-title">自测 6：为什么实时 AI 语音对话与数字人系统普遍采用 WebRTC 替代 WebSocket 传输音频？</span></summary>
     <div class="drawer-body">
-      <p>传统「前端切片录音发 WebSocket → 后端 ASR → LLM → TTS 切片回传播放」方案存在三大短板：链路串行延迟常超 <code>1.5~3s</code>、跨国 TCP 丢包易卡顿、且前端用普通 <code>AudioContext</code> 播放 TTS 时缺少与麦克风联动的硬件级 <strong>AEC 回声消除</strong>（AI 说话声极易被手机麦克风录回去误触发打断）。改用 <strong>WebRTC（如 OpenAI Realtime API / LiveKit Agents）</strong>后，语音走原生 SRTP 音频轨直接获得浏览器内置的 Opus 编码、JitterBuffer 与 3A 回声消除，同时复用同一连接里的 <code>RTCDataChannel</code> 毫秒级同步实时字幕、Function Calling 工具调用与服务端 <code>VAD</code> 插话打断指令，端到端响应可压进 <code>300~500ms</code>。</p>
+      <p>WebRTC 适合浏览器实时语音，因为它提供采集、编码、抖动缓冲、拥塞控制和媒体播放管线。WebSocket 也可实现流式 AI 音频，服务端集成中仍常用；回声消除取决于浏览器/系统与播放路径，并非 WebRTC 独占的硬件能力。字幕、工具调用和 VAD 事件可走 DataChannel 或其他信令，具体看服务端协议。模型推理、工具耗时与网络共同决定端到端延迟，不能承诺更换协议就达到 300~500ms。</p>
     </div>
   </details>
 </div>
