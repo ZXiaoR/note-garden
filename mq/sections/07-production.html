@@ -45,7 +45,7 @@
         <tr>
           <td><strong>④ 消息保留策略</strong><br><code>retention.ms</code><br><code>retention.bytes</code></td>
           <td>时间与容量<strong>双阈值兜底（两者为 OR 或关系，任一先到达即按整段最老已关闭 <code>Segment</code> 清理）</strong>：<br>• <strong>按时间</strong>：<code>retention.ms</code>（默认 <code>7 天</code>；高频埋点日志常设 <code>24~72h</code>）；<br>• <strong>按单分区容量</strong>：<code>retention.bytes</code>（默认 <code>-1</code> 不限容量，生产建议按磁盘预算显式设上限，如 <code>10~50 GiB</code>）。</td>
-          <td><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 两个常见误区：① 只设 <code>7 天</code> 没设 <code>retention.bytes</code>，突发十倍洪峰直接把 Broker 磁盘写满宕机；② <strong>误把 <code>retention.bytes</code> 当成整个 Topic 的总容量</strong>——它限制的是<strong>单个 Partition</strong> 的上限，若设 <code>10 GiB</code>、<code>12</code> 分区、<code>3</code> 副本，全集群最高会占 <code>10 × 12 × 3 = 360 GiB</code>。</td>
+          <td><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 两个常见误区：① 只设 <code>7 天</code> 没设 <code>retention.bytes</code>，突发十倍洪峰直接把 Broker 磁盘写满宕机；② <strong>误把 <code>retention.bytes</code> 当成整个 Topic 的总容量</strong>——它限制的是<strong>单个 Partition</strong> 的上限，若设 <code>10 GiB</code>、<code>12</code> 分区、<code>3</code> 副本，仅保留日志数据的容量预算约为 <code>10 × 12 × 3 = 360 GiB</code>，还需加活跃段、索引、清理延迟与迁移副本余量；该参数不是硬磁盘配额。</td>
         </tr>
       </tbody>
     </table>
@@ -96,42 +96,20 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 07.3 消费超时与被踢出消费组（<code>max.poll.interval.ms</code>）</h3>
 
   <p>
-    线上最隐蔽的一类故障是：消费者进程明明活得好好的、CPU 和内存都很正常，却每隔几分钟就被踢出消费组触发 <strong><code>Rebalance</code>（分区重平衡）</strong>，交出分区后未提交的消息又被别的实例拉去重跑一遍，陷入「越重跑越慢、越慢越被踢」的死循环。根源在于没分清 Kafka 的两个超时时钟：
+    排查重平衡前，先核对客户端版本和消费协议。下面的 Java 参数针对 Kafka 3.8/4.0 的经典消费组；Kafka 4.0 新 consumer 协议的分配与心跳配置另有差异。本文 Go 示例使用 kafka-go v0.4.47，不能照搬 Java 的 poll 超时、静态成员和协作分配器设置。
   </p>
-
   <div class="table-wrap" style="margin-bottom:12px;">
     <table class="plop-table">
-      <thead>
-        <tr>
-          <th style="width:28%">超时参数 / 调优项</th>
-          <th style="width:28%">典型默认值</th>
-          <th>监控什么 &amp; 生产怎么配才不会被误踢</th>
-        </tr>
-      </thead>
+      <thead><tr><th>机制 / 客户端</th><th>默认或适用范围</th><th>排查与调优</th></tr></thead>
       <tbody>
-        <tr>
-          <td><strong>① 消费处理最大间隔</strong><br><code>max.poll.interval.ms</code><br>配合 <code>max.poll.records</code></td>
-          <td>间隔 <code>5 分钟</code><br>单批 <code>500 条</code></td>
-          <td><strong>最常见的被踢元凶！</strong>它衡量「两次拉取请求之间的最大业务处理耗时」。假如一次拉了 500 条，下游外部接口变慢每条花 0.7 秒，共跑了 350 秒（超 5 分钟），Broker 就判定消费协程卡死直接踢人！<br><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> <strong>调优：调小单批条数（<code>50~100</code>）、给下游 HTTP/SQL 设严格超时（如 <code>3s</code>），长耗时导出任务将间隔调大至 <code>15~30 分钟</code>。</strong></td>
-        </tr>
-        <tr>
-          <td><strong>② 进程存活心跳超时</strong><br><code>session.timeout.ms</code><br><code>heartbeat.interval.ms</code></td>
-          <td>会话 <code>45s</code><br>心跳 <code>3s</code></td>
-          <td>由客户端后台独立心跳线程定时发送，专门检测机器宕机或网络中断。保持 <code>heartbeat &lt;= 1/3 * session.timeout</code> 即可，切勿把 <code>session.timeout.ms</code> 改得过小（如 <code>6s</code>），否则轻微网络抖动就会误踢。</td>
-        </tr>
-        <tr>
-          <td><strong>③ 静态成员资格</strong><br><code>group.instance.id</code></td>
-          <td>默认未开启</td>
-          <td>K8s 容器滚动发版重启时，若给每个 Pod 配置固定的 <code>group.instance.id</code>，只要新容器在 <code>session.timeout.ms</code> 内启动连回，Broker 直接把原分区还给它，<strong>发版全程零无谓重平衡</strong>。</td>
-        </tr>
-        <tr>
-          <td><strong>④ 增量协作重平衡策略</strong><br><code>CooperativeStickyAssignor</code></td>
-          <td>旧版默认 Eager 全量回收</td>
-          <td>使用支持协作重平衡的客户端策略时，扩缩容只迁移变动的那一两个分区，其余未变动分区不中断消费。</td>
-        </tr>
+        <tr><td><strong>Java 经典消费者</strong><br><code>max.poll.interval.ms</code> / <code>max.poll.records</code></td><td>5 分钟 / 500 条</td><td>约束应用两次 <code>poll()</code> 调用间隔，不等于两次网络 Fetch 间隔。动态成员超时后客户端离组并触发重平衡；静态成员的重新分配还可能等待 session 超时。调小批量、给 HTTP/SQL 设截止时间，必要时按耗时预算调大 poll 间隔；Pause 期间仍需 poll。</td></tr>
+        <tr><td><strong>kafka-go v0.4.47</strong><br><code>HeartbeatInterval</code> / <code>SessionTimeout</code></td><td>3 秒 / 30 秒</td><td>心跳在后台独立运行，没有 <code>max.poll.interval.ms</code> 或 <code>max.poll.records</code> 对应配置。业务处理超过 5 分钟本身不会按 Java 规则被踢出组。应查心跳失败、成员变动、进程重启和协调器日志；长任务设置业务 context 截止时间，持久化任务进度并确保幂等。<code>RebalanceTimeout</code> 是入组等待预算，不能当作业务执行上限。</td></tr>
+        <tr><td><strong>Java 经典消费者心跳</strong><br><code>session.timeout.ms</code> / <code>heartbeat.interval.ms</code></td><td>45 秒 / 3 秒</td><td>用来检测存活，不能用调大会话超时解决所有慢业务问题。心跳间隔通常不超过会话超时的 1/3；以部署版本和 Broker 允许范围为准。</td></tr>
+        <tr><td><strong>静态成员与协作分配</strong><br><code>group.instance.id</code> / <code>CooperativeStickyAssignor</code></td><td>需客户端与协议支持</td><td>Java 经典消费者可在稳定且唯一的实例 ID、兼容组配置下减少重启重分配；协作策略可减少不必要的分区撤销，但并非保证全程零停顿。kafka-go v0.4.47 的 Reader 不提供这两项对应能力；不可仅把 Java 参数名复制进 Go 配置。</td></tr>
       </tbody>
     </table>
   </div>
+  <p style="font-size:13px;">参数依据：<a href="https://github.com/segmentio/kafka-go/blob/v0.4.47/reader.go">kafka-go ReaderConfig</a>、<a href="https://github.com/segmentio/kafka-go/blob/v0.4.47/consumergroup.go">独立心跳与默认值</a>、<a href="https://kafka.apache.org/38/generated/consumer_config.html">Kafka 3.8 Java 消费配置</a>。</p>
 
   <p style="font-size:13px; color:var(--plop-ink-soft); margin:0;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong><code>GroupCoordinator</code> 与客户端班长（Consumer Leader）是怎么通过两阶段握手完成分区重新分配的？为什么传统重平衡会导致全组消费停顿（STW）？详见 <a href="principles.html#rebalance">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 05 Rebalance 原理》</a>。
@@ -159,7 +137,7 @@
       <ol style="margin:0; padding-left:18px;">
         <li><strong><code>Consumer Lag</code>（消费积压量与持续时长）</strong>：不仅看绝对条数，更要看「连续 5 分钟只涨不降」告警。</li>
         <li><strong><code>Producer Error Rate</code>（生产发送失败率）</strong>：大于 <code>0</code> 立即告警，排查网络、磁盘满或 <code>min.isr</code> 不足。</li>
-        <li><strong><code>Consume Latency P99</code>（单条消费耗时）</strong>：识别下游慢 SQL/慢接口，提前防超时踢出组。</li>
+        <li><strong><code>Consume Latency P99</code>（单条消费耗时）</strong>：识别慢 SQL/慢接口与业务处理超时；Java 客户端还需结合 poll 间隔判断成员失效风险。</li>
         <li><strong><code>Rebalance Rate</code>（消费组重平衡次数）</strong>：非发版期间重平衡次数突增，说明存在慢消费被踢或容器反复重启。</li>
         <li><strong><code>DLQ Message Count</code>（死信队列新增条数）</strong>：<strong>只要 <code>&gt; 0</code> 立即发即时通讯告警</strong>，当天人工介入排查修复。</li>
         <li><strong><code>ISR</code> 扩缩抖动与副本同步状态</strong>：盯紧 Broker 侧 <code>UnderReplicatedPartitions</code>（未同步分区数 <code>&gt; 0</code>）、<code>OfflinePartitionsCount</code>（离线无主分区 <code>&gt; 0</code>）及 <code>IsrShrinksPerSec</code> / <code>IsrExpandsPerSec</code>（<code>ISR</code> 频繁缩扩说明磁盘 I/O、GC 或网络异常，一旦跌破 <code>min.insync.replicas</code> 会直接阻断 <code>acks=all</code> 写入）。</li>
@@ -184,7 +162,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">3. 监控报警某消费组非发版时段每小时触发十几次 Rebalance，看服务器内存和网络都很平稳，第一步该怀疑什么？</span></summary>
     <div class="drawer-body">
-      <p>第一步看消费单批耗时是否超过了 <code>max.poll.interval.ms</code>（默认 5 分钟）。比如代码里调了一个没设超时时间的第三方 HTTP 接口，偶发卡住几分钟导致未能按时发起下一轮拉取，被 Coordinator 判定假死踢出消费组。</p>
+      <p>先查客户端版本、成员退出原因与协调器日志。Java 经典消费者检查两次 poll 间隔是否超过 <code>max.poll.interval.ms</code>，再查慢 HTTP/SQL；kafka-go v0.4.47 则检查后台心跳、网络、进程重启和成员变化，不能从“每 5 分钟一次”直接推断为 poll 超时。业务慢但心跳正常时可能只是积压，仍需截止时间和幂等。</p>
     </div>
   </details>
 </div>

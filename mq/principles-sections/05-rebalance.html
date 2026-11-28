@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    当满足三类触发条件之一（<strong>① 组内成员数量变化；② 订阅 Topic 的分区数增加；③ 正则订阅匹配到新 Topic</strong>）时，负责该消费组的服务端协调者 <code>GroupCoordinator</code> 就会组织全组执行以下四步协议：
+    以下 JoinGroup/SyncGroup 与客户端分配流程针对经典消费组协议；Kafka 4.0 新 consumer 协议采用不同的服务端协调/分配流程，不能混用。经典协议下，当满足三类触发条件之一（<strong>① 组内成员数量变化；② 订阅 Topic 的分区数增加；③ 正则订阅匹配到新 Topic</strong>）时，负责该消费组的服务端协调者 <code>GroupCoordinator</code> 就会组织全组执行以下四步协议：
   </p>
 
   <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:10px; margin:12px 0;">
@@ -49,16 +49,18 @@
 <!-- 05.2 · 增量协作式重平衡原理 -->
 <div class="wb-card" id="coop-sticky" style="background:var(--plop-paper);">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.2 · 无停顿重平衡：CooperativeStickyAssignor 两小步增量剥离机制</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.2 · 减少停顿的重平衡：CooperativeStickyAssignor 两小步增量剥离机制</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.2 增量协作式重平衡是如何消除全局 STW 的 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
 
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#rebalance-tuning">实战篇 07.3 调优项 ④</a> —— 开启 <code>CooperativeStickyAssignor</code> 后，新扩容一台消费者 C3 时，原本正在消费 P0～P5 的 C1、C2 是怎么做到不中断消费就把分区让出一部分的？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#rebalance-tuning">实战篇 07.3 调优项 ④</a> —— 开启 <code>CooperativeStickyAssignor</code> 后，新扩容一台消费者 C3 时，原本正在消费 P0～P5 的 C1、C2 是怎么减少无关分区撤销并让出部分分区的？
   </p>
 
   <p style="font-size:13.3px; margin-bottom:0;">
     Kafka 2.4+ 引入并在 3.x 成熟的<strong>增量协作协议（Incremental Cooperative Rebalancing）</strong>把原来粗暴的“全员没收重分”拆成了<strong>两轮极轻量的协商</strong>：<br>
-    1. <strong>第一轮重平衡（不没收任何分区，只通知需出让的差集）</strong>：假设 C1 拿着 <code>[P0, P1, P2]</code>，C2 拿着 <code>[P3, P4, P5]</code>，此时新节点 C3 加入。第一轮 <code>JoinGroup</code> 时 C1、C2 <strong>保留各自全部分区继续正常消费</strong>；班长算出粘性新方案后，只通知 C1 放弃 <code>P2</code>、通知 C2 放弃 <code>P5</code>。<br>
-    2. <strong>第二轮重平衡（仅交接被剥离的那两个分区）</strong>：C1 和 C2 提交完 <code>P2</code>、<code>P5</code> 的 Offset 并释放它们后立刻触发第二轮轻量同步，将闲置出来的 <code>[P2, P5]</code> 正式分配给新成员 C3——<strong>在此期间未发生迁移的 <code>P0, P1, P3, P4</code> 四个分区无需暂停拉取</strong>，避免了传统 Eager 模式下的全组停顿。
+    1. <strong>第一轮重平衡（不没收任何分区，只通知需出让的差集）</strong>：假设 C1 拿着 <code>[P0, P1, P2]</code>，C2 拿着 <code>[P3, P4, P5]</code>，此时新节点 C3 加入。第一轮 <code>JoinGroup</code> 时 C1、C2 <strong>保留各自全部分区所有权，无需先全量撤销</strong>；班长算出粘性新方案后，只通知 C1 放弃 <code>P2</code>、通知 C2 放弃 <code>P5</code>。<br>
+    2. <strong>第二轮重平衡（仅交接被剥离的那两个分区）</strong>：C1 和 C2 提交完 <code>P2</code>、<code>P5</code> 的 Offset 并释放它们后立刻触发第二轮轻量同步，将闲置出来的 <code>[P2, P5]</code> 正式分配给新成员 C3——<strong>在此期间未发生迁移的 <code>P0, P1, P3, P4</code> 四个分区无需撤销后重新分配</strong>，避免了传统 Eager 模式下的全组停顿。
   </p>
 </div>
+
+<p style="font-size:12.5px;">协作重平衡减少的是不必要的分区撤销与恢复成本；经典 Java 客户端在 Join/Sync 协商时仍可能暂停应用交付，并非任意时刻都零停顿。具体迁移轮数和暂停时长取决于成员变化与客户端实现。</p>

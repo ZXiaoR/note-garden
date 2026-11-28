@@ -1,14 +1,14 @@
 <!-- ====================================================================
-     PART 08: 综合场景自测 · 一条消息的 7 步一生、10 道排障题与 15 题速记
+     PART 08: 综合场景自测 · 一条消息的 7 步一生、14 道排障题与 15 题速记
      ==================================================================== -->
 <div class="wb-sec-header pink" id="quiz">
   <span class="wb-sec-num">08</span>
-  <span class="wb-sec-title">综合场景自测：一条消息的 7 步一生、10 道排障题与 15 题速记</span>
+  <span class="wb-sec-title">综合场景自测：一条消息的 7 步一生、14 道排障题与 15 题速记</span>
   <span class="plop-tag tomato">7-STEP LIFECYCLE · SCENARIO TROUBLESHOOTING · CHEAT SHEET</span>
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 怎么用本章复习：</strong>先跟着 08.1 在脑中把一条订单消息从诞生到清理的全链路过一遍；再合上前面章节做 08.2 的 10 道线上排障与方案设计题（先自己想排查顺序，再点开核对）。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 怎么用本章复习：</strong>先跟着 08.1 在脑中把一条订单消息从诞生到清理的全链路过一遍；再合上前面章节做 08.2 的 14 道线上排障与方案设计题（先自己想排查顺序，再点开核对）。
 </div>
 
 <!-- 08.1 · 一条消息的 7 步完整一生（保留并更新互链锚点） -->
@@ -19,10 +19,10 @@
 
   <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:12px; padding:14px; display:grid; gap:9px; font-size:13.2px; line-height:1.58;">
     <div style="background:var(--plop-mustard); border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
-      <strong>Step 1 · 本地事务与生产路由（<a href="#sc-tx">03.5</a> / <a href="#partition-order">05.1</a>）：</strong>订单服务通过本地消息表确保订单与待发事件原子落库，Producer 指定业务键 <code>Key = "ORD_1001"</code> 哈希锁定目标分区 <code>Partition-2</code>（保同单有序），以 <code>acks=all</code> 发送。
+      <strong>Step 1 · 本地事务与生产路由（<a href="#sc-tx">03.5</a> / <a href="#partition-order">05.1</a>）：</strong>订单服务通过本地消息表确保订单与待发事件原子落库，Producer 指定业务键 <code>Key = "ORD_1001"</code> 哈希锁定目标分区 <code>Partition-2</code>（固定分区数且同单发布串行时保序），以 <code>acks=all</code> 发送。多 Relay 的 SKIP LOCKED 不自动保证同单发布顺序，需按业务键串行投递。
     </div>
     <div style="background:#FFFFFF; border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
-      <strong>Step 2 · Broker 幂等判重与顺序写页缓存（<a href="principles.html#eos">原理篇 01</a> / <a href="principles.html#fast">03.1</a>）：</strong><code>Partition-2</code> 的 Leader 副本校验序列号无重复后，将消息批次顺序追加写入当前活跃日志段对应的操作系统 <code>PageCache</code>，并更新稀疏偏移量索引。
+      <strong>Step 2 · Broker 幂等判重与顺序写页缓存（<a href="principles.html#eos">原理篇 01</a> / <a href="principles.html#fast">03.1</a>）：</strong><code>Partition-2</code> 的 Leader 副本在客户端支持并开启幂等生产时校验序列号（本文 kafka-go Writer 不自动提供该保障），再将消息批次顺序追加写入当前活跃日志段对应的操作系统 <code>PageCache</code>，并更新稀疏偏移量索引。
     </div>
     <div style="background:var(--plop-periwinkle); border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
       <strong>Step 3 · 多副本同步与高水位推进（<a href="#lost">04.1</a> / <a href="principles.html#isr">原理篇 04</a>）：</strong>Leader 先校验当前 <code>ISR</code> 同步副本数满足最低门槛 <code>min.insync.replicas &gt;= 2</code>（否则直接拒写抛错），随后等待<strong>当前 <code>ISR</code> 全体成员</strong>拉取该消息落入各自内存后，推进高水位 <code>HW</code> 并向 <code>acks=all</code> 的 Producer 返回确认成功，消息正式对消费者可见。
@@ -31,10 +31,10 @@
       <strong>Step 4 · 长轮询拉取与零拷贝传输（<a href="#sc-fanout">03.1</a> / <a href="principles.html#push-pull">原理篇 00</a> / <a href="principles.html#fast">03.1</a>）：</strong>发券组与短信组各自负责 <code>Partition-2</code> 的消费者实例通过长轮询拉取；Broker 调用 <code>sendfile</code> 零拷贝将页缓存字节流直推网卡。
     </div>
     <div style="background:#FFFFFF; border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
-      <strong>Step 5 · 消费端幂等校验与业务执行（<a href="#idempotent">04.2</a> / <a href="#partition-order">05.1</a>）：</strong>消费者拿到消息后，先凭 <code>eventId</code> 或 <code>orderNo</code> 经数据库唯一索引 / 状态机条件更新完成幂等防重，再串行执行发券或改状态逻辑。
+      <strong>Step 5 · 消费端幂等校验与业务执行（<a href="#idempotent">04.2</a> / <a href="#partition-order">05.1</a>）：</strong>消费者拿到消息后，凭 <code>eventId</code> 或业务唯一键做防重，将“防重记录 + 发券/积分修改”置于同一个本地事务；调用外部网关则依赖其明确承诺的幂等契约。
     </div>
     <div style="background:var(--plop-mustard); border:1.8px solid var(--plop-ink); border-radius:9px; padding:9px 13px;">
-      <strong>Step 6 · 手动提交 Offset 与异常死信兜底（<a href="#sc-dlq">03.7</a> / <a href="#lost">04.1</a>）：</strong>业务落库成功后手动提交 Offset 到内部 <code>__consumer_offsets</code>；若连续退避重试超限仍报错，则转入 <code>.dlq</code> 死信队列触发告警并放行后续消息。
+      <strong>Step 6 · 手动提交 Offset 与异常死信兜底（<a href="#sc-dlq">03.7</a> / <a href="#lost">04.1</a>）：</strong>业务落库成功后手动提交 Offset 到内部 <code>__consumer_offsets</code>；若连续退避重试超限仍报错，非强顺序场景可先可靠转入 <code>.dlq</code> 再提交并告警；强顺序场景按 05.1 停止重读，或使用完整的同单隔离机制，不能直接跳过。
     </div>
     <div style="background:#F8FAFC; border:1.8px dashed var(--plop-ink); border-radius:9px; padding:9px 13px;">
       <strong>Step 7 · 历史回溯与分段过期回收（<a href="#backlog">05.2</a> / <a href="#prod-topic">07.1</a> / <a href="principles.html#store">原理篇 03.2</a>）：</strong>保留期内随时支持按时间重置 Offset 回溯重跑；触发时间阈值 <code>retention.ms</code>（默认 7 天）或单分区容量阈值 <code>retention.bytes</code> 任一上限后，按整段旧 <code>Segment</code> 文件 <code>O(1)</code> 物理删除回收磁盘。
@@ -42,11 +42,11 @@
   </div>
 </div>
 
-<!-- 08.2 · 综合场景自测 10 题（答案默认折叠） -->
+<!-- 08.2 · 综合场景自测 14 题（答案默认折叠） -->
 <div class="wb-card" id="self-check" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.2 · 综合场景自测：10 道真实线上排障与架构设计题（点击题目展开参考方案）</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.2 综合场景自测 10 题</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.2 · 综合场景自测：14 道真实线上排障与架构设计题（点击题目展开参考方案）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.2 综合场景自测 14 题</h3>
 
   <div class="wb-grid-2">
     <div>
@@ -72,8 +72,8 @@
         <summary><span class="plop-drawer-title">03. 早上到公司发现监控告警：核心消费组 Lag 涨到了 200 万条，按什么顺序处理？</span></summary>
         <div class="drawer-body">
           <p>1. <strong>敲命令诊断现场</strong>：执行 <code>kafka-consumer-groups.sh --describe --group xxx</code>。<br>
-          2. <strong>先分清死活与倾斜</strong>：若 <code>CONSUMER-ID</code> 为空说明全挂了，看报错拉起；若一直在 <code>PreparingRebalance</code> 说明单批超时被踢，调小单批条数并降级慢外部调用；若只有 1 个分区积压说明热点 Key 倾斜。<br>
-          3. <strong>扩容清零</strong>：若当前消费者数小于分区数（如 24 分区只开了 4 台），直接扩满到 24 台并改批量写库；若原本只有 4 个分区且已跑满 4 台、要求半小时追平，则<strong>新建 40 分区临时 Topic，把原 4 台改为纯内存转发搬运工，同时起 40 台新消费者并发消化</strong>，期间留意调大日志保留时间防过期误删（回顾 <a href="#backlog">05.2</a>）。</p>
+          2. <strong>先分清死活与倾斜</strong>：若 <code>CONSUMER-ID</code> 为空说明全挂了，看报错拉起；若一直在 <code>PreparingRebalance</code>，查成员变化、网络和协调器日志，Java 客户端还需查 poll 超时；若只有 1 个分区积压，查热 Key 或对应实例异常。<br>
+          3. <strong>扩容清零</strong>：先验证下游容量，再逐步加实例和批量写库，不能承诺线性提速。老分区存量不会因扩分区自动迁移；必要时评估临时 Topic 转发，但必须满足下游余量、写目标成功再提交源位点、幂等、顺序和存量/实时流切换屏障等条件，40 分区仅为示例。检查磁盘空间后按故障恢复窗口调整保留时间（回顾 <a href="#backlog">05.2</a>）。</p>
         </div>
       </details>
 
@@ -87,10 +87,10 @@
       </details>
 
       <details class="plop-drawer">
-        <summary><span class="plop-drawer-title">05. 某异步导出报表消费组每隔 5 分钟就触发一次 Rebalance，同一份大报表被反复生成好几遍，怎么修？</span></summary>
+        <summary><span class="plop-drawer-title">05. 某异步导出报表消费组每隔 5 分钟就触发一次 Rebalance，Java 与 kafka-go 应分别怎么排查？</span></summary>
         <div class="drawer-body">
-          <p><strong>原因</strong>：单份百万行报表生成耗时超过了 <code>max.poll.interval.ms</code>（默认 5 分钟），消费者迟迟没去发起下一次拉取，被 Coordinator 误判卡死踢出组；未提交 Offset 的任务随即被分给另一台机器从头重做，形成死循环。<br>
-          <strong>修复方案</strong>：① 将单次拉取条数设为 <code>1</code>，并根据最大导出耗时将超时阈值调大（如 <code>20 分钟</code>）；② 优化导出 SQL 分页流式写入对象存储；③ 落库状态前先检查任务表是否已完成保障幂等（回顾 <a href="#sc-async-job">03.2</a> / <a href="#rebalance-tuning">07.3</a>）。</p>
+          <p><strong>先区分客户端</strong>：Java 经典消费者检查两次 poll 间隔是否超过 <code>max.poll.interval.ms</code>（默认 5 分钟）；kafka-go v0.4.47 没有此业务轮询超时，需查后台心跳、网络、成员变化与重启。不能仅凭任务超过 5 分钟就认定会被踢出。<br>
+          <strong>修复方案</strong>：① Java 按业务预算调小 <code>max.poll.records</code> 并调整 poll 间隔；Go 配置业务 context 截止时间并修复实际心跳/重启故障；② 分页流式导出并持久化进度；③ 用唯一 taskId、原子任务状态与持有者租约防并发执行，发布结果前校验执行者身份，完成任务重投时直接返回已有结果（回顾 <a href="#sc-async-job">03.2</a> / <a href="#rebalance-tuning">07.3</a>）。</p>
         </div>
       </details>
     </div>
@@ -144,6 +144,14 @@
   </div>
 </div>
 
+<div class="wb-card" id="quiz-recovery" style="background:var(--plop-paper); margin-top:20px;">
+  <h3>补充自测：异常路径与修复语义</h3>
+  <details class="plop-drawer"><summary>11. 本地数据库 COMMIT 超时，RocketMQ 应直接回滚半消息吗？</summary><div class="drawer-body"><p>不应。超时可能发生在数据库已提交之后。按唯一事务 ID 查主库事务流水，确认提交才 Commit、明确回滚才 Rollback；仍在执行、结果缺失或查询失败返回 Unknown，等待反查并监控超限未决事务。</p></div></details>
+  <details class="plop-drawer"><summary>12. 积分已成功入账但少算一半，重置 Offset 配合幂等能自动补齐吗？</summary><div class="drawer-body"><p>不能。原 eventId 已在防重表中，重放会被跳过。核对原始事件与实收流水后计算差额，以独立修复 ID 将“修复防重记录 + 差额入账”同事务提交；重复跑修复不应重复补发。查询投影可重建到新表并校验切换，不能删除旧幂等记录后直接重复累计。</p></div></details>
+  <details class="plop-drawer"><summary>13. 强顺序消费失败后，记下冻结订单就能提交并处理后面的发货消息吗？</summary><div class="drawer-body"><p>不能。基线方案是不提交失败位点、停止 Reader 并告警，修复后重读。若做订单级隔离，必须可靠保存失败事件和冻结状态，后续同单事件先入隔离表再提交，恢复时协调实时入口并按序排空后解冻；持久化失败不得放行。</p></div></details>
+  <details class="plop-drawer"><summary>14. CommitInterval: 0 是否等于关闭 ReadMessage 的自动提交？</summary><div class="drawer-body"><p>不是。0 表示同步提交；ReadMessage 仍在返回消息前调用提交。需要使用 FetchMessage，业务成功或可靠转交后再显式 CommitMessages，并处理提交错误。</p></div></details>
+</div>
+
 <!-- 08.3 · 15 题一句话速记表（保留原 08.4 并更新互链） -->
 <div class="wb-card" id="cheat" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape pink"></div>
@@ -189,7 +197,7 @@
         </tr>
         <tr>
           <td><strong>8. 线上大规模积压怎么处理？</strong></td>
-          <td><code>--describe</code> 先判死活与倾斜；消费者未满先扩满，老分区受限则转发至 10 倍分区的临时 Topic 并行泄洪（<a href="#backlog">05.2</a>）。</td>
+          <td><code>--describe</code> 先判死活与倾斜；验证下游余量后扩容；临时 Topic 需可靠转发、幂等、保序与切换屏障，不能按固定倍数盲目泄洪（<a href="#backlog">05.2</a>）。</td>
         </tr>
         <tr>
           <td><strong>9. 为什么选 Pull + 长轮询？</strong></td>
@@ -217,7 +225,7 @@
         </tr>
         <tr>
           <td><strong>15. 怎么避免频繁 Rebalance 停顿？</strong></td>
-          <td>控小单批条数防超 <code>max.poll.interval.ms</code>，开启 <code>group.instance.id</code> 静态成员与 <code>CooperativeStickyAssignor</code>（<a href="#rebalance-tuning">07.3</a> / <a href="principles.html#rebalance">原理篇 05</a>）。</td>
+          <td>先查退出原因；Java 经典消费者调 poll 间隔并按支持情况使用静态/协作策略；kafka-go v0.4.47 查独立心跳与成员变化，业务设置截止时间（<a href="#rebalance-tuning">07.3</a> / <a href="principles.html#rebalance">原理篇 05</a>）。</td>
         </tr>
       </tbody>
     </table>
@@ -240,3 +248,6 @@
     <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://www.rabbitmq.com/docs/quorum-queues" target="_blank" rel="noopener">RabbitMQ Quorum 仲裁队列</a> · <a href="https://www.rabbitmq.com/docs/dlx" target="_blank" rel="noopener">死信交换机 (DLX) 官方说明</a></li>
   </ul>
 </div>
+
+
+<p style="font-size:12.5px;">异常路径核对：<a href="https://rocketmq.apache.org/docs/featureBehavior/04transactionmessage/">RocketMQ 事务未知状态与反查</a> · <a href="https://github.com/segmentio/kafka-go/blob/v0.4.47/reader.go">kafka-go v0.4.47 起始位点与同步提交</a> · <a href="https://docs.confluent.io/platform/current/clients/librdkafka/html/md_CONFIGURATION.html">librdkafka 幂等默认值</a>。</p>

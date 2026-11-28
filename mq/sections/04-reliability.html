@@ -30,7 +30,7 @@
       </div>
       <div style="font-size:13.2px; line-height:1.6;">
         • <strong>禁止发后不管（<code>acks=0</code>）或忽略发送返回值</strong>：同步发送必须检查返回的 <code>error</code>，异步发送必须在错误回调中重试或写入本地消息表兜底。<br>
-        • <strong>为什么 <code>acks=1</code> 依然会丢消息？</strong><code>acks=1</code> 只等 Leader 副本写进自己内存页缓存就向生产者返回成功；如果此刻 Follower 备份副本还没来得及拉取，Leader 机器突然断电，新选出的 Leader 上根本没有这条消息。因此核心账务必须设为 <strong><code>acks=all</code>（或 <code>-1</code>，Kafka 3.0+ 原生客户端默认已是 <code>all</code>，注意 <code>kafka-go</code> 默认是 <code>RequireNone/One</code>，必须显式指定 <code>kafka.RequireAll</code>！）</strong>。
+        • <strong>为什么 <code>acks=1</code> 依然会丢消息？</strong><code>acks=1</code> 只等 Leader 副本写进自己内存页缓存就向生产者返回成功；如果此刻 Follower 备份副本还没来得及拉取，Leader 机器突然断电，新选出的 Leader 上根本没有这条消息。因此核心账务必须设为 <strong><code>acks=all</code>（或 <code>-1</code>，Kafka 3.0+ 官方 Java 客户端默认已是 <code>all</code>；kafka-go v0.4.47 直接构造 <code>&amp;kafka.Writer{}</code> 时零值为 <code>RequireNone</code>，旧 <code>NewWriter(WriterConfig)</code> 构造路径的默认值为 <code>RequireOne</code>，必须显式指定 <code>kafka.RequireAll</code>！）</strong>。
       </div>
     </div>
 
@@ -92,7 +92,7 @@ kafka-topics.sh --bootstrap-server broker1:9092 --create --topic trade.order.pai
         Brokers:        brokers,
         Topic:          <span class="c-str">"trade.order.paid"</span>,
         GroupID:        <span class="c-str">"points-service-grp"</span>,
-        CommitInterval: 0, <span class="c-cm">// 0 表示禁用后台定时自动提交，完全由代码手动控制</span>
+        CommitInterval: 0, <span class="c-cm">// 0 表示同步提交；手动控制依靠 FetchMessage + CommitMessages</span>
     })
     <span class="c-kw">defer</span> r.Close()
 
@@ -213,7 +213,7 @@ kafka-topics.sh --bootstrap-server broker1:9092 --create --topic trade.order.pai
   <!-- 写法 3：Redis SET NX 状态机 -->
   <h4>写法 ③：外部幂等流水号 + Redis <code>SET NX</code> 租约状态机（调第三方发短信等无本地 DB 事务场景）</h4>
   <p style="font-size:13.3px; margin:4px 0 8px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>三点工程注意事项</strong>：① 不能简单写成「一上来 <code>SETNX</code>，发现 Key 存在就直接跳过并提交 Offset」——若上次刚抢到锁还没发出短信就崩溃，重启看到 Key 存在直接跳过会导致<strong>漏发</strong>，因此须区分 <code>PROCESSING:&lt;ownerToken&gt;</code>（带持有者标识的处理租约）与 <code>DONE</code>（已完成），并在释放或升级状态时通过 Lua 校验持有者，防止慢请求超时后误删或覆盖新实例的锁；② <strong>优先将 <code>eventID</code> 作为第三方网关支持的幂等键（如短信 <code>OutId</code> / 支付外部单号）一并透传</strong>；③ <strong>诚实边界</strong>：若第三方供应商不支持幂等键，因 Redis 与外部 HTTP 无法组成原子事务，一旦「短信已成功发出、但进程在写入 <code>DONE</code> 前瞬间崩溃」，租约过期后重试仍存在极窄的重复发送窗口（Redis 租约仅能拦截绝大多数并发重投与崩溃前重试，无法替代供应商侧幂等）。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>三点工程注意事项</strong>：① 不能简单写成「一上来 <code>SETNX</code>，发现 Key 存在就直接跳过并提交 Offset」——若上次刚抢到锁还没发出短信就崩溃，重启看到 Key 存在直接跳过会导致<strong>漏发</strong>，因此须区分 <code>PROCESSING:&lt;ownerToken&gt;</code>（带持有者标识的处理租约）与 <code>DONE</code>（已完成），并在释放或升级状态时通过 Lua 校验持有者，防止慢请求超时后误删或覆盖新实例的锁；② <strong>优先将 <code>eventID</code> 作为第三方网关支持的幂等键（例如供应商明确承诺去重的支付外部单号；短信 <code>OutId</code> 可能仅用于透传追踪，必须核对供应商契约）一并透传</strong>；③ <strong>诚实边界</strong>：若第三方供应商不支持幂等键，因 Redis 与外部 HTTP 无法组成原子事务，一旦「短信已成功发出、但进程在写入 <code>DONE</code> 前瞬间崩溃」，租约过期后重试仍存在极窄的重复发送窗口（Redis 租约仅能拦截绝大多数并发重投与崩溃前重试，无法替代供应商侧幂等）。
   </p>
   <div class="plop-code-box">
     <div class="plop-code-head">
@@ -276,9 +276,9 @@ return cur`)
   </p>
 
   <ul>
-    <li><strong>结论 ①：幂等生产者（<code>enable.idempotence = true</code>，Kafka 3.0+ 官方 Java/librdkafka 客户端已默认开启）</strong>
+    <li><strong>结论 ①：幂等生产者（<code>enable.idempotence = true</code>，Kafka 3.0+ 官方 Java 客户端默认开启；librdkafka 默认关闭，需显式开启）</strong>
       <ul>
-        <li><strong>它防住了什么</strong>：防止同一个 Producer 实例在网络超时重发时，把同一批消息往 Broker 分区里重复写两遍，同时保证单连接最多 5 个未确认批次（<code>max.in.flight.requests.per.connection &lt;= 5</code>）重试时不乱序。</li>
+        <li><strong>它防住了什么</strong>（指支持幂等生产的客户端，本文 kafka-go v0.4.47 高层 Writer 没有对应开关，不能仅配 RequireAll 就认为已开启）：防止同一个 Producer 实例在网络超时重发时，把同一批消息往 Broker 分区里重复写两遍，同时保证单连接最多 5 个未确认批次（<code>max.in.flight.requests.per.connection &lt;= 5</code>）重试时不乱序。</li>
         <li><strong>它防不住什么（为什么消费端仍必须写 04.2 的业务幂等）</strong>：① Producer 进程重启后重发；② 上游业务代码因为 Bug 调了两次发送函数；③ <strong>消费者写完 MySQL 但在提交 Offset 前崩溃导致的重复消费</strong>。</li>
       </ul>
     </li>

@@ -37,7 +37,7 @@
     </div>
     <div style="background:var(--plop-periwinkle); border:2px solid var(--plop-ink); border-radius:10px; padding:11px 12px; font-size:12.8px; line-height:1.55;">
       <div style="font-weight:900; color:var(--plop-tomato); margin-bottom:4px;">Step ④：超时事务状态反查</div>
-      万一 Step ② 刚提交完数据库就断电、没发出 Step ③ 怎么办？Broker 后台定时对比半消息表与 Op 标记表，挑出超时未决的半消息，主动向同一生产者组任一存活实例发起 <code>checkLocalTransaction</code> 反查数据库真实订单状态补齐 Commit 或 Rollback（默认最多反查 15 次）。
+      万一 Step ② 刚提交完数据库就断电、没发出 Step ③ 怎么办？Broker 后台定时对比半消息表与 Op 标记表，挑出超时未决的半消息，主动向同一生产者组任一存活实例发起 <code>checkLocalTransaction</code> 按唯一业务事务 ID 查询主库中的持久化事务结果：已提交返回 Commit，明确回滚返回 Rollback；执行中、结果缺失或查询失败返回 Unknown，继续等待反查。达到反查上限仍未决时必须告警并对账补偿，不能保证无限自动恢复（经典配置默认最多反查 15 次）。
     </div>
   </div>
 
@@ -49,22 +49,40 @@
           <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> RocketMQTxDemo.java · executeLocalTransaction 与 checkLocalTransaction 接口闭环</span>
           <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-rmq-tx-prin', this)">复制代码</button>
         </div>
-        <pre class="plop-code-pre" id="code-rmq-tx-prin"><code>TransactionMQProducer txProducer = <span class="c-kw">new</span> TransactionMQProducer(<span class="c-str">"tx-order-producer-grp"</span>);
-txProducer.setTransactionListener(<span class="c-kw">new</span> TransactionListener() {
-    @Override
-    <span class="c-kw">public</span> LocalTransactionState <span class="c-fn">executeLocalTransaction</span>(Message msg, Object arg) {
-        <span class="c-kw">try</span> {
-            orderRepo.markPaidInDB(msg.getKeys());        <span class="c-cm">// Step ②：改本地 MySQL</span>
-            <span class="c-kw">return</span> LocalTransactionState.COMMIT_MESSAGE;  <span class="c-cm">// Step ③：通知转正</span>
-        } <span class="c-kw">catch</span> (Exception e) {
-            <span class="c-kw">return</span> LocalTransactionState.ROLLBACK_MESSAGE;
+        <pre class="plop-code-pre" id="code-rmq-tx-prin"><code>// 经典 Java SDK TransactionListener 示例；UNKNOW 是该 SDK 的枚举拼写。
+// txId 由业务在发半消息前生成，msg.putUserProperty("localTxId", txId)。
+// orderRepo 为业务适配接口：订单更新与 txId 的 COMMITTED 流水须同库事务提交；
+// 已确定终止的操作才记 ROLLED_BACK。查主库，缺失/执行中/查询失败均视为 UNKNOWN。
+TransactionMQProducer txProducer = new TransactionMQProducer("tx-order-producer-grp");
+txProducer.setTransactionListener(new TransactionListener() {
+    private LocalTransactionState resolve(Message msg) {
+        String txId = msg.getUserProperty("localTxId");
+        if (txId == null || txId.isEmpty()) return LocalTransactionState.UNKNOW;
+        try {
+            String result = orderRepo.findLocalTxResultFromPrimary(txId);
+            if ("COMMITTED".equals(result)) return LocalTransactionState.COMMIT_MESSAGE;
+            if ("ROLLED_BACK".equals(result)) return LocalTransactionState.ROLLBACK_MESSAGE;
+            return LocalTransactionState.UNKNOW;
+        } catch (Exception queryFailed) {
+            return LocalTransactionState.UNKNOW;
         }
     }
     @Override
-    <span class="c-kw">public</span> LocalTransactionState <span class="c-fn">checkLocalTransaction</span>(MessageExt msg) {
-        <span class="c-cm">// Step ④：网络闪断未收到二阶段指令时，Broker 回调此方法查 DB 订单状态兜底</span>
-        <span class="c-kw">return</span> orderRepo.isOrderPaid(msg.getKeys())
-            ? LocalTransactionState.COMMIT_MESSAGE : LocalTransactionState.ROLLBACK_MESSAGE;
+    public LocalTransactionState executeLocalTransaction(Message msg, Object arg) {
+        String txId = msg.getUserProperty("localTxId");
+        if (txId == null || txId.isEmpty()) return LocalTransactionState.UNKNOW;
+        try {
+            // 必须按 txId 幂等执行，并原子记录该次事务结果，不能只看订单当前状态。
+            orderRepo.markPaidAndRecordResultInDB(msg.getKeys(), txId);
+        } catch (Exception uncertain) {
+            // COMMIT 可能已成功而响应丢失；异常本身不证明数据库回滚。
+            return resolve(msg);
+        }
+        return resolve(msg);
+    }
+    @Override
+    public LocalTransactionState checkLocalTransaction(MessageExt msg) {
+        return resolve(msg);
     }
 });</code></pre>
       </div>

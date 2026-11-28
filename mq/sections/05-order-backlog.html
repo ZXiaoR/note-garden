@@ -30,7 +30,7 @@
     <div style="background:#FFF0F5; border:1.8px solid var(--plop-tomato); border-radius:9px; padding:10px 12px; font-size:12.8px; line-height:1.55;">
       <strong style="color:var(--plop-tomato);">乱序点 ②：异步管道重试超车</strong><br>
       第 1 条网络超时准备重发时，同一连接上的第 2 条先写成功了。<br>
-      <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> <strong>解法：同步按序发送，或开启幂等生产者（<code>in.flight &lt;= 5</code>）。</strong>
+      <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> <strong>解法：同单业务事件先在应用侧串行发布；对支持幂等的客户端，再开启幂等生产者（<code>in.flight &lt;= 5</code>）。</strong>
     </div>
     <div style="background:#FFF0F5; border:1.8px solid var(--plop-tomato); border-radius:9px; padding:10px 12px; font-size:12.8px; line-height:1.55;">
       <strong style="color:var(--plop-tomato);">乱序点 ③：消费端丢进无序协程池</strong><br>
@@ -48,55 +48,55 @@
       <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> order_sequence.go · 生产端指定 orderNo 作 Key + 消费端单分区严格按序执行 [Go · kafka-go v0.4.47]</span>
       <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ord-seq', this)">复制 Go</button>
     </div>
-    <pre class="plop-code-pre" id="code-ord-seq"><code><span class="c-cm">// 1. 生产端：Balancer 使用 &amp;kafka.Hash{}（对 Key 计算哈希取模，分区数不变时相同 orderNo 固定落入同一分区）</span>
-<span class="c-kw">func</span> NewOrderSequenceWriter(brokers []<span class="c-kw">string</span>) *kafka.Writer {
-    <span class="c-kw">return</span> &amp;kafka.Writer{
-        Addr:         kafka.TCP(brokers...),
-        Topic:        <span class="c-str">"trade.order.lifecycle"</span>,
-        Balancer:     &amp;kafka.Hash{},    <span class="c-cm">// 关键！相同 Key 固定路由至同一 Partition</span>
-        RequiredAcks: kafka.RequireAll,
-        Async:        <span class="c-kw">false</span>,            <span class="c-cm">// 同步顺序发送，前一条确认成功后再发下一条，杜绝重试超车</span>
+    <pre class="plop-code-pre" id="code-ord-seq"><code>// 调用方必须对同一订单串行调用 SendOrderStep，并检查发送结果。
+// Async:false 仅让本次调用等待，不会给多个并发调用自动排业务顺序。
+func NewOrderSequenceWriter(brokers []string) *kafka.Writer {
+    return &amp;kafka.Writer{
+        Addr: kafka.TCP(brokers...), Topic: "trade.order.lifecycle",
+        Balancer: &amp;kafka.Hash{}, RequiredAcks: kafka.RequireAll, Async: false,
     }
 }
-
-<span class="c-kw">func</span> SendOrderStep(ctx context.Context, w *kafka.Writer, orderNo, step <span class="c-kw">string</span>) <span class="c-kw">error</span> {
-    body := []<span class="c-kw">byte</span>(fmt.Sprintf(<span class="c-str">`{"orderNo":%q,"step":%q}`</span>, orderNo, step))
-    <span class="c-kw">return</span> w.WriteMessages(ctx, kafka.Message{
-        Key:   []<span class="c-kw">byte</span>(orderNo), <span class="c-cm">// 同一笔订单的 CREATED / PAID / SHIPPED 全部传同一个 orderNo</span>
-        Value: body,
-    })
+func SendOrderStep(ctx context.Context, w *kafka.Writer, orderNo, step string) error {
+    body, err := json.Marshal(struct {
+        OrderNo string `json:"orderNo"`
+        Step string `json:"step"`
+    }{orderNo, step})
+    if err != nil { return err }
+    return w.WriteMessages(ctx, kafka.Message{Key: []byte(orderNo), Value: body})
 }
 
-<span class="c-cm">// 2. 消费端：单 Reader 串行处理分配给自己的分区，不启动无序 goroutine，处理完前一条再拉下一条</span>
-<span class="c-kw">func</span> ConsumeOrderInSequence(ctx context.Context, brokers []<span class="c-kw">string</span>, applyStep <span class="c-kw">func</span>(context.Context, []<span class="c-kw">byte</span>) <span class="c-kw">error</span>) {
+// 安全基线：失败不越过位点，停止此 Reader（其分配的其他分区也会暂停）。
+// applyStep 必须业务幂等；调用方收到错误后告警，修复/退避后重建 Reader。
+func ConsumeOrderInSequence(ctx context.Context, brokers []string,
+    applyStep func(context.Context, []byte) error) error {
     r := kafka.NewReader(kafka.ReaderConfig{
-        Brokers: brokers,
-        Topic:   <span class="c-str">"trade.order.lifecycle"</span>,
-        GroupID: <span class="c-str">"order-state-sync-grp"</span>,
+        Brokers: brokers, Topic: "trade.order.lifecycle",
+        GroupID: "order-state-sync-grp", CommitInterval: 0,
     })
-    <span class="c-kw">defer</span> r.Close()
-
-    <span class="c-kw">for</span> {
+    defer r.Close()
+    for {
         msg, err := r.FetchMessage(ctx)
-        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-            <span class="c-kw">return</span>
-        }
-        <span class="c-cm">// 同步串行处理（若单协程不够快，可开 8 个固定 chan，按 hash(orderNo)%8 分发保证同单仍在同一 chan，但须待批次内全部完成后再统一提交最大连续 Offset）</span>
-        <span class="c-kw">for</span> attempt := 1; attempt &lt;= 5; attempt++ {
-            <span class="c-kw">if</span> err = applyStep(ctx, msg.Value); err == <span class="c-kw">nil</span> {
-                <span class="c-kw">break</span>
+        if err != nil { return err }
+        for attempt := 1; attempt &lt;= 5; attempt++ {
+            err = applyStep(ctx, msg.Value)
+            if err == nil { break }
+            if attempt &lt; 5 {
+                select {
+                case &lt;-time.After(time.Duration(attempt) * 200 * time.Millisecond):
+                case &lt;-ctx.Done(): return ctx.Err()
+                }
             }
-            time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
         }
-        <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-            <span class="c-cm">// ⚠️ 顺序消费队头阻塞兜底：5 次仍失败则将该 orderNo 记入数据库异常冻结表拦截同单后续事件并告警，防止卡死整个分区</span>
-            recordFrozenOrder(ctx, <span class="c-kw">string</span>(msg.Key), msg.Value, err)
+        if err != nil {
+            return fmt.Errorf("order=%s partition=%d offset=%d: %w",
+                msg.Key, msg.Partition, msg.Offset, err)
         }
-        _ = r.CommitMessages(ctx, msg)
+        if err := r.CommitMessages(ctx, msg); err != nil { return err }
     }
 }</code></pre>
   </div>
 
+  <p><strong>失败隔离的完整边界：</strong>上面的基线实现选择停止重读，保证失败事件不被提交跳过。若需要按订单隔离，必须在同一本地事务中持久化冻结状态与失败事件（含原 Topic/Partition/Offset）；所有同单后续事件须先检查冻结状态、可靠写入隔离表后才能提交；恢复时按原顺序处理隔离事件，持锁排空并协调实时入口后才解冻。任一步持久化失败都不能提交 Offset。这里没有把未实现的冻结函数当作生产保障。</p>
   <p style="font-size:13px; color:var(--plop-ink-soft); margin:10px 0 0;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>如果这个顺序 Topic 运行半年后流量翻倍，运维在线把分区数从 <code>6</code> 扩到了 <code>12</code>，为什么那一瞬间正在流转的旧订单会短暂乱序？怎么平滑过渡？详见 <a href="principles.html#expand-drift">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.1 顺序消息扩分区哈希漂移》</a>。
   </p>
@@ -105,7 +105,7 @@
 <!-- 05.2 · 积压排查：怎么看 Lag、怎么判断慢还是挂、怎么扩容 -->
 <div class="wb-card" id="backlog" style="background:var(--plop-paper);">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 05.2 · 线上积压排障：查看 Lag 命令、定因诊断表与 10 倍分区紧急泄洪</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 05.2 · 线上积压排障：查看 Lag 命令、定因诊断表与有条件的临时 Topic 扩容</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 05.2 积压排查：看 Lag、定病根、扩容恢复</h3>
 
   <p>
@@ -158,8 +158,8 @@
         </tr>
         <tr>
           <td><strong>现象 B：状态一直在 <code>PreparingRebalance</code> 来回跳，Offset 极慢推进且日志重复</strong></td>
-          <td><strong>单批处理超时被反复踢出消费组</strong>（超过 <code>max.poll.interval.ms</code> 陷入重平衡死循环）。</td>
-          <td>调小单次拉取条数、给慢 HTTP/SQL 加超时或临时降级非核心调用（详见 <a href="#rebalance-tuning">07.3</a>）。</td>
+          <td><strong>消费组反复重平衡</strong>，需查成员变动、心跳/网络和协调器日志；Java 客户端还需排查 <code>max.poll.interval.ms</code>，不能仅凭状态认定根因。</td>
+          <td>先核对客户端和成员退出原因；Java 调整 poll 批量与间隔，Go 排查后台心跳、进程重启和业务阻塞，给慢 HTTP/SQL 加超时（详见 <a href="#rebalance-tuning">07.3</a>）。</td>
         </tr>
         <tr>
           <td><strong>现象 C：5 个分区 <code>LAG=0</code>，唯独 <code>Partition 1</code> 单边暴涨几十万</strong></td>
@@ -180,8 +180,8 @@
     根据第 01 章学过的「同一消费组有效消费者数 ≤ 分区数」，分两种情况处理：
   </p>
   <ul>
-    <li><strong>常规积压（当前消费者实例数 &lt; 分区数，如 24 个分区只跑了 4 台消费者）</strong>：直接把消费者容器扩容到 <strong>24 台</strong>（1 台吃 1 个分区），吞吐立刻翻 6 倍。</li>
-    <li><strong>极端积压（原来只有 4 个分区 + 4 台消费者，老分区里已经积压了 3,000 万条，要求半小时内追平）</strong>：此时光加消费者没用（第 5 台分不到分区），光给原 Topic 扩分区也没法把<strong>已经写进老 4 个分区的旧积压数据</strong>挪走。标准应急方案是<strong>「新建 10 倍分区的临时 Topic 中转泄洪」</strong>：</li>
+    <li><strong>常规积压（当前消费者实例数 &lt; 分区数，如 24 个分区只跑了 4 台消费者）</strong>：先确认瓶颈在消费端且数据库、外部接口有余量，再逐步扩容到最多 <strong>24 个有效实例</strong>。并行度最多提高 6 倍，实际吞吐受热点、I/O 和下游容量制约，需监控验证。</li>
+    <li><strong>极端积压（原来只有 4 个分区 + 4 台消费者，老分区里已经积压了 3,000 万条，要求半小时内追平）</strong>：此时光加消费者没用（第 5 台分不到分区），光给原 Topic 扩分区也没法把<strong>已经写进老 4 个分区的旧积压数据</strong>挪走。可评估<strong>临时 Topic 重分区转发</strong>，下图 40 分区仅作容量示例，不是固定配方。必须先确认下游容量、额外 Broker 磁盘与网络预算、幂等能力，以及同单顺序能否保持；单一热 Key 不能靠打散后并发处理来保证原有顺序。转发器须同步收到目标写入成功确认后才提交源 Offset，接受崩溃重投并由下游去重；保存原 Topic/Partition/Offset 和业务 Key，明确存量/实时流量切换屏障、失败回退与追平校验。强顺序业务未经完整迁移设计不得直接照搬此方案：</li>
   </ul>
 
   <!-- Editorial SVG: 10x Partition Temp Topic Backlog Rescue -->

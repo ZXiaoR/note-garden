@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>面对「下单后多方通知、秒杀削峰、耗时导出排队、埋点采集、缓存/搜索同步、数据库与发消息一致性、超时关单、失败重试与死信」需求时，直接给出 Topic/Key/消费组设计并写出生产可用的 Go 代码（均基于 <code>github.com/segmentio/kafka-go v0.4.47</code> 与 Kafka 3.x / 4.0）。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>面对「下单后多方通知、秒杀削峰、耗时导出排队、埋点采集、缓存/搜索同步、数据库与发消息一致性、超时关单、失败重试与死信」需求时，直接给出 Topic/Key/消费组设计并理解 Go 实现骨架；业务函数、超时、告警与故障恢复需按实际系统补齐（均基于 <code>github.com/segmentio/kafka-go v0.4.47</code> 与 Kafka 3.x / 4.0）。
 </div>
 
 <!-- ==================== 03.1 下单后异步发券、发短信 ==================== -->
@@ -97,7 +97,9 @@
             <span class="c-kw">return</span> bizErr
         }
         <span class="c-cm">// 业务真正成功后，才手动提交分区累计 Offset</span>
-        _ = r.CommitMessages(ctx, msg)
+        <span class="c-kw">if</span> err := r.CommitMessages(ctx, msg); err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> err <span class="c-cm">// 由调用方告警并重建 Reader，允许幂等重投</span>
+        }
     }
 }</code></pre>
   </div>
@@ -183,13 +185,15 @@
         <span class="c-kw">if</span> err := createOrderInDB(ctx, req); err != <span class="c-kw">nil</span> {
             <span class="c-kw">return</span> err
         }
-        _ = r.CommitMessages(ctx, msg)
+        <span class="c-kw">if</span> err := r.CommitMessages(ctx, msg); err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> err <span class="c-cm">// 由调用方告警并重建 Reader，允许幂等重投</span>
+        }
     }
 }</code></pre>
   </div>
 
   <p style="font-size:13px; color:var(--plop-ink-soft); margin:10px 0 0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① 改成入队削峰后，接口返回的只是「已受理排队」，前端必须轮询 <code>GET /seckill/result?reqId=xxx</code> 查看最终是否下单成功；② 做<strong>耗时导出/转码排队</strong>时，如果单条消息执行超过 5 分钟（Kafka 默认 <code>max.poll.interval.ms</code>），Broker 会判定消费者假死并将其踢出消费组，导致该重任务被别的机器重复拉走再跑一遍——务必调小单批拉取数并调大超时阈值（详见 <a href="#rebalance-tuning">07.3 防踢调参</a>）。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么 Pull 模型天生不怕流量洪峰冲垮消费者？见 <a href="principles.html#push-pull">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 00 推与拉》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>常见坑：</strong>① 改成入队削峰后，接口返回的只是「已受理排队」，前端必须轮询 <code>GET /seckill/result?reqId=xxx</code> 查看最终是否下单成功；② 做<strong>耗时导出/转码排队</strong>时，先确认客户端：Java 经典消费者两次 <code>poll()</code> 间隔超过 <code>max.poll.interval.ms</code>（默认 5 分钟）会触发成员失效处理；本文 kafka-go v0.4.47 的后台心跳独立运行，没有同名业务轮询超时配置。Go 长任务应设置业务截止时间、持久化任务状态并防重复执行；网络故障、重启或重平衡仍可能造成重投（详见 <a href="#rebalance-tuning">07.3 防踢调参</a>）。 ｜ <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么 Pull 模型天生不怕流量洪峰冲垮消费者？见 <a href="principles.html#push-pull">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 00 推与拉》</a>。
   </p>
 </div>
 
@@ -403,7 +407,11 @@ CREATE TABLE outbox_messages (
         <span class="c-kw">return</span> err
     }
 
-    payload, _ := json.Marshal(map[<span class="c-kw">string</span>]<span class="c-kw">any</span>{<span class="c-str">"orderNo"</span>: orderNo, <span class="c-str">"userId"</span>: userID, <span class="c-str">"amount"</span>: amount})
+    payload, err := json.Marshal(map[<span class="c-kw">string</span>]<span class="c-kw">any</span>{
+        <span class="c-str">"eventId"</span>: <span class="c-str">"order-paid:"</span> + orderNo, <span class="c-str">"orderNo"</span>: orderNo,
+        <span class="c-str">"userId"</span>: userID, <span class="c-str">"amountCent"</span>: amount,
+    })
+    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> { <span class="c-kw">return</span> err }
     <span class="c-kw">if</span> _, err = tx.ExecContext(ctx,
         <span class="c-str">`INSERT INTO outbox_messages (topic, msg_key, payload, status) VALUES ('trade.order.paid', ?, ?, 'PENDING')`</span>,
         orderNo, payload,
@@ -413,42 +421,50 @@ CREATE TABLE outbox_messages (
     <span class="c-kw">return</span> tx.Commit() <span class="c-cm">// 要么两张表同时成功，要么同时回滚</span>
 }
 
-<span class="c-cm">// Step 2: 后台 Relay 协程每 500ms 扫描一批未发送消息投递 Kafka（多实例下配合 FOR UPDATE SKIP LOCKED）</span>
-<span class="c-kw">func</span> RelayPendingOutboxOnce(ctx context.Context, db *sql.DB, w *kafka.Writer) <span class="c-kw">error</span> {
-    tx, err := db.BeginTx(ctx, <span class="c-kw">nil</span>)
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> err
+// Step 2: 有限批次投递；调用方配置短周期 context deadline，失败须告警/退避。
+// w 必须无固定 Topic、使用 Hash Balancer，且为同步 RequireAll；多实例并不自动保同单顺序。
+func RelayPendingOutboxOnce(ctx context.Context, db *sql.DB, w *kafka.Writer) error {
+    if w.Async || w.RequiredAcks != kafka.RequireAll || w.Topic != "" {
+        return fmt.Errorf("relay requires synchronous RequireAll writer without fixed Topic")
     }
-    <span class="c-kw">defer</span> tx.Rollback()
-
+    tx, err := db.BeginTx(ctx, nil)
+    if err != nil { return err }
+    defer tx.Rollback()
     rows, err := tx.QueryContext(ctx,
-        <span class="c-str">`SELECT id, topic, msg_key, payload FROM outbox_messages WHERE status='PENDING' ORDER BY id LIMIT 50 FOR UPDATE SKIP LOCKED`</span>)
-    <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
-        <span class="c-kw">return</span> err
+        `SELECT id, topic, msg_key, payload FROM outbox_messages WHERE status='PENDING' ORDER BY id LIMIT 50 FOR UPDATE SKIP LOCKED`)
+    if err != nil { return err }
+    type pending struct { id int64; topic, key string; body []byte }
+    var batch []pending
+    for rows.Next() {
+        var item pending
+        if err := rows.Scan(&amp;item.id, &amp;item.topic, &amp;item.key, &amp;item.body); err != nil {
+            rows.Close()
+            return err
+        }
+        batch = append(batch, item)
     }
-    <span class="c-kw">defer</span> rows.Close()
-
-    <span class="c-kw">var</span> sentIDs []<span class="c-kw">int64</span>
-    <span class="c-kw">for</span> rows.Next() {
-        <span class="c-kw">var</span> id <span class="c-kw">int64</span>
-        <span class="c-kw">var</span> topic, key <span class="c-kw">string</span>
-        <span class="c-kw">var</span> body []<span class="c-kw">byte</span>
-        _ = rows.Scan(&amp;id, &amp;topic, &amp;key, &amp;body)
-        <span class="c-kw">if</span> err := w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []<span class="c-kw">byte</span>(key), Value: body}); err == <span class="c-kw">nil</span> {
-            sentIDs = append(sentIDs, id)
+    readErr := rows.Err()
+    closeErr := rows.Close()
+    if readErr != nil { return readErr }
+    if closeErr != nil { return closeErr }
+    for _, item := range batch {
+        if err := w.WriteMessages(ctx, kafka.Message{
+            Topic: item.topic, Key: []byte(item.key), Value: item.body,
+        }); err != nil { return err }
+        if _, err := tx.ExecContext(ctx,
+            `UPDATE outbox_messages SET status='SENT' WHERE id=?`, item.id); err != nil {
+            return err
         }
     }
-    <span class="c-kw">for</span> _, id := <span class="c-kw">range</span> sentIDs {
-        _, _ = tx.ExecContext(ctx, <span class="c-str">`UPDATE outbox_messages SET status='SENT' WHERE id=?`</span>, id)
-    }
-    <span class="c-kw">return</span> tx.Commit()
+    // 提交失败可能结果未知；未标 SENT 的消息会重发，稳定 eventId 保障下游幂等。
+    return tx.Commit()
 }</code></pre>
   </div>
 
   <div class="plop-callout info" style="margin:12px 0 8px;">
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 另一种主流做法 —— RocketMQ 原生事务消息：</strong><br>
     如果团队选型的是 <strong>RocketMQ</strong>，无需自己在业务库建 <code>outbox_messages</code> 表。RocketMQ 原生提供了「<strong>先发对消费者隐身的半消息（Half Message）→ 执行本地 DB 事务 → 发 Commit 转正（若断电未发则由 Broker 主动回调反查 DB 状态）</strong>」机制，达成完全相同的最终一致性效果。<br>
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>共同边界</strong>：无论是本地消息表还是 RocketMQ 事务消息，都属于<strong>最终一致性方案</strong>——Relay 发成功但改 <code>SENT</code> 前崩溃会重发一次，因此<strong>下游消费者必须做幂等（见 <a href="#idempotent">04.2</a>）</strong>；且下游若消费报错不会回滚上游已支付的订单，而是走 <a href="#sc-dlq">03.7 重试与死信</a> 补偿。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <strong>Outbox 投递边界</strong>：此教学版本在事务持锁期间同步发消息，须限制批量和总超时；高吞吐场景应使用可恢复的任务租约或 CDC。<code>SKIP LOCKED</code> 仅用于竞争任务，不保证多个 Relay 对同一业务键的发布顺序；强顺序需求须按键串行调度。<br><strong>共同边界</strong>：无论是本地消息表还是 RocketMQ 事务消息，都属于<strong>最终一致性方案</strong>——Relay 发成功但改 <code>SENT</code> 前崩溃会重发一次，因此<strong>下游消费者必须做幂等（见 <a href="#idempotent">04.2</a>）</strong>；且下游若消费报错不会回滚上游已支付的订单，而是走 <a href="#sc-dlq">03.7 重试与死信</a> 补偿。
   </div>
   <p style="font-size:13px; color:var(--plop-ink-soft); margin:0;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>RocketMQ 的半消息具体存在哪里、Broker 定时事务反查是如何运转的？详见 <a href="principles.html#tx-msg">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02.1 事务消息半消息与反查实现》</a>。
@@ -495,7 +511,7 @@ CREATE TABLE outbox_messages (
         <tr>
           <td><strong>④ Kafka 固定档位延迟 Topic</strong></td>
           <td>专门建 <code>order.delay.30m</code> Topic（同 Topic 内所有消息固定延迟 30m，天然先入先到期）；转发器读到头部消息若还没满 30m 就 <code>Sleep</code> 剩余秒数，到期后写入真实 <code>order.cancel</code> Topic。</td>
-          <td>纯 Kafka 零外部依赖，但<strong>每个延迟档位都必须建独立 Topic</strong>，无法支持任意自定义时刻；且等待期间需注意调用 <code>Pause</code> 或短轮询防触发消费超时重平衡。</td>
+          <td>纯 Kafka 零外部依赖，但<strong>每个延迟档位都必须建独立 Topic</strong>，无法支持任意自定义时刻；Java 消费者等待时仍需持续调用 <code>poll()</code>（仅 Pause 不会取消 poll 间隔约束）；kafka-go 没有同名 Pause/poll 接口，应维护独立心跳、取消响应与可靠转发。</td>
         </tr>
       </tbody>
     </table>
@@ -586,7 +602,7 @@ CREATE TABLE outbox_messages (
         <span class="c-kw">if</span> err != <span class="c-kw">nil</span> {
             <span class="c-kw">return</span> err
         }
-        <span class="c-cm">// 若当前是 retry Topic 消费者，先按消息写入时间等待满本档退避窗口（注意 Reader 需调大心跳/拉取超时高于 tierDelay）</span>
+        <span class="c-cm">// kafka-go 后台独立心跳；等待按消息时间计算，并响应 ctx 取消，不要把 SessionTimeout 当作业务处理超时</span>
         <span class="c-kw">if</span> tierDelay &gt; 0 {
             <span class="c-kw">if</span> wait := time.Until(msg.Time.Add(tierDelay)); wait &gt; 0 {
                 <span class="c-kw">select</span> {
@@ -617,7 +633,9 @@ CREATE TABLE outbox_messages (
             }
         }
         <span class="c-cm">// 业务成功，或已安全转交至下一档 retry / dlq 后，提交当前分区累计 Offset</span>
-        _ = r.CommitMessages(ctx, msg)
+        <span class="c-kw">if</span> err := r.CommitMessages(ctx, msg); err != <span class="c-kw">nil</span> {
+            <span class="c-kw">return</span> err <span class="c-cm">// 由调用方告警并重建 Reader，允许幂等重投</span>
+        }
     }
 }
 
@@ -634,7 +652,7 @@ CREATE TABLE outbox_messages (
 
   <div class="plop-callout info" style="margin:12px 0 14px;">
     <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 补充技巧 —— 历史消息回溯（Message Replay）：</strong><br>
-    如果下午 2:00 发版引入了一个计算逻辑 Bug（代码没报错，但把积分少算了一半），死信队列不会抓到它。此时只需修复代码重新上线，在停掉消费组后用命令行把该组的 Offset 重置回下午 2:00（见 <a href="#backlog">05.2 回溯命令</a>），配合消费幂等就能把这期间的消息完整重算修复。
+    如果下午 2:00 发版引入了一个计算逻辑 Bug（代码没报错，但把积分少算了一半），死信队列不会抓到它。<strong>不能仅靠重置 Offset + 原有幂等修复。</strong>原事件已在防重表登记成功，重放会直接跳过，少发积分仍然存在。应先核对原始订单与已入账流水，计算差额，再用独立修复流水号（如 <code>eventId:points-fix-v2</code>）将“插修复防重记录 + 加差额”放入同一本地事务；重复执行修复不得再次加分。可重建的查询视图则用独立消费组重放到新表，校验后切换。原组 Offset 回退仅适用于已明确设计重算语义的处理器，切勿删除旧幂等记录后直接重复累计（见 <a href="#backlog">05.2</a>）。
   </div>
 
   <h4 id="quiz-03" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
@@ -653,7 +671,7 @@ CREATE TABLE outbox_messages (
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">3. 为什么「订单需要保持严格先后顺序」的场景（如同一单的创建→支付→退款）不能直接用上面的异步重试 Topic 方案？</span></summary>
     <div class="drawer-body">
-      <p>因为如果把失败的「创建订单」消息挪去 <code>.retry</code> 队列并提交了主分区 Offset，主分区紧接着就会先消费「支付订单」——由于订单还没创建出来，「支付」也会跟着报错或状态错乱。强顺序场景遇到失败只能在当前分区有限次短暂退避重试，仍失败则将该订单号记入异常锁定表拦截同单后续消息并告警（见 <a href="#partition-order">05.1</a>）。</p>
+      <p>因为如果把失败的「创建订单」消息挪去 <code>.retry</code> 队列并提交了主分区 Offset，主分区紧接着就会先消费「支付订单」——由于订单还没创建出来，「支付」也会跟着报错或状态错乱。强顺序场景先原地有限退避重试，仍失败则停止当前 Reader、保留未提交位点并告警，修复后重建 Reader 重读；若要让其他订单继续处理，需要另行实现持久化冻结、同单后续事件隔离与按序恢复的完整机制，不能仅记一条冻结记录就提交放行（见 <a href="#partition-order">05.1</a>）。</p>
     </div>
   </details>
   <details class="plop-drawer">
