@@ -71,7 +71,7 @@
             <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 经典生产排障：磁盘满了，运维执行 <code>rm -f access.log</code> 删掉了 50GB 的大日志，为什么 <code>df -h</code> 看磁盘空间一点没释放，而 <code>du -sh</code> 却找不到这个大文件？</strong><br/>
             • <strong>根因：</strong>一个文件的数据块要想真正被文件系统回收，必须<strong>同时满足两个归零条件</strong>：① 磁盘硬链接数 <strong><code>i_nlink == 0</code></strong>（没有任何目录项指向它）；② 不再有打开文件、内存映射等引用阻止回收（不能把 inode 引用计数简单当成打开 fd 的数量）！<br/>
             • 你执行 <code>rm</code> 只是做到了 <code>i_nlink = 0</code>（所以遍历目录的 <code>du</code> 看不见它了），但 Nginx / Java 进程<strong>还一直打开着这个日志文件往里写（仍有打开引用）</strong>，内核根本不敢释放那 50GB 磁盘块！<br/>
-            • <strong>排查与不重启救急解法：</strong>① 用 <code>lsof | grep deleted</code> 找出是哪个 PID 还占着已删除的文件；② 以后清理正在写的日志千万别直接 <code>rm</code>，而是执行 <strong><code>: &gt; access.log</code> 或 <code>truncate -s 0 access.log</code>（直接把原文件截断清空为 0 字节，瞬间释放磁盘且无需重启服务）</strong>！
+            • <strong>排查与释放空间：</strong>用 <code>lsof +L1</code> 找出持有已删除文件的进程，再按服务支持的方式重开日志或滚动重启，释放旧句柄。日常优先使用日志轮转；仅在允许丢弃日志、原路径仍有效且写入方使用 <code>O_APPEND</code> 时，才考虑 <code>truncate -s 0 access.log</code> 应急清空。截断不改变已有打开文件的 <code>offset</code>，非追加写会在旧偏移继续写入并可能形成空洞；对已删除文件重建同名路径再截断无效。
           </div>
 
           <h4 style="margin-top:16px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 进程调用 <code>open()</code> 拿到的整数 <code>fd</code>，背后是内核哪「三张表」？</h4>
@@ -115,10 +115,10 @@
           <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 07.2 · 为什么调完 write() 返回成功，机器断电数据还是丢了？MySQL 为什么要加 O_DIRECT？</div>
           <h3 id="pagecache"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-spark"></use></svg> 07.2 Page Cache（内核页缓存）、脏页异步回写与 <code>fsync / O_DIRECT</code> <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#fd-pagecache">实战篇 04.2</a> —— 内核 <code>Page Cache</code> 脏页何时回写磁盘，数据库为什么要用 <code>fsync()</code> 或 <code>O_DIRECT</code> 绕开操作系统缓存？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#fd-pagecache">实战篇 04.2</a> —— 内核 <code>Page Cache</code> 脏页何时回写磁盘，<code>fsync()</code> 如何同步缓存数据，<code>O_DIRECT</code> 又如何减少 Page Cache 双重缓存？
   </p>
           <p>
-            磁盘比内存慢几千到几万倍，所以 Linux 内核会自动把所有空闲的物理内存利用起来，作为磁盘文件的缓存层——这就是 <strong>Page Cache（页缓存，即 <code>free -h</code> 命令看到的 <code>buff/cache</code>）</strong>。<strong>默认情况下，任何普通的 <code>read() / write()</code> 系统调用都只跟内存里的 Page Cache 打交道，并不直接碰物理磁盘！</strong>
+            磁盘比内存慢几千到几万倍，所以 Linux 内核会自动把所有空闲的物理内存利用起来，作为磁盘文件的缓存层——这就是 <strong>Page Cache（页缓存，即 <code>free -h</code> 命令看到的 <code>buff/cache</code>）</strong>。<strong>普通文件的缓冲 I/O 通常经过 Page Cache：读命中时无需读盘，未命中时仍可能等待存储；写入通常先标记脏页，也可能因脏页限流、空间分配或同步选项而等待。</strong>管道、Socket 等 fd 则不走这套普通文件页缓存路径。
           </p>
 
 
@@ -170,19 +170,20 @@
                 <tr>
                   <td><strong><code>fsync(fd)</code> vs <code>fdatasync(fd)</code></strong></td>
                   <td>
-                    • <strong><code>fsync(fd)</code>：</strong>强制把该文件的<strong>脏数据页 + inode 元数据（修改时间/大小）</strong>同步到持久存储后才返回；实际 I/O 次数由文件系统与设备决定。<br/>
-                    • <strong><code>fdatasync(fd)</code>：</strong>只要文件大小没变，<strong>只刷脏数据页、不刷非关键元数据</strong>，比 <code>fsync</code> 少一次磁盘元数据寻道，性能更高！
+                    • <strong><code>fsync(fd)</code>：</strong>强制把该文件的<strong>脏数据页 + inode 元数据（修改时间/大小）</strong>同步到持久存储后才成功返回；调用方必须检查返回值和写回错误。新建或重命名文件时，文件自身的同步不保证目录项持久化，还需同步相关父目录；跨目录重命名通常需考虑两边目录。实际 I/O 次数由文件系统与设备决定。<br/>
+                    • <strong><code>fdatasync(fd)</code>：</strong>同步数据及恢复这些数据所必需的元数据（如变化后的文件大小），可省略时间戳等非关键元数据。它可能减少写回开销，<strong>不能保证固定少一次寻道或一定更快</strong>，收益依文件系统、设备和负载而变。
                   </td>
                   <td>MySQL 的“双 1”（<code>innodb_flush_log_at_trx_commit=1</code> &amp; <code>sync_binlog=1</code>）与 Redis 的 <code>appendfsync everysec/always</code>，本质都是在控制<strong>什么时候调 <code>fsync/fdatasync</code></strong>！</td>
                 </tr>
                 <tr>
                   <td><strong>直接 I/O (<code>O_DIRECT</code>)</strong></td>
-                  <td><code>open()</code> 时带上 <code>O_DIRECT</code> 标志：<strong>彻底绕过内核 Page Cache，用户态内存直接通过 DMA 读写物理磁盘！</strong></td>
+                  <td><code>open()</code> 带上 <code>O_DIRECT</code>，在文件系统与请求满足要求时让文件数据 I/O 绕过 Page Cache，以减少双重缓存；地址、长度与偏移可能有对齐要求。<strong>它不提供 <code>O_SYNC</code> 的持久化保证</strong>，仍需按需求配合 <code>fsync/fdatasync</code> 或同步写选项，并检查返回值。</td>
                   <td><strong>为什么 MySQL InnoDB 数据文件要用 <code>O_DIRECT</code>？</strong>因为 InnoDB 自己在用户态已经有几十 GB 的 <strong>Buffer Pool</strong> 和 LRU 机制了！如果再走一遍内核 Page Cache，同一份 16KB 数据页在内存里存两份（<strong>双重缓存 Double Caching</strong>），纯属浪费一半内存！</td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <p><strong>可靠保存文件的常见顺序：</strong>在目标目录创建临时文件 → 完整写入并检查短写与错误 → <code>fsync</code> 临时文件并确认成功 → 在同一文件系统内 <code>rename</code> 到正式路径 → <code>fsync</code> 父目录并确认成功。原子重命名解决读者看到半成品的问题，目录同步解决目录项的持久化问题；跨目录操作还需考虑两边目录。最终保证依赖文件系统和设备正确兑现同步语义。</p>
         </div>
 
 

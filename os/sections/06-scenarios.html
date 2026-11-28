@@ -75,8 +75,10 @@
 <span class="c-cm"># 输出示例：order-api 19420 appuser 4w REG 253,1 42949672960 0 /var/log/app/huge.log (deleted)</span>
 <span class="c-cm"># 释放空间：通知该进程重新打开日志（如 nginx -s reopen）或滚动重启该进程即可立刻归还 40GB！</span>
 
-<span class="c-cm"># ✅ 黄金习惯：以后线上急需清空一个正在被写入的大日志，永远别敲 rm，改用「重定向截断」：</span>
-<span class="c-fn">sudo</span> truncate <span class="c-flag">-s</span> <span class="c-num">0</span> /var/log/app/huge.log   <span class="c-cm"># 或 : &gt; /var/log/app/huge.log（瞬间释放空间且无需重启服务！）</span></code></pre>
+<span class="c-cm"># 优先按服务支持的方式轮转或重新打开日志；已删除文件需释放旧句柄，重建同名路径无效。</span>
+<span class="c-cm"># 仅在允许丢弃日志、确认路径仍指向写入中的文件，且写入方使用 O_APPEND 时，才考虑应急截断：</span>
+<span class="c-fn">sudo</span> truncate <span class="c-flag">-s</span> <span class="c-num">0</span> /var/log/app/huge.log
+<span class="c-cm"># 截断不会重置写入方的 offset；非追加写入可能在旧偏移继续写，形成含零字节的空洞。</span></code></pre>
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
@@ -126,10 +128,10 @@
 
   <ul>
     <li><strong>现象与误区</strong>：很多人以为 <code>uptime / top</code> 第一行的 <code>load average: 35.20, 18.40, 6.10</code>（过去 1/5/15 分钟平均负载）等于 CPU 使用率。其实在 Linux 中，<strong><code>Load Average</code> 统计的是「正在跑/排队等 CPU 的 <code>R</code> 态线程数」加上「卡在内核等磁盘/网络存储的不可中断 <code>D</code> 态线程数」</strong>！</li>
-    <li><strong>三条分支一眼定性</strong>：
+    <li><strong>三条排查分支（用于缩小范围，不能直接定因）</strong>：
       ① <strong>高 Load + 高 <code>%us</code>（用户态 CPU 90%+）</strong> → 业务代码死循环、正则回溯或频繁 GC；
       ② <strong>高 Load + 高 <code>%sy</code>（内核态 CPU 高）+ <code>vmstat cs</code> 暴增</strong> → 开了过多线程激烈抢锁或频繁上下文切换；
-      ③ <strong>高 Load + 低 <code>%us</code> + 高 <code>%wa</code>（I/O Wait 高）+ 大量 <code>D</code> 态进程</strong> → <strong>CPU 根本不忙，是底层磁盘 I/O 被慢查询全表扫描或大日志刷盘彻底打爆了！</strong></li>
+      ③ <strong>高 Load + 低 <code>%us</code> + 高 <code>%wa</code>（I/O Wait 高）+ 大量 <code>D</code> 态进程</strong> → <strong>优先排查磁盘或 NFS 等等待</strong>，结合进程栈、<code>await</code> 与 I/O 流量核实。仅 <code>%us</code> 低不足以定因，还要看 <code>%sy/%si/%st/%id</code>、cgroup CPU 限流及负载趋势；部分等待场景的 <code>%wa</code> 并不高。</li>
   </ul>
 
   <div class="plop-code-box" style="margin-bottom:10px;">
@@ -291,9 +293,22 @@ WantedBy=multi-user.target
 <span class="c-kw">set</span> -euo pipefail
 <span class="c-kw">export</span> PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-BACKUP_FILE=<span class="c-str">"/var/backups/shop_$(date +%F_%H%M).sql.gz"</span>
-mysqldump <span class="c-flag">--single-transaction</span> <span class="c-flag">-h</span> 127.0.0.1 <span class="c-flag">-u</span> backup_ro shop | gzip &gt; <span class="c-str">"$BACKUP_FILE"</span>
-find /var/backups <span class="c-flag">-name</span> <span class="c-str">"shop_*.sql.gz"</span> <span class="c-flag">-mtime</span> +7 <span class="c-flag">-delete</span>
+<span class="c-cm"># 前提：运行账号可写备份目录，已配置 backup_ro 的非交互认证与所需权限。</span>
+<span class="c-cm"># 例如用权限 600 的客户端配置文件提供认证，勿把密码写进 crontab。</span>
+umask 077
+BACKUP_DIR=/var/backups
+BACKUP_FILE="$BACKUP_DIR/shop_$(date +%F_%H%M%S).sql.gz"
+TMP_FILE=$(mktemp "$BACKUP_DIR/.shop_XXXXXX.tmp")
+<span class="c-cm"># 成功、失败或常规终止时清理临时文件；SIGKILL/断电无法执行 trap。</span>
+trap 'rm -f -- "$TMP_FILE"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mysqldump --single-transaction -h 127.0.0.1 -u backup_ro shop | gzip &gt; "$TMP_FILE"
+gzip -t "$TMP_FILE"
+<span class="c-cm"># 管道与压缩校验都成功后，才在同一文件系统内原子发布正式文件名。</span>
+mv -T -- "$TMP_FILE" "$BACKUP_FILE"
+find "$BACKUP_DIR" -maxdepth 1 -type f -name "shop_*.sql.gz" -mtime +7 -delete
+<span class="c-cm"># 原子发布不等于断电持久化；压缩校验也不等于业务备份可恢复，需定期恢复演练。</span>
 
 <span class="c-cm"># 2. 执行 crontab -e 添加定时规则（分 时 日 月 周）：</span>
 <span class="c-cm"># 每天凌晨 02:30 执行；flock -xn 若发现上一轮锁未释放则立即跳过本轮，日志追加落盘备查</span>

@@ -90,7 +90,7 @@
                 <tr>
                   <td><strong>信号量 (Semaphore)</strong></td>
                   <td>内部维护计数器 <code>N</code>，允许<strong>最多 <code>N</code> 个线程同时进入</strong>（<code>N = 1</code> 时退化为二元信号量，类似 Mutex）。</td>
-                  <td>适合<strong>限流器、数据库连接池槽位控制、生产者消费者模型</strong>（注意：Mutex 必须由加锁线程自己解锁，而信号量可以由线程 A <code>P(wait)</code>、线程 B <code>V(post)</code>！）。</td>
+                  <td>适合<strong>限流器、数据库连接池槽位控制、生产者消费者模型</strong>（注意：POSIX <code>pthread_mutex</code> 要求由持有它的线程解锁，而信号量可由线程 A <code>P(wait)</code>、线程 B <code>V(post)</code>。这不是所有语言 Mutex 的统一规则：Go <code>sync.Mutex</code> 不绑定某个 goroutine，允许跨 goroutine 解锁。）。</td>
                 </tr>
                 <tr>
                   <td><strong>条件变量 (Condition Variable)</strong></td>
@@ -231,6 +231,11 @@
             <pre class="plop-code-pre"><code><span class="c-cm">// ❌ 错误写法：A转给B 先锁A再锁B；同时 B转给A 先锁B再锁A ──▶ 极易形成环形死锁</span>
 <span class="c-cm">// ✅ 正确写法：不管谁转给谁，先按账户 ID 大小排序，始终【先锁 ID 小的，再锁 ID 大的】</span>
 <span class="c-kw">func</span> <span class="c-fn">Transfer</span>(from, to *Account, amount <span class="c-fn">int</span>) &#123;
+    <span class="c-cm">// 同一账户无需转账，先返回以免重复锁住同一个 Mutex。</span>
+    <span class="c-kw">if</span> from.ID == to.ID &#123;
+        <span class="c-kw">return</span>
+    &#125;
+    <span class="c-cm">// 前提：同一账户 ID 始终对应同一个 Account 和同一把锁。</span>
     first, second := from, to
     <span class="c-kw">if</span> from.ID &gt; to.ID &#123;
         first, second = to, from  <span class="c-cm">// 强制统一加锁顺序，从根源上破坏「循环等待」条件</span>

@@ -193,7 +193,7 @@
                 <tr>
                   <td><strong><code>D</code></strong></td>
                   <td><code>TASK_UNINTERRUPTIBLE</code><br/><span style="font-size:11.5px; color:var(--plop-ink-soft);">(及 <code>TASK_KILLABLE</code>)</span></td>
-                  <td><strong>不可中断睡眠：</strong>正在内核深处跟硬件打交道（如等待磁盘 DMA 同步读写、NFS 网络存储挂死）。传统 <code>TASK_UNINTERRUPTIBLE</code> 屏蔽所有信号，<strong style="color:var(--plop-tomato);">连 <code>kill -9</code> 都无法立刻终止它</strong>（需等底层 I/O 返回）；线上出现大量 <code>D</code> 态进程且 <code>load average</code> 飙升，通常说明磁盘或存储网络发生阻塞。<br/>
+                  <td><strong>不可中断睡眠：</strong>正在内核深处跟硬件打交道（如等待磁盘 DMA 同步读写、NFS 网络存储挂死）。传统 <code>TASK_UNINTERRUPTIBLE</code> 等待不会因信号唤醒，<strong style="color:var(--plop-tomato);">连 <code>kill -9</code> 都无法立刻终止它</strong>（需等底层 I/O 返回）；线上出现大量 <code>D</code> 态进程且 <code>load average</code> 飙升，通常说明磁盘或存储网络发生阻塞。<br/>
                   <span style="font-size:12px; color:var(--plop-ink-soft);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <em>进阶补充：Linux 2.6.25 起引入了 <code>TASK_KILLABLE</code>（<code>TASK_UNINTERRUPTIBLE | TASK_WAKEKILL</code>），在 <code>ps/top</code> 中同样显示为 <code>D</code>，但允许响应 <code>SIGKILL</code> 等致命信号（现代 NFS 客户端与部分 VFS 锁路径已采用该状态以支持 <code>kill -9</code> 脱困）。</em></span></td>
                 </tr>
                 <tr>
@@ -212,10 +212,10 @@
 
           <div class="plop-callout warn">
             <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 必考辨析：僵尸进程（Zombie）vs 孤儿进程（Orphan）—— 怎么清理僵尸进程？容器里为什么容易堆积僵尸进程？</strong><br/>
-            1. <strong>孤儿进程（无害）：</strong>父进程先退出了，子进程还在运行 → 子进程会被 <strong><code>init / systemd</code>（PID = 1，或容器内的 init 进程）自动收养</strong>，等子进程结束时由 PID 1 负责调用 <code>wait</code> 回收。<br/>
-            2. <strong>僵尸进程（有害）：</strong>子进程退出了，父进程还在运行却没有调用 <code>wait/waitpid</code> 也没有处理 <code>SIGCHLD</code> 信号 → 残留的 PCB 一直占着 PID 编号，积累过多会导致系统无法创建新进程（报 <code>fork: Resource temporarily unavailable</code>，PID 上限见 <code>/proc/sys/kernel/pid_max</code>）。<br/>
-            3. <strong>为什么 <code>kill -9 僵尸PID</code> 没用？怎么清理？</strong>因为僵尸进程<strong>已经退出了</strong>，信号无法再作用于已终止的进程。正确的清理方法：给它的<strong>父进程</strong>发送 <code>kill -SIGCHLD 父PID</code>，或者<strong>终止未正确回收子进程的父进程</strong>——父进程退出后，这些僵尸进程就会过继给 <code>PID 1 (init)</code>，由 <code>init</code> 调用 <code>wait</code> 统一回收。<br/>
-            4. <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 容器（Docker/K8s）常见坑：</strong>容器里业务主进程往往直接作为 <strong>容器内的 <code>PID 1</code></strong> 运行。如果业务进程（或子进程）拉起了其他子进程且没有写 <code>wait()</code> 回收逻辑，就会在容器里堆积僵尸进程。<strong>解法：</strong>Dockerfile 使用 <code>tini</code> / <code>dumb-init</code> 作为 <code>ENTRYPOINT</code>（或 <code>docker run --init</code>），让专门的轻量级 init 进程担任 <code>PID 1</code> 负责回收。
+            1. <strong>孤儿进程：</strong>父进程先退出，子进程仍在运行。内核会将其交给合适的收养者（如最近的存活祖先 subreaper，否则由所在 PID 命名空间的 init 收养）；收养者需要执行 wait 系列调用回收退出信息。<br/>
+            2. <strong>僵尸进程：</strong>子进程退出后尚未被 wait 系列调用回收，内核保留退出状态、PID 和部分任务结构。大量积累会消耗任务资源，影响新进程创建。显式设置 <code>SIGCHLD=SIG_IGN</code> 或 <code>SA_NOCLDWAIT</code> 可避免生成僵尸，但会影响退出状态获取；默认“忽略”动作与显式 <code>SIG_IGN</code> 不能混同。<br/>
+            3. <strong>为什么 kill -9 无效，怎么清理？</strong>僵尸已经退出，不能再用信号终止一次。应修复父进程的 wait 回收逻辑；仅当父进程已有对应处理逻辑时，发送 <code>SIGCHLD</code> 才可能促使回收。必要时在评估业务影响后重启父进程；后续由 subreaper 或命名空间 init 收养并回收，不保证固定耗时。<br/>
+            4. <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 容器（Docker/K8s）常见坑：</strong>容器里业务主进程往往直接作为 <strong>容器内的 <code>PID 1</code></strong> 运行。如果业务进程（或子进程）拉起了其他子进程且没有写 <code>wait()</code> 回收逻辑，就会在容器里堆积僵尸进程。<strong>解法：</strong>Dockerfile 使用 <code>tini</code> / <code>dumb-init</code> 作为 <code>ENTRYPOINT</code>（或 <code>docker run --init</code>），让轻量级 init 担任 <code>PID 1</code> 回收被其收养的孤儿后代；业务进程仍须正确 wait 自己尚未过继的直接子进程。
           </div>
         </div>
 
@@ -287,15 +287,15 @@
                 </tr>
                 <tr>
                   <td><strong>切换成本</strong></td>
-                  <td><strong>最重（通常涉及更多状态处理）：</strong>陷入内核 + 换 <code>CR3</code> 页表 + <strong>刷 TLB 快表</strong> + 缓存失效</td>
+                  <td><strong>最重（通常涉及更多状态处理）：</strong>保存/恢复执行状态并通常切换地址空间；<strong>PCID 等机制可保留 TLB 条目</strong>，CPU 数据缓存不会因进程切换全部失效，额外成本取决于局部性与负载</td>
                   <td><strong>中等（成本依赖平台与负载）：</strong>陷入内核 + 换内核栈与寄存器（<strong>通常共享地址空间，避免跨地址空间切换</strong>）</td>
-                  <td><strong>极轻（几十纳秒）：</strong><strong>全程在用户态</strong>保存/恢复三五个寄存器（<code>PC/SP/BP</code>），快一个数量级</td>
+                  <td><strong>通常较轻：</strong>由用户态运行时保存/恢复必要状态；实际成本受调度、栈处理与运行时实现影响，不宜固定为几十纳秒或某个倍数</td>
                 </tr>
                 <tr>
                   <td><strong>崩溃与阻塞影响</strong></td>
                   <td><strong>互相隔离：</strong>一个进程段错误崩掉不影响其他进程（如 Chrome 多进程、Nginx worker）</td>
                   <td><strong>一损俱损：</strong>一个线程野指针触发 <code>SIGSEGV</code> 会直接杀掉整个进程；但单个线程 I/O 阻塞不影响同进程其他线程</td>
-                  <td>若采用纯 <code>N:1</code> 模型，一个协程调阻塞 syscall 会卡死整个底层线程；<strong>Go 采用 <code>M:N</code> + <code>netpoller(epoll)</code> 实现了只挂起协程不阻塞线程</strong></td>
+                  <td>纯 <code>N:1</code> 模型中，阻塞 syscall 可阻塞承载协程的线程。Go 的可轮询网络 I/O 可借助非阻塞 fd 与 netpoller 挂起 G；<strong>一般阻塞 syscall 仍可能阻塞 M</strong>，运行时会交接或回收 P，让其他 M 继续执行可运行 G。</td>
                 </tr>
                 <tr>
                   <td><strong>最佳适用场景</strong></td>
@@ -338,12 +338,12 @@
                 <tr>
                   <td><strong>① 特权模式切换</strong><br/>(用户态 ↔ 内核态)</td>
                   <td>同一线程内，Ring 3 ↔ Ring 0，保存通用寄存器到内核栈。</td>
-                  <td>开销最小（~百纳秒），主要损耗在指令流水线冲刷与 KPTI 页表切换。</td>
+                  <td>有入口、现场保存、检查与返回等成本；启用 KPTI 时还涉及页表切换。实际耗时依硬件、配置和调用路径而变。</td>
                 </tr>
                 <tr>
                   <td><strong>② 同进程线程切换</strong><br/>(Thread A → Thread B)</td>
-                  <td>陷入内核，保存 Thread A 的 CPU 寄存器与内核栈指针，恢复 Thread B 的寄存器与栈；<strong><code>CR3</code> 页表基址不变！</strong></td>
-                  <td><strong>TLB 快表不失效！</strong>但若切到不同逻辑核或访问不同数据，L1/L2 Cache 热度可能下降（~1 μs）。</td>
+                  <td>陷入内核，保存 Thread A 的 CPU 寄存器与内核栈指针，恢复 Thread B 的寄存器与栈；两者通常共享地址空间，无需因更换线程而切换到另一个进程的地址空间。</td>
+                  <td>通常能复用同一地址空间的 TLB 条目；迁核、映射变化和工作集竞争仍可能增加 TLB 未命中与缓存成本，不宜记成固定耗时。</td>
                 </tr>
                 <tr>
                   <td><strong>③ 跨进程上下文切换</strong><br/>(Process A → Process B)</td>

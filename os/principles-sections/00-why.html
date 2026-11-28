@@ -33,8 +33,8 @@
         ② <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-map"></use></svg> 虚拟地址空间的「上下分半」与「用户栈 / 内核栈」
       </div>
       <div style="font-size:12.8px; line-height:1.6; color:var(--plop-ink-text);">
-        • <strong>低地址用户区（各进程私有）+ 高地址内核区（所有进程共享）：</strong>每个进程的虚拟地址空间分成上下两半——下半部分是<strong>用户空间</strong>（放进程自己的代码、全局变量、堆、栈，进程间完全隔离）；上半部分是<strong>内核空间</strong>（<strong>所有进程的页表高地址区都映射到同一个操作系统内核</strong>，普通用户态 Ring 3 禁止访问）。<br/>
-        • <strong>用户栈 vs 内核栈：</strong>平时跑用户代码用用户栈；一旦通过 <code>syscall</code> 进入内核态（Ring 0），CPU 会立刻把栈指针切换到该线程在内核区的<strong>专属内核栈（8KB/16KB）</strong>。
+        • <strong>低地址用户区（各进程私有）+ 高地址内核区（所有进程共享）：</strong>每个进程的虚拟地址空间分成上下两半——下半部分是<strong>用户空间</strong>（放进程自己的代码、全局变量、堆、栈，进程间完全隔离）；上半部分是<strong>内核空间</strong>（<strong>传统布局下各进程共享完整内核映射</strong>，普通用户态 Ring 3 禁止访问；启用 KPTI 时，用户页表只保留进出内核所需的少量内核映射，进入内核后切换到完整内核页表）。<br/>
+        • <strong>用户栈 vs 内核栈：</strong>平时跑用户代码用用户栈；以 x86-64 为例，<code>syscall</code> 指令切换特权级并跳转到内核入口，<strong>不会自动保存用户 RSP 或切换到内核栈</strong>；由内核入口代码保存用户栈指针并切换到该线程的内核栈，栈大小依架构与内核配置而定。
       </div>
     </div>
 
@@ -69,7 +69,7 @@
           <tr>
             <td><strong>① <code>TLB 快表</code></strong><br/>(地址翻译缓存)</td>
             <td><strong>CPU 芯片内部</strong><br/>(MMU 单元里)</td>
-            <td>CPU 硬件自动查，<br/>换 <code>CR3</code> 时刷新</td>
+            <td>CPU 硬件管理；<br/>切页表时是否保留条目取决于 PCID 等机制</td>
             <td>最近用过的<strong>「虚拟页号 ➔ 物理页帧号」地址映射关系</strong></td>
             <td>因为<strong>页表本身放在内存条里</strong>，每次去内存条查 4 级页表太慢，用 TLB 省去查表访存。</td>
           </tr>
@@ -157,7 +157,7 @@
         </div>
         <div style="background:#FFFDF7; border:1.8px solid var(--plop-ink); border-radius:8px; padding:7px 10px; margin-top:8px; font-size:12px;">
           <strong style="color:#15803d;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 地址翻译硬件：<code>CR3 寄存器</code> + <code>MMU</code> + <code>TLB 快表</code></strong><br/>
-          • <strong><code>CR3</code>：</strong>存当前进程页表在【内存条】里的起始物理地址（切进程 = 改 <code>CR3</code>）<br/>
+          • <strong><code>CR3</code>：</strong>包含当前页表根的物理地址等信息；跨地址空间切换通常更新它，启用 KPTI 时同一线程进出内核也会切页表<br/>
           • <strong><code>TLB 快表</code>：</strong>在 CPU 内缓存最近查过的「虚拟页 ➔ 物理页」映射；未命中时由 <code>MMU</code> 顺着 <code>CR3</code> 去下面内存条查页表
         </div>
       </div>

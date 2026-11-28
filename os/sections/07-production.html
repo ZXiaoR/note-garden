@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>新云服务器到手 5 分钟内完成防暴力破解加固，看懂生产高并发必调的几项 <code>sysctl</code> 内核参数（避开早已废弃的网传错参），正确处置 <code>kill -9</code> 都杀不死的僵尸进程与 <code>D</code> 态进程，厘清裸机到容器集群的演进代价。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>新云服务器到手 5 分钟内完成防暴力破解加固，看懂生产高并发必调的几项 <code>sysctl</code> 内核参数（避开早已废弃的网传错参），区分僵尸进程与不同 <code>D</code> 态等待路径，正确排查信号无法立即生效的原因，厘清裸机到容器集群的演进代价。
 </div>
 
 <!-- 07.1 · 新服务器到手第一件事：SSH 密钥加固与防火墙红线 -->
@@ -23,7 +23,7 @@
 
   <ol style="line-height:1.68;">
     <li><strong>先配好公钥免密登录，验证新窗口能连上再禁密码（防把自己锁在门外！）</strong>：在本机生成密钥 <code>ssh-keygen -t ed25519</code>，用 <code>ssh-copy-id ubuntu@服务器IP</code> 把公钥写入服务器的 <code>~/.ssh/authorized_keys</code>；<strong>先不要关当前终端窗口</strong>，新开一个窗口确认免密能顺利登进去。</li>
-    <li><strong>收紧 <code>/etc/ssh/sshd_config</code> 关闭密码认证与直接 root 登录</strong>：设置 <code>PasswordAuthentication no</code> 与 <code>PermitRootLogin no</code>，检查语法 <code>sudo sshd -t</code> 无误后执行 <code>sudo systemctl reload ssh</code>。</li>
+    <li><strong>收紧 <code>/etc/ssh/sshd_config</code> 关闭密码认证与直接 root 登录</strong>：设置 <code>PasswordAuthentication no</code>、<code>KbdInteractiveAuthentication no</code> 与 <code>PermitRootLogin no</code>，关闭普通密码、PAM 键盘交互密码认证与直接 root 登录。先检查 <code>Include</code> 引入的配置和 <code>Match</code> 条件块：同一关键字通常取先读到的值，仅修改主文件未必生效。执行 <code>sudo sshd -t</code> 校验语法，再用 <code>sudo sshd -T -C user=ubuntu,addr=198.51.100.10,host=client.example</code> 核对目标用户与来源对应的有效配置（将示意用户、客户端地址和主机名替换为实际值），最后执行 <code>sudo systemctl reload ssh</code>（部分发行版服务名为 <code>sshd</code>），保留旧窗口并从新窗口验证密钥登录。</li>
     <li><strong>云安全组 + 主机防火墙最小开放</strong>：只对公网开放 <code>80 / 443</code>（SSH <code>22</code> 端口建议在云安全组限定公司办公网/跳板机 IP）。<strong>特别提醒</strong>：如果这台机器同时跑了 Docker，切记 <code>docker run -p 3306:3306</code> 会通过内核 <code>PREROUTING</code> 链直接绕过主机 <code>ufw</code> 防火墙——数据库端口务必绑 <code>127.0.0.1</code> 或靠外层云安全组兜底（详见 <a href="../docker/principles.html#iptables-nat">Docker 原理篇 03.2</a>）。</li>
   </ol>
 </div>
@@ -69,9 +69,9 @@
           <td>控制内核把匿名内存换出到慢速磁盘 Swap 分区的积极度。调低至 <code>1~10</code> 可避免 MySQL / Redis 因内存页换入换出引发百毫秒级延迟抖动。</td>
         </tr>
         <tr>
-          <td><code>fs.file-max = 1048576</code></td>
+          <td><code>fs.file-max</code><br><span style="font-size:11px;">按容量规划设置，无通用推荐值</span></td>
           <td>整机所有进程总打开句柄上限</td>
-          <td>配合单进程 <code>LimitNOFILE=65535</code>，确保整机百万长连接网关不会触碰全局文件表天花板。</td>
+          <td>先用 <code>sysctl fs.file-max fs.nr_open</code>、<code>cat /proc/sys/fs/file-nr</code> 和目标进程的 <code>/proc/&lt;pid&gt;/limits</code> 核对全局用量与进程上限。<code>LimitNOFILE=65535</code> 的单进程无法承载百万连接；代理还需计入上下游连接、日志等 fd，并留余量。按进程数及连接模型规划，避免把原本更高的全局上限降成 <code>1048576</code>。</td>
         </tr>
       </tbody>
     </table>
@@ -90,23 +90,23 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 07.3 僵尸进程（<code>Z</code> 态）与不可中断睡眠（<code>D</code> 态）的正确处置</h3>
 
   <p>
-    线上唯独有两类进程连至高无上的 <code>kill -9 (SIGKILL)</code> 都无能为力，但两者的成因和处置方法完全相反：
+    进程在收到 <code>SIGKILL</code> 后仍出现在进程列表中，常需区分已经退出的僵尸与仍在等待的任务；不能仅凭 D 状态就判断它一定无法响应致命信号：
   </p>
 
   <div class="wb-grid-2">
     <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:10px; padding:12px 14px;">
       <div style="font-weight:900; font-size:13.8px; color:var(--plop-tomato); margin-bottom:6px;">① 僵尸进程 <code>Z (defunct)</code> —— “死人无法再死一次”</div>
       <p style="margin:0; font-size:12.7px; line-height:1.62; color:var(--plop-ink-text);">
-        • <strong>为什么杀不死</strong>：它其实<strong>早就已经退出了</strong>，内存和文件全释放了，只剩内核进程表里一行几十字节的退出码记录，苦等它不负责任的父进程调 <code>waitpid()</code> 收尸（若泄漏上万个会把整机可用 PID 号占光！）。<br>
-        • <strong>怎么清理</strong>：不要杀僵尸自己，敲 <strong><code>ps -o ppid= -p &lt;僵尸PID&gt;</code> 查出它的父进程 PPID</strong>，通知或重启那个有 Bug 的父进程；一旦父进程退出，所有僵尸会被系统 <code>PID 1 (systemd / tini)</code> 自动领养并一秒收尸清空！
+        • <strong>为什么杀不死</strong>：它其实<strong>早就已经退出了</strong>，用户地址空间和打开文件等资源已释放，但仍保留退出状态、PID 和部分内核任务结构，等待父进程用 <code>waitpid()</code> 等调用回收；大量积累会消耗任务资源。<br>
+        • <strong>怎么清理</strong>：不要杀僵尸自己，敲 <strong><code>ps -o ppid= -p &lt;僵尸PID&gt;</code> 查出它的父进程 PPID</strong>，优先修复父进程的 wait 逻辑，必要时评估业务影响后重启它。父进程退出后，由合适的 subreaper 或所在 PID 命名空间的 init 收养并回收；需要收养者正确执行 wait，不保证一秒清空。
       </p>
     </div>
 
     <div style="background:#FFFDF7; border:2px solid var(--plop-ink); border-radius:10px; padding:12px 14px;">
       <div style="font-weight:900; font-size:13.8px; color:#15803d; margin-bottom:6px;">② 不可中断睡眠 <code>D</code> 态 —— “正卡在内核保护区等硬件”</div>
       <p style="margin:0; font-size:12.7px; line-height:1.62; color:var(--plop-ink-text);">
-        • <strong>为什么杀不死</strong>：线程此时正陷在内核态与磁盘控制器或远程 <code>NFS</code> 网络盘做 DMA 交互，若半途被信号强行打断会导致内核数据结构与硬件状态错乱崩溃，因此内核故意在此时屏蔽一切信号（包括 <code>SIGKILL</code>）。<br>
-        • <strong>怎么处置</strong>：恢复断联的 NFS 挂载（<code>umount -lf</code> 懒卸载故障网络盘）、排查故障坏盘；若底层硬件彻底死锁不响应，只能重启宿主机恢复。
+        • <strong>信号为何可能无法立即生效</strong>：传统 <code>TASK_UNINTERRUPTIBLE</code> 等待路径不会因信号唤醒，待等待条件满足后才有机会处理待决信号；D 态也可能对应 <code>TASK_KILLABLE</code>，这类等待可响应 SIGKILL 等致命信号。D 态并不必然是正在做 DMA，也可能是其他内核等待。<br>
+        • <strong>怎么处置</strong>：结合 <code>ps</code>、<code>/proc/&lt;pid&gt;/wchan</code>、有权限时的线程内核栈与存储日志定位等待点，优先修复磁盘、NFS 服务端或网络。<code>umount -l</code> 只是从目录树延迟分离挂载，并不保证解除已有 I/O；强制卸载也需按文件系统支持和业务影响评估。确认故障无法恢复后，再安排主机重启。
       </p>
     </div>
   </div>
@@ -128,7 +128,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">1. 你在 <code>ps aux</code> 里看到 500 个状态为 <code>Z</code>、名字带 <code>[sh] &lt;defunct&gt;</code> 的僵尸进程，你写循环对这 500 个 PID 逐一执行 <code>sudo kill -9</code>，能把它们清掉吗？</span></summary>
     <div class="drawer-body">
-      <p><strong>一个都清不掉。</strong><code>Z</code> 态进程已经死亡，不再接收任何信号。正确做法是用 <code>ps -ef</code> 找出生成这 500 个子进程的<strong>共同父进程（PPID）</strong>，修复父进程忘记调用 <code>wait()</code> 回收子进程的代码并重启该父进程，僵尸进程就会被 <code>PID 1</code> 瞬间清理干净。</p>
+      <p><strong>一个都清不掉。</strong><code>Z</code> 态进程已经死亡，不再接收任何信号。正确做法是用 <code>ps -ef</code> 找出生成这 500 个子进程的<strong>共同父进程（PPID）</strong>，修复父进程的 <code>wait()</code> 回收逻辑；必要时评估业务影响后重启父进程，由合适的 subreaper 或命名空间 init 收养并回收，不能保证瞬间清理。</p>
     </div>
   </details>
   <details class="plop-drawer">

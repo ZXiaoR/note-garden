@@ -216,7 +216,7 @@
           <div class="plop-callout warn">
             <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 资深面试必问陷阱：为什么在 Signal 信号处理函数里，严禁调用 <code>printf()</code>、<code>malloc()</code>、<code>free()</code>？</strong><br/>
             因为信号是<strong>异步随时打断主线程</strong>的！假设你的主线程正在执行 <code>malloc()</code> 分配内存，<strong>刚刚拿到了 <code>ptmalloc</code> 内部的全局堆锁（Arena Lock）</strong>；恰在此时，一个 <code>SIGTERM</code> 信号劈头打断了主线程，CPU 跳进你写的信号处理函数——如果你在信号处理函数里又调用了 <code>printf()</code> 或 <code>malloc()</code>，它会尝试<strong>再次申请同一把已经被主线程持有的堆锁</strong>！主线程在等信号处理函数返回才能放锁，信号处理函数在等主线程放锁，<strong>当场触发单线程自死锁（Self-Deadlock），进程永久卡死！</strong><br/>
-            <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> <strong>正确做法：</strong>信号处理函数里只能调用 POSIX 认证的<strong>异步信号安全函数（Async-Signal-Safe，如原始系统调用 <code>write()</code>）</strong>，或者仅仅设置一个 <code>volatile sig_atomic_t stop_flag = 1;</code>（或往 <code>eventfd / self-pipe</code> 写 1 字节），让主事件循环自己优雅退出！
+            <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> <strong>正确做法：</strong>信号处理函数里只能调用 POSIX 认证的<strong>异步信号安全函数（Async-Signal-Safe，如原始系统调用 <code>write()</code>）</strong>，或者仅仅设置一个 <code>volatile sig_atomic_t stop_flag = 1;</code>，让主事件循环自己优雅退出；需要唤醒事件循环时，可向非阻塞 <code>self-pipe</code> 写 1 字节，或用 <code>write()</code> 向 <code>eventfd</code> 写入一个值为 1 的 <code>uint64_t</code>（8 字节，写 1 字节会返回 <code>EINVAL</code>）。通知 fd 应提前创建，处理函数中保存并恢复 <code>errno</code>，处理 <code>EINTR</code>，并在非阻塞写返回 <code>EAGAIN</code> 时保留退出标志，避免阻塞或丢失退出请求。
           </div>
 
           <div class="plop-callout tip"><strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> 本章先记住：</strong>隔离的进程需要约定通信方式；共享数据以后，还需要同步。</div>

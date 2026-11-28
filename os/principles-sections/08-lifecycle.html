@@ -65,7 +65,7 @@
               <div style="font-size:13px; line-height:1.6; color:var(--plop-ink-text);">
                 <code>uptime / top</code> 顶部的 1 / 5 / 15 分钟 <code>load average</code>，统计的是单位时间内<strong>处于「可运行态 <code>R</code>」+「不可中断睡眠态 <code>D</code>（等磁盘/NFS I/O）」的平均任务数</strong>！<br/>
                 • <strong>为什么 Linux 要把等磁盘的 <code>D</code> 态也算进 Load？</strong>因为它们代表着“系统正在承受的总体工作需求”。<br/>
-                • <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 黄金排障推论：</strong>假设一台 8 核服务器，<strong><code>load average</code> 飙到了 40，但 <code>top</code> 看 CPU 使用率 <code>%us</code> 只有 5%</strong>——发生了什么？说明<strong>根本不是 CPU 算力不够，而是磁盘 I/O 或 NFS 存储卡死了（观察 <code>%wa</code> 极高，大批线程卡在 <code>D</code> 状态排队等磁盘）</strong>！
+                • <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 黄金排障推论：</strong>假设一台 8 核服务器，<strong><code>load average</code> 飙到了 40，但 <code>top</code> 看 CPU 使用率 <code>%us</code> 只有 5%</strong>——发生了什么？<strong>仅凭这两个数还不能定因</strong>。先看 <code>%sy/%si/%st/%id/%wa</code>、<code>vmstat</code> 的 <code>r/b</code> 与任务状态；大量 D 态任务提示检查磁盘、NFS 或其他内核等待，再用进程栈和 I/O 指标核实。也要检查 cgroup CPU 限流与虚拟机 steal，并区分 Load 的平均窗口和 CPU 的当前采样。
               </div>
             </div>
 
@@ -76,7 +76,7 @@
               <div style="font-size:13px; line-height:1.6; color:var(--plop-ink-text);">
                 <strong>完全不是！</strong>Linux 的信条是“空闲的内存就是浪费的内存”，它会把没用的物理内存全拿去做 <strong><code>buff/cache</code>（即第 07 章的 Page Cache 页缓存 + 可回收 Slab <code>SReclaimable</code>）</strong>。<br/>
                 • <strong>看哪个指标才准？</strong>必须看最右边的 <strong><code>available</code>（真实可用内存）</strong>！因为一旦新进程需要申请内存，内核瞬间就能把 <code>buff/cache</code> 里的干净缓存页回收腾出来。<br/>
-                • 只有当 <strong><code>available</code> 趋近于 0，且 <code>vmstat 1</code> 里的 <code>si / so</code>（每秒 Swap 换入/换出）持续非 0</strong> 时，才说明物理内存真的见底、开始发生换页抖动了！
+                • <strong><code>available</code> 持续偏低提示整机内存压力</strong>，应结合进程 RSS/PSS 趋势、<code>/proc/pressure/memory</code>、回收及 OOM 日志判断。<code>vmstat 1</code> 的 <code>si/so</code> 持续升高可提示换页压力，但<strong>未启用 Swap 时，即使严重缺内存，二者也可始终为 0</strong>；容器还需单独检查 cgroup 内存限额与用量。单次余量充裕也不能排除缓慢泄漏。
               </div>
             </div>
           </div>
@@ -160,7 +160,10 @@ dmesg -T | grep -E -i "oom|killed process|out of memory"
 <span class="c-cm"># ③ 磁盘 100% 满但 du 找不到大文件？揪出还持有「已删除文件 fd (deleted)」的进程并确认写入方；优先让服务轮转或重新打开日志</span>
 lsof +L1
 lsof | grep deleted
-: &gt; /path/to/still_open_huge.log   <span class="c-cm"># 用截断代替 rm，瞬间释放磁盘块且无需重启进程！</span></code></pre>
+<span class="c-cm"># 已删除文件：通知服务重开日志或滚动重启，以释放旧句柄。</span>
+<span class="c-cm"># 下列应急操作仅适用于仍存在的原文件，且允许丢弃日志、写入方使用 O_APPEND：</span>
+truncate -s 0 /path/to/existing_active.log
+<span class="c-cm"># 非追加写的 offset 不会随截断重置，可能产生空洞；不要对重建的同名新文件操作。</span></code></pre>
           </div>
         </div>
 
@@ -270,7 +273,7 @@ lsof | grep deleted
                 <summary><span class="plop-drawer-title">Q2：为什么 <code>kill -9</code> 杀不死 <code>D</code> 状态和 <code>Z</code> 状态的进程？</span></summary>
                 <div class="drawer-body">
                   <p>• <strong><code>Z</code>（僵尸态）：</strong>进程<strong>已经终止</strong>（内存和资源早已释放），只剩个 PCB 空壳等父进程调用 <code>wait()</code> 回收，无法再对已终止进程发信号（应让父进程正确调用 wait 回收；单发 SIGCHLD 不保证有效）。<br/>
-                  • <strong><code>D</code>（不可中断睡眠）：</strong>进程正在内核驱动里等待磁盘 DMA 或远程存储硬件完成，传统 <code>TASK_UNINTERRUPTIBLE</code> 为防止硬件状态不一致屏蔽了所有信号，<code>SIGKILL</code> 必须等硬件 I/O 返回后才能被处理（注：Linux 2.6.25 起新增了 <strong><code>TASK_KILLABLE</code></strong>，在 <code>ps/top</code> 中同样显示为 <code>D</code>，但允许 NFS 等路径响应 <code>SIGKILL</code> 终止）。</p>
+                  • <strong><code>D</code>（不可中断睡眠）：</strong>进程正在内核驱动里等待磁盘 DMA 或远程存储硬件完成，传统 <code>TASK_UNINTERRUPTIBLE</code> 不会因信号唤醒，<code>SIGKILL</code> 需等待该等待路径恢复执行后才有机会处理，等待原因不一定是硬件 I/O（注：Linux 2.6.25 起新增了 <strong><code>TASK_KILLABLE</code></strong>，在 <code>ps/top</code> 中同样显示为 <code>D</code>，但允许 NFS 等路径响应 <code>SIGKILL</code> 终止）。</p>
                 </div>
               </details>
 
@@ -299,7 +302,7 @@ lsof | grep deleted
                 <summary><span class="plop-drawer-title">Q7：调用 <code>write()</code> 返回成功了，如果此时进程崩溃 vs 整机断电，数据会丢吗？</span></summary>
                 <div class="drawer-body">
                   <p>• <strong>如果只是你的应用程序进程崩溃（如 <code>kill -9</code> 或段错误）：数据不会丢！</strong>因为 <code>write()</code> 已经把数据拷进了<strong>操作系统内核的 Page Cache</strong>，进程虽然死了，但内核还活着，内核的回写线程（flusher）照样会把这页脏页刷进磁盘！<br/>
-                  • <strong>如果是操作系统内核 Panic 或整机拔电源断电：数据会丢！</strong>因为 Page Cache 也是 DRAM 内存，断电即失；要想防整机断电，必须在 <code>write()</code> 后调用 <strong><code>fsync() / fdatasync()</code></strong> 强制刷入物理磁盘介质。</p>
+                  • <strong>如果是操作系统内核 Panic 或整机拔电源断电：数据会丢！</strong>因为 Page Cache 也是 DRAM 内存，断电即失；要想防整机断电，必须在 <code>write()</code> 后调用 <strong><code>fsync() / fdatasync()</code></strong> 同步数据并检查返回值；新建或重命名文件还需同步相关父目录，设备也必须正确兑现持久化语义。</p>
                 </div>
               </details>
 
@@ -317,12 +320,15 @@ lsof | grep deleted
         <div class="wb-card" id="sources" style="background:var(--plop-sheet); margin-top:18px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
             <h3 style="margin:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 核对依据与 Linux 内核权威参考（Linux 5.x / 6.x · x86-64）</h3>
-            <span class="plop-tag periwinkle">修订：2026-11-12</span>
+            <span class="plop-tag periwinkle">修订：2026-11-28</span>
           </div>
           <p style="font-size:13.4px;">
             本篇手账以 <strong>现代 Linux 内核（5.x / 6.x）与 x86-64 架构</strong> 为基准，结合经典教材《Operating Systems: Three Easy Pieces (OSTEP)》（三大主线：虚拟化、并发、持久化）与《深入理解 Linux 内核 / Linux 内核设计与实现》整理核对。以下为内核官方文档与 man 手册直达链接：
           </p>
           <ul class="source-links-grid">
+            <li><a href="https://man7.org/linux/man-pages/man2/open.2.html" target="_blank" rel="noopener">O_DIRECT 与同步写</a> · <a href="https://man7.org/linux/man-pages/man2/waitpid.2.html" target="_blank" rel="noopener">wait 与僵尸回收</a> · <a href="https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html" target="_blank" rel="noopener">subreaper 收养规则</a></li>
+            <li><a href="https://go.dev/src/runtime/HACKING" target="_blank" rel="noopener">Go 运行时 G/M/P 与阻塞调用</a> · <a href="https://man7.org/linux/man-pages/man3/pthread_mutex_lock.3p.html" target="_blank" rel="noopener">POSIX mutex 所有权</a></li>
+            <li><a href="https://man7.org/linux/man-pages/man2/eventfd.2.html" target="_blank" rel="noopener">eventfd 读写约束</a> · <a href="https://pkg.go.dev/sync#Mutex" target="_blank" rel="noopener">Go Mutex 语义</a> · <a href="https://man7.org/linux/man-pages/man2/truncate.2.html" target="_blank" rel="noopener">truncate 与文件偏移</a></li>
             <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.kernel.org/scheduler/index.html" target="_blank" rel="noopener">Linux Kernel Scheduler (CFS &amp; EEVDF)</a> · <a href="https://docs.kernel.org/scheduler/sched-design-CFS.html" target="_blank" rel="noopener">CFS 设计文档</a></li>
             <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.kernel.org/mm/index.html" target="_blank" rel="noopener">Linux Memory Management (MM)</a> · <a href="https://docs.kernel.org/mm/page_tables.html" target="_blank" rel="noopener">x86-64 多级页表</a> · <a href="https://docs.kernel.org/admin-guide/mm/transhuge.html" target="_blank" rel="noopener">透明大页 THP</a></li>
             <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://man7.org/linux/man-pages/man7/epoll.7.html" target="_blank" rel="noopener">man 7 epoll (LT / ET / EPOLLEXCLUSIVE)</a> · <a href="https://kernel.dk/io_uring.pdf" target="_blank" rel="noopener">io_uring 异步 I/O 白皮书</a></li>

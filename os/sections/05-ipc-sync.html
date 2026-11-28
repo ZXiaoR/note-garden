@@ -96,7 +96,7 @@
     </li>
     <li style="margin-top:8px;">
       <strong>第四步 · 两个线程互相卡死一动不动（死锁 Deadlock）怎么防？</strong><br>
-      线程 A 攥着<strong>锁 1</strong> 等<strong>锁 2</strong>，线程 B 攥着<strong>锁 2</strong> 等<strong>锁 1</strong>，双方互不相让就构成了死锁。工程上最铁的两条防线：① <strong>全局约定严格的固定加锁顺序</strong>（例如涉及两个账户转账时，一律先锁 <code>user_id</code> 较小的那个账户，再锁较大的账户，彻底打破循环等待）；② <strong>持锁期间严禁发起慢速网络 RPC 或磁盘调用</strong>，尽量缩小锁粒度。
+      线程 A 攥着<strong>锁 1</strong> 等<strong>锁 2</strong>，线程 B 攥着<strong>锁 2</strong> 等<strong>锁 1</strong>，双方互不相让就构成了死锁。工程上最铁的两条防线：① <strong>全局约定严格的固定加锁顺序</strong>（例如涉及两个账户转账时，先处理同账户转账；不同账户统一先锁 <code>user_id</code> 较小的账户，再锁较大的账户，打破循环等待（同一账户 ID 须对应同一把锁））；② <strong>持锁期间严禁发起慢速网络 RPC 或磁盘调用</strong>，尽量缩小锁粒度。
     </li>
   </ol>
 
@@ -117,7 +117,7 @@
   <ul>
     <li><strong>等 I/O 的任务主动让位（阻塞休眠）</strong>：两三百个进程里，95% 此刻其实都处于 <code>S</code> 态在等网络请求或定时器，根本不在运行队列里争抢 CPU。</li>
     <li><strong>都在猛算的任务按毫微秒级轮流分账（<code>CFS / EEVDF</code> 公平调度）</strong>：如果两个进程都在做视频压缩或加密计算，调度器不会让第一个算完半小时再理第二个，而是记下每个人已经用了多少虚拟运行时间（<code>vruntime</code>），谁欠的账多（刚从 I/O 等待醒来的交互接口请求）就优先让谁上 CPU 跑几毫秒，兼顾<strong>低延迟响应</strong>与<strong>吞吐公平</strong>。</li>
-    <li><strong>为什么线程不是开得越多越快？—— 上下文切换（Context Switch）有硬成本！</strong>每次从线程 A 切到线程 B，CPU 都得保存 A 的寄存器现场、恢复 B 的现场（若是跨进程切换还要刷新页表基址寄存器 <code>CR3</code>，冲刷掉热乎的 CPU 缓存与 <code>TLB</code>，单次耗时约数微秒）。如果盲目开出几万个活跃线程争抢 4 颗核，CPU 光顾着来回“存书签、翻书签”（<code>top</code> 里 <code>%sy</code> 内核态飙高、<code>vmstat</code> 里 <code>cs</code> 每秒百万次），真正干业务活的时间反而所剩无几！</li>
+    <li><strong>为什么线程不是开得越多越快？—— 上下文切换（Context Switch）有硬成本！</strong>每次从线程 A 切到线程 B，CPU 都得保存 A 的寄存器现场、恢复 B 的现场（跨进程通常还需切换地址空间；PCID 等机制可以保留带标签的 <code>TLB</code> 条目，CPU 数据缓存也不会因进程切换就全部失效。不过工作集变化、迁核与缓存竞争会降低局部性，实际开销依硬件、内核配置和负载而变）。如果盲目开出几万个活跃线程争抢 4 颗核，CPU 光顾着来回“存书签、翻书签”（<code>top</code> 里 <code>%sy</code> 内核态飙高、<code>vmstat</code> 里 <code>cs</code> 每秒百万次），真正干业务活的时间反而所剩无几！</li>
   </ul>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:14px;">
@@ -134,7 +134,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">2. 转账接口支持用户 A 转给用户 B，代码里写 <code>lock(fromUser); lock(toUser);</code>，上线后小林给小周转 10 元的同时，小周正好也给小林转 20 元，会发生什么？怎么改一行代码根治？</span></summary>
     <div class="drawer-body">
-      <p>会触发经典<strong>双向交叉死锁</strong>：请求 1 锁住小林等小周，请求 2 锁住小周等小林，两个请求永久卡死！只需在加锁前按唯一主键排好固定顺序：<code>first, second := min(fromID, toID), max(fromID, toID)</code>，两个请求都<strong>统一先锁 ID 小的小林、再锁 ID 大的小周</strong>，死锁条件当场瓦解。</p>
+      <p>会触发经典<strong>双向交叉死锁</strong>：请求 1 锁住小林等小周，请求 2 锁住小周等小林，两个请求永久卡死！先处理 <code>fromID == toID</code> 的同账户情况，避免重复锁住同一把锁；不同账户再按唯一主键排好固定顺序：<code>first, second := min(fromID, toID), max(fromID, toID)</code>，两个请求都<strong>统一先锁 ID 小的账户、再锁 ID 大的账户</strong>，并保证同一账户 ID 对应同一把锁。</p>
     </div>
   </details>
 </div>
