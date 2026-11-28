@@ -10,14 +10,14 @@
 <!-- 02.1 · HTTP 缓存决策状态机与四级缓存查找优先级 -->
 <div class="wb-card" id="cache-state-machine" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 02.1 · 缓存决策链路：<code>Service Worker → Memory Cache → Disk Cache</code> 查找顺序与强缓存 / 协商缓存状态机</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 02.1 浏览器缓存查找优先级与 RFC 9111 状态机图解 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 02.1 · 缓存分层：Service Worker、Memory / Disk Cache 与 HTTP 缓存状态机</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 02.1 浏览器缓存分层与 RFC 9111 状态机图解 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#http-cache-practice">实战篇 05.2</a> 与 <a href="index.html#self-check">08.1（场景 01）</a> —— DevTools Network 面板里的 <code>200 (from memory cache)</code>、<code>200 (from disk cache)</code> 与 <code>304 Not Modified</code> 究竟按什么优先级和状态机流转？
   </p>
 
   <p>
-    当渲染进程准备加载一份资源时，请求并不会直接发往网卡，而是依次穿过四层缓存筛选：<strong>① Service Worker 线程拦截（若已注册）→ ② 渲染进程内存缓存（<code>Memory Cache</code>）→ ③ 网络服务磁盘缓存（<code>Disk Cache</code>）→ ④ 发起真实网络请求</strong>。<br>
+    理解缓存应区分三类机制：受 Service Worker 控制的请求可由其 <code>fetch</code> 事件处理并读取 <code>Cache Storage</code>；普通网络加载可复用 HTTP 缓存；渲染器也可能复用文档已加载的资源。<strong>不能将 Service Worker → Memory Cache → Disk Cache 背成所有请求必经的标准优先级</strong>：是否控制页面、请求类型、资源复用和浏览器实现都会影响路径。下图只讨论普通可缓存 GET 的 HTTP 缓存决策，不涵盖 Service Worker 自定义策略和所有错误响应。<br>
     在互联网标准征求意见稿（<code>RFC</code>，Request for Comments）第 9111 号 HTTP 缓存规范中，本地缓存遵循统一的<strong>「强缓存新鲜度检查（Freshness）→ 条件请求协商验证（Validation）」两阶段状态机</strong>（其中 <code>ETag</code> 即 Entity Tag，实体标签）：
   </p>
 
@@ -110,8 +110,8 @@
         <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> <code>Memory Cache</code> vs <code>Disk Cache</code> 隔离差异
       </div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.62; color:var(--plop-ink-text);">
-        <li><strong><code>Memory Cache</code>（渲染进程虚拟内存内，<code>0ms</code> 读取）</strong>：缓存当前文档已加载过的图片解码位图、字体与脚本；<strong>一旦关闭当前标签页，渲染进程销毁，Memory Cache 随之清空</strong>。</li>
-        <li><strong><code>Disk Cache</code>（Network Service 统一管理，落盘持久化）</strong>：跨浏览器重启共享（注意：现代 Chrome 引入了<strong>缓存分区 Cache Partitioning</strong>，按顶级站点双键隔离 Disk Cache，防止恶意网站通过探测公共脚本是否命中缓存来刺探用户的历史浏览记录）。</li>
+        <li><strong><code>Memory Cache</code>（渲染器内存中的资源复用）</strong>：缓存当前文档已加载过的图片解码位图、字体与脚本；<strong>生命周期由文档引用、缓存策略与内存压力决定；关闭一个标签页并不必然终止共享渲染进程，也不保证立刻清空所有资源</strong>。</li>
+        <li><strong><code>Disk Cache</code>（Network Service 统一管理，落盘持久化）</strong>：跨浏览器重启共享（注意：现代 Chrome 引入了<strong>缓存分区 Cache Partitioning</strong>，按网络隔离键划分 HTTP 缓存（涉及顶级站点、框架站点等维度），防止恶意网站通过探测公共脚本是否命中缓存来刺探用户的历史浏览记录）。</li>
       </ul>
     </div>
 
@@ -120,7 +120,7 @@
         <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 新鲜度寿命与 <code>Age</code> 扣除公式（规避本地时钟偏差）
       </div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.62; color:var(--plop-ink-text);">
-        <li><strong>相对秒数 <code>max-age</code> 取代绝对时间 <code>Expires</code> 的原因</strong>：<code>Expires</code> 依赖格林尼治标准时间（<code>GMT</code>，Greenwich Mean Time）时间戳，一旦用户电脑本地时钟不准就会导致强缓存误判；而 <code>max-age</code> 按相对存活秒数计算。</li>
+        <li><strong>相对秒数 <code>max-age</code> 取代绝对时间 <code>Expires</code> 的原因</strong>：<code>Expires</code> 使用绝对日期；规范通常用 <code>Expires - Date</code> 计算新鲜度寿命，并通过响应年龄算法考虑 <code>Age</code> 与传输时间。<code>max-age</code> 直接指定相对寿命，存在时优先于 <code>Expires</code>，不能把两者差别简单归因于本机时钟。</li>
         <li><strong>CDN 驻留时间扣除</strong>：若响应已在 CDN 边缘节点驻留了 <code>200</code> 秒（响应头含 <code>Age: 200</code>）且 <code>max-age=600</code>，到达浏览器后剩余新鲜度寿命为 <code>600 - 200 = 400</code> 秒。</li>
       </ul>
     </div>
@@ -153,16 +153,16 @@
         <tr>
           <td><strong>① 亚秒级高频变更</strong></td>
           <td>HTTP 日期格式最小粒度只到<strong>秒（Second）</strong>。若静态配置或接口数据在 1 秒内更新了两次，时间戳不变会导致漏更。</td>
-          <td><code>ETag</code> 基于内容哈希或版本号生成，1 毫秒内变更百次也会生成百个不同摘要。</td>
+          <td>若服务端按内容哈希或可靠版本生成 <code>ETag</code>，可识别秒内变更；但 ETag 本身是服务端定义的不透明验证器，并不保证采用哈希。</td>
         </tr>
         <tr>
           <td><strong>② 重跑流水线但内容未变</strong></td>
           <td>持续集成与持续交付（<code>CI/CD</code>，Continuous Integration / Continuous Delivery）重新检出构建更新了文件修改时间，但源码只字未改，导致误判全量重传 <code>200</code>。</td>
-          <td>基于文件内容哈希计算的 <code>ETag</code> 完全不变，精准返回 <code>304 Not Modified</code> 节省带宽。</td>
+          <td>采用内容哈希时，内容不变可保持 ETag 不变；<strong>Nginx 默认静态 ETag 由修改时间与大小生成</strong>，不能承诺每次构建内容未变就一定返回 304。</td>
         </tr>
         <tr>
           <td><strong>③ 强校验与动态压缩兼容</strong></td>
-          <td>仅对比时间戳，无法支撑大文件断点续传（<code>If-Range</code>）字节级一致性校验。</td>
+          <td>HTTP 日期在满足强验证器条件时也可用于 <code>If-Range</code>；弱 ETag 不能用于该场景，需能确认表示的字节一致性。</td>
           <td>区分<strong>强 ETag（<code>"v1-a8f3"</code>，要求每个字节完全一致）</strong>与<strong>弱 ETag（<code>W/"v1-a8f3"</code>，Nginx 开启在线 <code>gzip</code> 压缩时自动将强 ETag 转为弱 ETag）</strong>。</td>
         </tr>
       </tbody>
@@ -192,7 +192,7 @@
         <tr>
           <td><code>stale-while-revalidate=86400</code></td>
           <td>过期后无感静默更新（<code>SWR</code>）</td>
-          <td>过期后的 86400 秒内再次访问时，<strong>先立即用本地旧缓存 0ms 渲染页面，同时在后台异步拉取新响应更新缓存池</strong>供下次打开使用。</td>
+          <td>在支持该指令的缓存中，过期后的 86400 秒窗口内有请求到达时，<strong>先复用允许使用的旧响应，并在后台重新验证或获取新响应更新缓存</strong>供下次打开使用。</td>
         </tr>
       </tbody>
     </table>
@@ -209,7 +209,7 @@
   </p>
 
   <p>
-    <code>Service Worker</code> 是运行在独立后台线程中的<strong>可编程网络代理（Programmable Network Proxy）</strong>。由于它能拦截并篡改作用域下的一切网络请求，浏览器强制限定它<strong>只能在 <code>HTTPS</code>（或本地开发 <code>localhost</code>）下注册</strong>。激活后页面发出的每次请求都会先触发它的 <code>fetch</code> 事件，配合专属的 <code>Cache Storage</code> 可实现精细的离线降级：
+    <code>Service Worker</code> 是运行在独立后台线程中的<strong>可编程网络代理（Programmable Network Proxy）</strong>。由于它能拦截并篡改作用域下的一切网络请求，浏览器强制限定它<strong>只能在 <code>HTTPS</code>（或本地开发 <code>localhost</code>）下注册</strong>。在页面已被该 Service Worker 控制、且请求适用时，可触发它的 <code>fetch</code> 事件（仅完成注册或激活不保证当前页面立刻受控），配合专属的 <code>Cache Storage</code> 可实现精细的离线降级：
   </p>
 
   <div class="plop-code-box">
@@ -230,7 +230,7 @@ self.<span class="c-fn">addEventListener</span>(<span class="c-str">'install'</s
 self.<span class="c-fn">addEventListener</span>(<span class="c-str">'fetch'</span>, (event) =&gt; {
   event.<span class="c-fn">respondWith</span>(
     caches.<span class="c-fn">match</span>(event.request).<span class="c-fn">then</span>((cachedResp) =&gt; {
-      <span class="c-cm">// 命中离线库则直接返回；未命中则向下穿透至浏览器标准 HTTP 缓存（Memory/Disk Cache）与网卡</span>
+      <span class="c-cm">// 命中离线库则直接返回；未命中执行网络 fetch，仍可能命中 HTTP 缓存</span>
       <span class="c-kw">return</span> cachedResp || <span class="c-fn">fetch</span>(event.request);
     })
   );

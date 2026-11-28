@@ -36,14 +36,14 @@
         <tr>
           <td><strong><code>Cookie</code></strong></td>
           <td>约 <code>4 KB</code></td>
-          <td>按 <code>Max-Age / Expires</code> 过期；未设则关闭浏览器失效（同站共享）</td>
+          <td>按 <code>Max-Age / Expires</code> 过期；未设则会话结束时通常失效（会话恢复可能保留）；发送受 Domain / Path / Secure / SameSite 等限制，并非同站自动共享</td>
           <td><strong>是</strong>（每次匹配请求自动放入 <code>Cookie</code> 首部）</td>
           <td><strong>仅存服务端鉴权所需的小体积会话 ID</strong>（务必由服务端下发 <code>HttpOnly; Secure; SameSite=Lax</code>，禁止塞入业务偏好数据）。</td>
         </tr>
         <tr>
           <td><strong><code>localStorage</code></strong></td>
           <td>约 <code>5 MB</code></td>
-          <td><strong>永久保存</strong>（除非代码清理或用户清除浏览数据；严格按同源隔离）</td>
+          <td><strong>长期保存（仍可能被配额回收或用户清除）</strong>（除非代码清理或用户清除浏览数据；严格按同源隔离）</td>
           <td>否（纯本地同步读写）</td>
           <td><strong>跨会话持久化的非敏感前端配置</strong>：如深浅色主题、桌面手账材质偏好、最近搜索词（切勿存放超百 KB 大 JSON，同步阻塞主线程）。</td>
         </tr>
@@ -57,7 +57,7 @@
         <tr>
           <td><strong><code>IndexedDB</code></strong></td>
           <td>数百 MB 至数 GB（视磁盘配额）</td>
-          <td>永久保存（<strong>异步非阻塞</strong>事务型键值/对象数据库，支持二级索引与二进制 <code>Blob</code>）</td>
+          <td>长期保存（仍可能被配额回收或用户清除）（<strong>异步非阻塞</strong>事务型键值/对象数据库，支持二级索引与二进制 <code>Blob</code>）</td>
           <td>否（支持在 <code>Web Worker</code> 中直接读写）</td>
           <td><strong>海量结构化数据与离线缓存</strong>：如富文本离线文稿、数万条历史消息检索、音视频模型离线包。</td>
         </tr>
@@ -99,7 +99,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 05.2 生产环境 HTTP 缓存双轨配置策略</h3>
 
   <p>
-    上线静态站点需要同时满足两个看似矛盾的目标：<strong>平时二次打开要 0 网络请求秒开（强缓存），一旦发新版又要让用户立刻拿到最新代码（不卡旧缓存）</strong>。现代打包工具（如 Vite / Webpack）配合服务端响应头通过「双轨制」实现这一平衡（其中 <code>ETag</code> 即 Entity Tag，文件内容摘要实体标签）：
+    上线静态站点需要同时满足两个看似矛盾的目标：<strong>平时二次打开要 0 网络请求秒开（强缓存），一旦发新版又要让用户立刻拿到最新代码（不卡旧缓存）</strong>。现代打包工具（如 Vite / Webpack）配合服务端响应头通过「双轨制」实现这一平衡（其中 <code>ETag</code> 即 Entity Tag，服务端生成的实体标签（不一定是内容摘要））：
   </p>
 
   <div class="wb-grid-2" style="margin:12px 0; margin-bottom:0;">
@@ -110,7 +110,7 @@
       </div>
       <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;">存入本地缓存，但每次复用前向服务端做 <code>ETag</code> 验证</div>
       <p style="font-size:13px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
-        切勿混淆两个指令：<code>no-store</code> 才是彻底禁止落盘缓存；而 <strong><code>no-cache</code> 允许本地缓存，只是规定每次使用前必须发一个极轻量的 <code>If-None-Match</code> 请求询问服务器</strong>。未发版时服务端秒回无正文的 <code>304 Not Modified</code>；一旦发版则立刻返回引用了新 JS 文件名的最新 <code>index.html</code>。
+        切勿混淆两个指令：<code>no-store</code> 禁止将该响应存入 HTTP 缓存（不只磁盘，也包括内存 HTTP 缓存；它不能代替 Service Worker 自定义缓存治理）；而 <strong><code>no-cache</code> 允许本地缓存，只是规定每次复用前必须向服务端验证；有 ETag 时可发 <code>If-None-Match</code>，无验证器时可能需要完整请求</strong>。未发版时服务端秒回无正文的 <code>304 Not Modified</code>；一旦发版则立刻返回引用了新 JS 文件名的最新 <code>index.html</code>。
       </p>
     </div>
 
@@ -121,7 +121,7 @@
       </div>
       <div style="font-weight:900; font-size:14.5px; color:var(--plop-ink); margin-bottom:6px;">直接强缓存一整年，连刷新验证请求都省掉</div>
       <p style="font-size:13px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
-        构建工具根据文件内容算出哈希指纹写入文件名（如 <code>app.8f3a1c.js</code>）。内容未改则文件名不变，浏览器直接从本地内存/磁盘 <code>0ms</code> 读取（加上 <code>immutable</code> 告知浏览器即使用户按刷新键也无需发协商请求）；一旦改了一行代码，构建出的文件名自动变为 <code>app.9b2d4e.js</code>，天然绕开旧缓存。
+        构建工具根据文件内容算出哈希指纹写入文件名（如 <code>app.8f3a1c.js</code>）。内容未改则文件名不变，浏览器直接复用仍可用的本地缓存，省去网络往返（<code>immutable</code> 表明新鲜期内内容不变；强制刷新和 DevTools 禁用缓存等操作仍可能绕过缓存）；一旦改了一行代码，构建出的文件名自动变为 <code>app.9b2d4e.js</code>，天然绕开旧缓存。
       </p>
     </div>
   </div>
@@ -185,7 +185,7 @@
 Access-Control-Allow-Origin: https://www.example.com
 Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS
 Access-Control-Allow-Headers: Content-Type, Authorization, Idempotency-Key
-Access-Control-Max-Age: 86400
+Access-Control-Max-Age: 7200
 Vary: Origin
 
 <span class="c-cm"># 注意：若前端 fetch 配置了 credentials: 'include' 携带 Cookie，</span>
@@ -236,4 +236,9 @@ Access-Control-Allow-Credentials: true</code></pre>
       <p style="margin:0;">这是 CORS 规范的硬性安全约束：一旦允许跨源携带敏感身份凭证（<code>Allow-Credentials: true</code>），若允许 <code>Allow-Origin: *</code> 通配任意网站，互联网上任何钓鱼网站都能带用户的登录 Cookie 偷读个人接口数据。此时后端必须校验请求头 <code>Origin</code> 是否在白名单内，并精确回显具体的源域名（如 <code>https://www.example.com</code>）且加上 <code>Vary: Origin</code>。</p>
     </div>
   </details>
+  <details class="plop-drawer" style="margin-top:10px;">
+    <summary><span class="plop-drawer-title">思考 03 · Access-Control-Max-Age: 86400 能保证 Chrome 一整天都不再预检吗？</span></summary>
+    <div class="drawer-body"><p style="margin:0;">不能。Chromium 当前最多接受 2 小时有效期，缓存还可能提前淘汰；请求源、URL、凭证模式、方法和头部等条件变化也可能需要重新预检。预检缓存只存授权，不替代业务响应缓存或鉴权。</p></div>
+  </details>
+
 </div>

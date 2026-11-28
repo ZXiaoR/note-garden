@@ -8,7 +8,7 @@
 </div>
 
 <div class="plop-callout tip" style="margin-bottom:18px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>在上线前逐项核对浏览器安全响应头与 SourceMap 源码防泄露基线，直接复用生产级单页应用 Nginx 托管配置（解决刷新 404 与长连接断连），落地无瞬时 404 的平滑发版与真实用户监控上报，并理性评估何时该引入 SSR 或微前端及其背后的真实工程代价。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>在上线前逐项核对浏览器安全响应头与 SourceMap 源码防泄露基线，按部署参数补全单页应用 Nginx 托管配置（解决刷新 404 与长连接断连），落地无瞬时 404 的平滑发版与真实用户监控上报，并理性评估何时该引入 SSR 或微前端及其背后的真实工程代价。
 </div>
 
 <!-- 07.1 · 上线安全防线：浏览器安全响应头、Cookie 最小权限与 SourceMap 保护 -->
@@ -39,7 +39,7 @@
         <tr>
           <td><strong>强制安全传输<br>（<code>HSTS</code>，HTTP Strict Transport Security）</strong></td>
           <td><code>Strict-Transport-Security: max-age=31536000; includeSubDomains</code></td>
-          <td>告知浏览器未来一年内访问该域名一律在本地自动转为 <code>HTTPS</code>，防止公共 Wi-Fi 下的首次明文 HTTP 劫持降级攻击。</td>
+          <td>告知浏览器未来一年内访问该域名一律在本地自动转为 <code>HTTPS</code>，在浏览器已通过可信 HTTPS 学到策略后防止后续 HTTP 降级；首次访问前未缓存策略时仍可能被劫持，需评估 HSTS preload。启用 <code>includeSubDomains</code> 前须确保子域均支持 HTTPS。</td>
         </tr>
         <tr>
           <td><strong>禁止类型嗅探与防点击劫持</strong></td>
@@ -53,8 +53,8 @@
         </tr>
         <tr>
           <td><strong>禁止公网暴露 <code>.js.map</code></strong></td>
-          <td>构建设为 <code>sourcemap: 'hidden'</code>（或在 Nginx 拦截 <code>location ~* \.map$ { return 404; }</code>）</td>
-          <td>若把 SourceMap 一起传到公网 CDN，任何人打开 DevTools 就能一比一还原你未混淆的完整业务源码与内部接口注释；<code>.map</code> 文件只应在构建流水线内上传至内网监控系统（如 Sentry）后立即从静态产物目录删除。</td>
+          <td>不需要 SourceMap 时设 <code>build.sourcemap: false</code>；监控需要时可设 <code>build.sourcemap: 'hidden'</code>，但上传监控后必须删除公网产物中的 <code>.map</code>，或在源站/CDN 阻断访问。</td>
+          <td>若把 SourceMap 一起传到公网 CDN，任何人打开 DevTools 就能一比一还原你未混淆的完整业务源码与内部接口注释；<strong><code>hidden</code> 只隐藏 JS 中的 SourceMap 引用注释，仍会生成可被直接访问的文件</strong>。将文件上传至受控监控系统后从公网发布目录删除，并验证直连源站和 CDN 均不可下载；删除已发布文件还需清理 CDN 缓存。<a href="https://vite.dev/config/build-options.html#build-sourcemap">Vite 配置语义 ↗</a></td>
         </tr>
       </tbody>
     </table>
@@ -68,7 +68,7 @@
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 生产环境 Nginx 托管配置基线（含 SPA 路由与 SSE 代理）</h3>
 
   <p>
-    单页应用（<code>SPA</code>，Single-Page Application）使用前端 History 路由（如 <code>https://app.example.com/orders/101</code>）时，服务器上其实只有一份 <code>/usr/share/nginx/html/index.html</code>，并没有物理目录 <code>/orders/101</code>——若 Nginx 未配 <code>try_files</code> 回退，用户按刷新键就会直接收到 <code>404 Not Found</code>。下方是可直接用于生产或 <a href="../docker/index.html">Docker</a> 容器镜像的标准配置（适用 Nginx 1.25+）：
+    单页应用（<code>SPA</code>，Single-Page Application）使用前端 History 路由（如 <code>https://app.example.com/orders/101</code>）时，服务器上其实只有一份 <code>/usr/share/nginx/html/index.html</code>，并没有物理目录 <code>/orders/101</code>——若 Nginx 未配 <code>try_files</code> 回退，用户按刷新键就会直接收到 <code>404 Not Found</code>。下方是部署前需替换参数的配置模板（适用 <strong>Nginx 1.25.1+</strong>，并须启用 SSL 与 HTTP/2 模块）。将其放入 <code>http {}</code> 内的配置目录，替换域名、证书路径和上游地址，确认包含 <code>mime.types</code>，再运行 <code>nginx -t</code>。示例的 SSE 超时指<strong>两次上游读取之间</strong>的最大间隔，应配合小于该间隔的服务端心跳；它不是整个请求的总时限。<a href="https://nginx.org/en/docs/http/ngx_http_v2_module.html">HTTP/2 版本依据 ↗</a>
   </p>
 
   <div class="plop-code-box">
@@ -76,39 +76,55 @@
       <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> default.conf · 兼顾 HTTP/2、文本压缩、双轨缓存、SPA 回退与反向代理超时的生产模板</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-nginx', this)">复制配置</button>
     </div>
-    <pre class="plop-code-pre" id="code-prod-nginx"><code>server {
+    <pre class="plop-code-pre" id="code-prod-nginx"><code><span class="c-cm"># 放在 nginx.conf 的 http {} 内（如 conf.d/default.conf）。</span>
+<span class="c-cm"># http {} 还需 include mime.types；替换域名、证书与上游，再执行 nginx -t。</span>
+upstream backend_upstream {
+    server 127.0.0.1:8080;  # 容器部署时改为可达的后端服务地址
+}
+
+server {
     listen 443 ssl;
-    http2 on; <span class="c-cm"># 开启 HTTP/2 二进制多路复用，消除单域名 6 连接排队</span>
+    http2 on;  # Nginx 1.25.1+，需 ngx_http_v2_module
     server_name app.example.com;
     root /usr/share/nginx/html;
+    ssl_certificate /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
 
-    <span class="c-cm"># 1. 开启文本传输压缩（JS/CSS/JSON 体积通常可缩减 65%~75%，图片已压缩无需再压）</span>
     gzip on;
+    gzip_vary on;
     gzip_min_length 1024;
     gzip_types text/plain text/css application/javascript application/json image/svg+xml;
 
-    <span class="c-cm"># 2. 带内容哈希指纹的构建产物目录（如 /assets/index-8f3a1c.js）：强缓存一年，缺失时严禁回退成 index.html</span>
+<span class="c-cm">    # 1. 拦截 SourceMap；上传至监控后也应从公网产物中删除。</span>
+<span class="c-cm">    # /assets/ 不加 ^~，使该正则规则仍能匹配 /assets/app.js.map。</span>
+    location ~* \.map$ {
+        return 404;
+    }
+
+<span class="c-cm">    # 2. 仅将带内容哈希且不可变的产物放入该目录。</span>
     location /assets/ {
         add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
         try_files $uri =404;
     }
 
-    <span class="c-cm"># 3. SPA 前端路由回退与入口 index.html：每次协商验证 ETag，绝不强缓存 HTML</span>
+<span class="c-cm">    # 3. 入口与前端 History 路由；缺失静态资源不应放在此兜底下。</span>
     location / {
         add_header Cache-Control "no-cache";
         add_header X-Content-Type-Options "nosniff" always;
         try_files $uri $uri/ /index.html;
     }
 
-    <span class="c-cm"># 4. 同源反向代理后端 API（兼容长耗时导出与 AI 流式 SSE，关闭代理缓冲防卡顿）</span>
+<span class="c-cm">    # 4. API 代理兼容 SSE；WebSocket 需另配 Upgrade，不能直接套用。</span>
     location /api/ {
         proxy_pass http://backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_buffering off;       <span class="c-cm"># 若有 SSE 流式输出必须关闭缓冲，否则文字会攒满一大块才吐给浏览器</span>
-        proxy_read_timeout 65s;    <span class="c-cm"># 对齐后端接口最大超时上限，防默认 60s 提前掐断报 504</span>
+        proxy_buffering off;
+        proxy_read_timeout 65s;  # 两次读取之间的空闲超时；SSE 需定期发心跳
     }
 }</code></pre>
   </div>
@@ -122,11 +138,11 @@
 <!-- 07.3 · 平滑非覆盖式发布、全局白屏监控与容灾回滚 -->
 <div class="wb-card" id="prod-rum-deploy" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.3 · 无损发布与可观测性：先传静态资源再切入口的原子发布顺序，以及全局异常与性能采集</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.3 · 平滑发布与可观测性：先传静态资源再切入口的原子发布顺序，以及全局异常与性能采集</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.3 零 <code>404</code> 非覆盖式发布顺序与线上异常监控</h3>
 
   <ol style="font-size:13.4px; line-height:1.7; margin-bottom:12px;">
-    <li><strong>发版严禁“先删空旧目录再传新包”</strong>：标准持续部署（<code>CI/CD</code>）发布前端必须严格分两步执行——<strong>第一步：将新版带哈希的 <code>/assets/*</code> 增量上传到对象存储/CDN（保留桶内最近 3~5 个历史版本的旧哈希文件不删除）</strong>；<strong>第二步：等静态资源全部就绪后，最后原子覆盖上传入口 <code>index.html</code>（并仅对 <code>index.html</code> 触发 CDN 刷新）</strong>。这样既保证新打开页面的用户在第 0 毫秒就能拉到全套新 JS，又保证停留着未刷新的在线老用户点懒加载菜单时依然能正常拉到旧分包；一旦新版发现严重 Bug，<strong>只需把上一版备份的 <code>index.html</code> 重新覆盖回去即可在 3 秒内完成秒级回滚</strong>。</li>
+    <li><strong>发版严禁“先删空旧目录再传新包”</strong>：标准持续部署（<code>CI/CD</code>）发布前端必须严格分两步执行——<strong>第一步：将新版带哈希的 <code>/assets/*</code> 增量上传到对象存储/CDN（按最长在线会话、缓存与回滚窗口保留旧哈希文件；高频发版时不能仅按固定版本数清理）</strong>；<strong>第二步：等静态资源全部就绪后，最后原子覆盖上传入口 <code>index.html</code>（并仅对 <code>index.html</code> 触发 CDN 刷新）</strong>。这样既保证新打开页面的用户在第 0 毫秒就能拉到全套新 JS，又保证停留着未刷新的在线老用户点懒加载菜单时依然能正常拉到旧分包；一旦新版发现严重 Bug，<strong>在旧资源与后端接口仍兼容的前提下，可原子恢复上一版 <code>index.html</code> 并刷新入口 CDN；实际恢复时间取决于分发与缓存，已打开的页面也不会自动回退</strong>。</li>
     <li><strong>生产全局错误兜底与真实用户监控（<code>RUM</code>，Real User Monitoring）</strong>：在入口脚本最顶部注册三类监听，配合 <code>navigator.sendBeacon</code> 上报：</li>
   </ol>
 
@@ -154,7 +170,7 @@ window.<span class="c-fn">addEventListener</span>(<span class="c-str">'unhandled
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>线上核心性能指标（<code>LCP / INP / CLS</code>）如何使用 Google 官方 <code>web-vitals</code> 库过滤后台标签页干扰并准确采集 P98 分位数？详见 <a href="principles.html#core-web-vitals">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.3 Core Web Vitals 采集代码与调优》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>线上核心性能指标（<code>LCP / INP / CLS</code>）如何使用 Google 官方 <code>web-vitals</code> 库过滤后台标签页干扰并计算单次访问指标与跨访问 P75 分位数？详见 <a href="principles.html#core-web-vitals">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 06.3 Core Web Vitals 采集代码与调优》</a>。
   </p>
 </div>
 
@@ -195,13 +211,13 @@ window.<span class="c-fn">addEventListener</span>(<span class="c-str">'unhandled
           <td><strong>阶梯 ③ · 同构渲染期</strong><br>（C 端首屏转化率敏感）</td>
           <td>Next.js / Nuxt 流式 SSR + 边缘缓存（<code>s-maxage</code> + <code>stale-while-revalidate</code>）</td>
           <td>消除客户端先下空 HTML 再下 JS 再拉接口的串行瀑布流，首屏直出且支持 SEO。</td>
-          <td>从纯静态运维变成<strong>有状态 Node.js 服务运维</strong>：需防服务端全局变量串用户数据、防内存泄漏与高 CPU 渲染打挂实例。</td>
+          <td>从纯静态运维变成<strong>Node.js 渲染服务运维</strong>：需防服务端全局变量串用户数据、防内存泄漏与高 CPU 渲染打挂实例。</td>
         </tr>
         <tr>
           <td><strong>阶梯 ④ · 终极微前端拆分</strong><br>（跨部门多栈巨石后台）</td>
           <td>主座基座 + 子应用独立构建部署（qiankun / Wujie / Module Federation）</td>
           <td>允许多个独立业务团队（甚至 Vue 与 React 并存）各自独立发版互不阻塞。</td>
-          <td><strong>真实代价极高（单团队严禁盲目引入）</strong>：① 多子应用重复加载框架导致首包膨胀；② Proxy JS 沙箱与 Shadow DOM 样式隔离带来运行损耗与弹窗定位兼容坑；③ 跨应用路由同步、公共组件版本对齐与全局状态联调成本成倍上升。<strong>90% 的单栈多业务模块只需用 Monorepo（如 pnpm workspace）按包拆分即可解决。</strong></td>
+          <td><strong>真实代价极高（单团队严禁盲目引入）</strong>：① 多子应用重复加载框架导致首包膨胀；② Proxy JS 沙箱与 Shadow DOM 样式隔离带来运行损耗与弹窗定位兼容坑；③ 跨应用路由同步、公共组件版本对齐与全局状态联调成本成倍上升。<strong>许多单栈多业务模块可先用 Monorepo（如 pnpm workspace）按包拆分即可解决。</strong></td>
         </tr>
       </tbody>
     </table>
@@ -225,4 +241,9 @@ window.<span class="c-fn">addEventListener</span>(<span class="c-str">'unhandled
       <p style="margin:0;">因为 <code>&lt;script&gt;</code>、<code>&lt;link&gt;</code>、<code>&lt;img&gt;</code> 等外部资源加载失败触发的 <code>error</code> 事件<strong>不会向上冒泡（<code>bubbles: false</code>）</strong>，在默认冒泡阶段（第三个参数缺省为 <code>false</code>）挂在 <code>window</code> 上根本收不到。必须显式传入第三个参数 <strong><code>true</code></strong> 在捕获阶段监听。</p>
     </div>
   </details>
+  <details class="plop-drawer" style="margin-top:10px;">
+    <summary><span class="plop-drawer-title">思考 03 · 配了 build.sourcemap: hidden，公网的 app.js.map 就无法下载了吗？</span></summary>
+    <div class="drawer-body"><p style="margin:0;">不能。<code>hidden</code> 只隐藏引用注释，仍生成文件；需从公网发布产物删除，或在源站/CDN 阻断并清理旧缓存。用实际文件 URL 分别验证源站与 CDN，不能只看 DevTools 是否自动加载。</p></div>
+  </details>
+
 </div>

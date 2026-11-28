@@ -23,11 +23,11 @@
   <div class="wb-grid-2" style="margin:12px 0;">
     <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 14px;">
       <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:6px;">
-        ① 宏任务（Tasks）：按任务源划分的多条优先级队列
+        ① 宏任务（Tasks）：任务源、任务队列与宿主调度
       </div>
       <p style="font-size:12.8px; margin:0; line-height:1.64; color:var(--plop-ink-text);">
         规范中称为 <strong>Task</strong>（俗称宏任务），涵盖：<code>&lt;script&gt;</code> 整体执行、<code>setTimeout / setInterval</code>、用户鼠标键盘输入输出（<code>I/O</code>，Input/Output）事件、<code>MessageChannel</code>、网络回调等。<br>
-        <strong>关键机制</strong>：浏览器并非只有一个全局先进先出宏任务队列，而是按<strong>任务源（Task Source）</strong>维护多条独立队列（Blink Scheduler）。每轮循环开始时，调度器<strong>优先挑选高优先级的用户交互队列（点击、输入）</strong>，空闲时才取网络和定时器队列，保障交互跟手度。
+        <strong>关键机制</strong>：事件循环可有多条任务队列；同一<strong>任务源（Task Source）</strong>的任务归入同一队列，但不同任务源可共用队列。浏览器从选定队列取可运行任务，具体选择策略由实现决定，Chromium 可偏向交互任务；<strong>规范不保证点击总在定时器前执行</strong>，也不是只有空闲时才能处理网络或定时器。
       </p>
     </div>
 
@@ -36,8 +36,8 @@
         ② 微任务检查点（Microtask Checkpoint）：排空前绝不让出
       </div>
       <p style="font-size:12.8px; margin:0; line-height:1.64; color:var(--plop-ink-text);">
-        浏览器端微任务（<strong>Microtasks</strong>）只有三类：<strong><code>Promise.then / catch / finally</code>（含 <code>await</code> 后续体）、<code>queueMicrotask()</code>、以及监听 DOM 变动的 <code>MutationObserver</code></strong>。<br>
-        <strong>关键机制</strong>：每当 JS 调用栈弹空——无论是跑完一个宏任务，还是渲染前跑完一个 <code>requestAnimationFrame</code> 回调——引擎立刻进入微任务检查点，<strong>用 <code>while</code> 循环将微任务队列（含执行期间新入队的子微任务）彻底排空</strong>。若微任务无限递归入队微任务，将直接锁死主线程导致永远无法进入渲染阶段。
+        浏览器端常见的微任务（<strong>Microtasks</strong>）来源包括：<strong><code>Promise.then / catch / finally</code>（含 <code>await</code> 后续体）、<code>queueMicrotask()</code>、以及监听 DOM 变动的 <code>MutationObserver</code></strong>。<br>
+        <strong>关键机制</strong>：宿主在任务完成后、脚本或回调清理等规定位置执行微任务检查点；清理回调时需 JS 执行上下文栈为空，并防止检查点重入。典型例子是一个任务结束后或一个 <code>requestAnimationFrame</code> 回调返回后，<strong>用 <code>while</code> 循环将微任务队列（含执行期间新入队的子微任务）彻底排空</strong>。若微任务无限递归入队微任务，将直接锁死主线程导致永远无法进入渲染阶段。
       </p>
     </div>
   </div>
@@ -46,22 +46,22 @@
 <!-- 05.2 · 浏览器一帧（16.7ms @ 60Hz）的完整生命周期与渲染机会 -->
 <div class="wb-card" id="frame-lifecycle-pipeline" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 05.2 · 一帧内部全流程：从宏任务、微任务到 <code>rAF → Style → Layout → Paint → rIC</code> 的精确时序</div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 05.2 · 任务与渲染的顺序约束：<code>rAF</code>、渲染机会与独立的空闲调度</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 05.2 浏览器一帧（Frame）生命周期与 <code>rAF / rIC</code> 调度图解 <span class="plop-tag periwinkle" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 深挖</span></h3>
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#raf-and-worker">实战篇 04.2</a> 与 <a href="index.html#sc-upload-worker">06.5</a> —— 为什么并不是每跑完一个宏任务就立刻重绘屏幕，且 16.67ms 一帧内 <code>requestAnimationFrame</code> 与 <code>requestIdleCallback</code> 分别插在哪个位置？
   </p>
 
   <p>
-    在 60Hz 刷新率屏幕上，显示器硬件每 <code>16.67ms</code>（120Hz 为 <code>8.33ms</code>）才发出一次垂直同步信号（<code>VSync</code>）。若两个 <code>setTimeout</code> 宏任务各耗时 <code>1ms</code>，在这 <code>16.67ms</code> 窗口内主线程会连续跑完好几个宏任务，直到<strong>VSync 信号到达且文档确实可见并存在视觉变更（即具备渲染机会 Rendering Opportunity）</strong>时，才会进入下方的<strong>更新渲染（Update the rendering）</strong>子管线：
+    60Hz 屏幕刷新间隔约 <code>16.67ms</code>，120Hz 约 <code>8.33ms</code>，但这不是每个事件循环的固定时长，也不是 JS 可独占的预算。浏览器结合刷新节奏、文档可见性、待执行动画与节流策略判断<strong>渲染机会（Rendering Opportunity）</strong>；一个显示帧内可处理多个任务，长任务也可能跨越多个刷新间隔。下图是帮助理解顺序的简化模型，省略了部分规范步骤：
   </p>
 
   <!-- 事件循环与一帧 (16.7ms) 渲染生命周期完整流转图 (Editorial Loop/Pipeline SVG) -->
   <figure style="margin:16px 0;">
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
-      <svg viewBox="0 0 960 356" style="width:100%; min-width:880px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="ev-frame-title ev-frame-desc">
-        <title id="ev-frame-title">HTML 事件循环与一帧渲染更新完整流转图</title>
-        <desc id="ev-frame-desc">展示主线程从优先级任务队列取一个宏任务执行、清空微任务队列、判定是否到达 VSync 渲染机会，若到达则依次执行 requestAnimationFrame、Style/Layout/Paint 渲染流水线，最后在帧末尾剩余空闲时间执行 requestIdleCallback 的闭环。</desc>
+      <svg viewBox="0 0 960 356" style="width:100%; min-width:960px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="ev-frame-title ev-frame-desc">
+        <title id="ev-frame-title">任务、微任务与渲染机会的简化流转图</title>
+        <desc id="ev-frame-desc">展示任务完成后的微任务检查点、可选的渲染更新，以及独立于渲染步骤的空闲回调调度；超时的空闲回调也可在非空闲期执行。</desc>
         <defs>
           <marker id="ef-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -75,9 +75,9 @@
         </defs>
 
         <!-- 1. Zone Container for VSync Rendering Pipeline -->
-        <rect x="280" y="180" width="656" height="152" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.2" stroke-dasharray="5,4"/>
+        <rect x="280" y="180" width="488" height="152" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.2" stroke-dasharray="5,4"/>
         <rect x="292" y="184" width="348" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="466" y="194" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.08em">VSYNC RENDERING OPPORTUNITY (~16.67MS @ 60HZ)</text>
+        <text x="466" y="194" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.08em">RENDERING UPDATE (SIMPLIFIED)</text>
 
         <!-- 2. Orthogonal Connectors drawn BEFORE node boxes -->
         <line x1="240" y1="84" x2="296" y2="84" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#ef-arrow)"/>
@@ -85,23 +85,23 @@
 
         <path d="M 708,44 V 28 Q 708,20 700,20 H 144 Q 136,20 136,28 V 44" fill="none" stroke="#2e5aa8" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#ef-arrow-link)"/>
         <rect x="344" y="4" width="164" height="12" rx="2" fill="#FFFDF7"/>
-        <text x="426" y="13" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600">NO VSYNC YET · NEXT TASK</text>
+        <text x="426" y="13" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600">NO · NEXT TASK</text>
 
         <path d="M 708,124 V 156 Q 708,164 700,164 H 416 Q 408,164 408,172 V 216" fill="none" stroke="#bf4520" stroke-width="1.8" marker-end="url(#ef-arrow-accent)"/>
         <rect x="528" y="144" width="104" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="580" y="154" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">VSYNC ARRIVED</text>
+        <text x="580" y="154" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">YES · UPDATE</text>
 
         <line x1="516" y1="264" x2="556" y2="264" stroke="#bf4520" stroke-width="1.8" marker-end="url(#ef-arrow-accent)"/>
         <line x1="748" y1="264" x2="788" y2="264" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#ef-arrow)"/>
 
-        <path d="M 300,264 H 144 Q 136,264 136,256 V 124" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#ef-arrow)"/>
-        <rect x="148" y="242" width="96" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="196" y="252" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600">NEXT LOOP TICK</text>
+        <path d="M 652,312 V 336 Q 652,344 644,344 H 144 Q 136,344 136,336 V 124" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#ef-arrow)"/>
+        <rect x="148" y="322" width="96" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="196" y="332" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600">NEXT LOOP TICK</text>
 
         <!-- 3. Node Boxes drawn AFTER arrows -->
         <rect x="32" y="44" width="208" height="80" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
         <text x="136" y="70" text-anchor="middle" fill="#2d3142" font-size="13" font-weight="700">① 取出 1 个宏任务 (Task)</text>
-        <text x="136" y="90" text-anchor="middle" fill="#4f5d75" font-size="11">从最高优先级非空队列取 1 个</text>
+        <text x="136" y="90" text-anchor="middle" fill="#4f5d75" font-size="11">由宿主选择可运行任务</text>
         <text x="136" y="108" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.5">script / setTimeout / I/O</text>
 
         <rect x="296" y="44" width="236" height="80" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.5"/>
@@ -110,9 +110,9 @@
         <text x="414" y="108" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.5">Promise.then / MutationObserver</text>
 
         <rect x="596" y="44" width="224" height="80" rx="6" fill="#FFF6E5" stroke="#2d3142" stroke-width="1.5"/>
-        <text x="708" y="70" text-anchor="middle" fill="#2d3142" font-size="13" font-weight="700">③ 判定渲染机会 (VSync)</text>
-        <text x="708" y="90" text-anchor="middle" fill="#4f5d75" font-size="11">距上次上屏已满 16.7ms 信号</text>
-        <text x="708" y="108" text-anchor="middle" fill="#5a6580" font-size="10.5">且页面可见、存在视觉变更</text>
+        <text x="708" y="70" text-anchor="middle" fill="#2d3142" font-size="13" font-weight="700">③ 是否更新渲染？</text>
+        <text x="708" y="90" text-anchor="middle" fill="#4f5d75" font-size="11">结合刷新节奏与页面状态</text>
+        <text x="708" y="108" text-anchor="middle" fill="#5a6580" font-size="10.5">不保证每轮都有渲染机会</text>
 
         <rect x="300" y="216" width="216" height="96" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
         <text x="408" y="242" text-anchor="middle" fill="#bf4520" font-size="13" font-weight="700">④ 渲染前回调 (rAF)</text>
@@ -123,17 +123,19 @@
         <rect x="556" y="216" width="192" height="96" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
         <text x="652" y="242" text-anchor="middle" fill="#bf4520" font-size="13" font-weight="700">⑤ 样式、布局与绘制</text>
         <text x="652" y="262" text-anchor="middle" fill="#2d3142" font-size="11">Style → Layout →</text>
-        <text x="652" y="280" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.5">Resize / IntersectionObserver</text>
+        <text x="652" y="280" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.5">ResizeObserver（可迭代）</text>
         <text x="652" y="298" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10" font-weight="700">→ Paint → Commit 合成帧</text>
 
         <rect x="788" y="216" width="132" height="96" rx="6" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.5"/>
-        <text x="854" y="242" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">⑥ 空闲回调 (rIC)</text>
-        <text x="854" y="262" text-anchor="middle" fill="#4f5d75" font-size="10.5">本帧耗完后若还有</text>
-        <text x="854" y="280" text-anchor="middle" fill="#4f5d75" font-size="10.5">剩余毫秒，才执行</text>
+        <text x="854" y="242" text-anchor="middle" fill="#2d3142" font-size="12.5" font-weight="700">空闲调度 (rIC)</text>
+        <text x="854" y="262" text-anchor="middle" fill="#4f5d75" font-size="10.5">可在空闲期运行</text>
+        <text x="854" y="280" text-anchor="middle" fill="#4f5d75" font-size="10.5">也可因 timeout 调度</text>
         <text x="854" y="298" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9">requestIdleCallback</text>
       </svg>
     </div>
   </figure>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft);">虚线表示可选的后续空闲调度，<code>rIC</code> 不属于渲染管线的固定末步。<code>ResizeObserver</code> 在渲染更新中可能触发再次布局；<code>IntersectionObserver</code> 交叉状态更新与回调投递分开，回调通过任务执行。</p>
 
   <div class="table-wrap" style="margin-top:12px; margin-bottom:0;">
     <table class="plop-table">
@@ -147,18 +149,18 @@
       <tbody>
         <tr>
           <td><strong><code>requestAnimationFrame (rAF)</code> vs <code>requestIdleCallback (rIC)</code></strong></td>
-          <td><code>rAF</code> 在每帧<strong>计算样式与布局（Style &amp; Layout）之前</strong>必然执行；而 <code>rIC</code> 仅当一帧跑完任务和渲染后<strong>时间仍有结余（总耗时 &lt; 16.7ms）</strong>才触发。</td>
-          <td><strong>严禁在 <code>rIC</code> 中修改 DOM</strong>：此时本帧 Layout 与 Paint 已全部结束，在 <code>rIC</code> 里改 DOM 会令刚算好的布局作废并拖慢下一帧；<code>rIC</code> 仅用于低优预取或日志汇总。</td>
+          <td>注册的 <code>rAF</code> 在被选中的渲染更新中、常规布局与绘制前运行；读取几何信息仍可能提前强制布局。<code>rIC</code> 在浏览器判断的空闲期运行，也可因 <code>timeout</code> 到期而在非空闲期被调度（<code>didTimeout === true</code>），不保证准点执行。</td>
+          <td><code>rIC</code> 适合低优任务，按 <code>deadline.timeRemaining()</code> 分片；修改 DOM 并非 API 禁令，但视觉更新通常应集中到 <code>rAF</code>，避免读写交错导致同步布局。<a href="https://w3c.github.io/requestidlecallback/">空闲回调规范 ↗</a></td>
         </tr>
         <tr>
           <td><strong>同一宏任务内连续赋两次样式<br>（先改红 <code>red</code> 再改蓝 <code>blue</code>）</strong></td>
           <td><strong>屏幕不会闪现红色</strong>。两行赋值在阶段 ① 同一个同步调用栈内执行完毕，直到阶段 ⑤（Style &amp; Paint）浏览器才读取最终状态一次性绘制蓝色。</td>
-          <td>若业务需要“第一帧先停在起点位置、下一帧再启动过渡动画”，需使用双层嵌套 <code>requestAnimationFrame</code> 或读取一次几何属性跨帧生效。</td>
+          <td>若业务需要“第一帧先停在起点位置、下一帧再启动过渡动画”，可用双层 <code>requestAnimationFrame</code> 将修改安排到不同渲染更新；强制读取几何属性只能迫使样式/布局求值，不能保证起点已经上屏。后台标签页或跳帧时也不保证每个中间状态都可见。</td>
         </tr>
         <tr>
           <td><strong>嵌套超过 5 层的 <code>setTimeout(fn, 0)</code> 最小 <code>4ms</code> 钳制规则</strong></td>
           <td>WHATWG HTML 标准规定：当定时器嵌套深度（Nesting Level）超过 5 层时，为防空转定时器耗尽笔记本电池，强制将最小延迟钳制为 <strong><code>&gt;= 4ms</code></strong>。</td>
-          <td>需要在浏览器主线程做无 <code>4ms</code> 损耗的时间切片让出（如 React 并发调度器）时，统一使用 <strong><code>MessageChannel</code></strong> 或现代原生 <strong><code>scheduler.yield()</code></strong>。</td>
+          <td>可用 <code>MessageChannel</code> 或在能力检测后调用 <code>scheduler.yield()</code> 进行时间切片；它们不受该定时器嵌套规则约束，但仍受任务排队、优先级与后台节流影响，不保证零延迟。<a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loops">事件循环规范 ↗</a></td>
         </tr>
       </tbody>
     </table>

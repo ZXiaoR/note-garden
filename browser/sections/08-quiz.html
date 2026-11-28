@@ -16,7 +16,7 @@
   <details class="plop-drawer" style="margin-bottom:10px;">
     <summary><span class="plop-drawer-title">场景 01 · 运营反馈刚上线的新活动页她打开还是昨天的老文案，你在 Network 面板看到 <code>index.html</code> 状态码是 <code>200 OK (from disk cache)</code> 且耗时 <code>0ms</code>，根因是什么、怎么彻底修好？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;">根因是服务端给入口文件 <code>index.html</code> 错误配置了强缓存（如 <code>max-age=86400</code>），导致浏览器在过期前根本不向服务器发验证请求。修复：在 Nginx / CDN 将 <code>index.html</code> 响应头改为 <strong><code>Cache-Control: no-cache</code></strong>（每次经 <code>ETag</code> 返回 <code>304</code> 或最新 HTML），仅对带内容哈希的 <code>/assets/*.js</code> 保留一年强缓存（见 <a href="#http-cache-practice">05.2</a> 与 <a href="principles.html#cache-state-machine">原理篇 02.1</a>）。</p>
+      <p style="margin:0;">根因是服务端给入口文件 <code>index.html</code> 错误配置了强缓存（如 <code>max-age=86400</code>），导致浏览器在过期前根本不向服务器发验证请求。修复：在 Nginx / CDN 将 <code>index.html</code> 响应头改为 <strong><code>Cache-Control: no-cache</code></strong>（每次经 <code>ETag</code> 返回 <code>304</code> 或最新 HTML），仅对带内容哈希的 <code>/assets/*.js</code> 保留一年强缓存。已在客户端生效的旧强缓存不会因改服务端头而立即失效，事故处置还需版本化入口、客户端刷新或等待过期（见 <a href="#http-cache-practice">05.2</a> 与 <a href="principles.html#cache-state-machine">原理篇 02.1</a>）。</p>
     </div>
   </details>
 
@@ -58,7 +58,7 @@
   <details class="plop-drawer" style="margin-bottom:10px;">
     <summary><span class="plop-drawer-title">场景 07 · 小周为了统计用户在帮助文档页的精确阅读时长，在 <code>window.addEventListener('visibilitychange')</code> 切后台或关页时调用普通 <code>fetch('/api/read-time', { method: 'POST', body })</code>，为什么后台统计漏掉了近一半数据？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;">当用户直接关闭标签页或跳转到外站时，当前渲染进程即将销毁，普通异步 <code>fetch</code> 请求会被浏览器直接中止取消。关页埋点必须改用 <strong><code>navigator.sendBeacon('/api/read-time', body)</code></strong>（或带 <code>keepalive: true</code> 选项的轻量 <code>fetch</code>，单包上限 <code>64 KB</code>），由 Browser 主进程在后台托管发送完成（见 <a href="#fetch-api">02.3</a>）。</p>
+      <p style="margin:0;">当用户直接关闭标签页或跳转到外站时，当前渲染进程即将销毁，普通异步 <code>fetch</code> 请求可能被取消。生命周期埋点优先使用 <strong><code>navigator.sendBeacon('/api/read-time', body)</code></strong>（或带 <code>keepalive: true</code> 的轻量 <code>fetch</code>），尽量在 <code>document.visibilitychange</code> 变为 <code>hidden</code> 时提交。约 64 KiB 是未完成 keepalive 请求体的累计配额，不能理解成每个包都独享；Beacon 的 <code>true</code> 只表示入队，不保证送达（见 <a href="#fetch-api">02.3</a>）。</p>
     </div>
   </details>
 
@@ -77,9 +77,9 @@
   </details>
 
   <details class="plop-drawer" style="margin-bottom:4px;">
-    <summary><span class="plop-drawer-title">场景 10 · 列表页点进商品详情页再点浏览器左上角“后退”按钮时，为什么别人的网站能 0ms 瞬间恢复原滚动位置，而你们的列表页每次后退都要重新白屏转圈发请求（DevTools Application → Back/forward cache 提示被阻断）？</span></summary>
+    <summary><span class="plop-drawer-title">场景 10 · 列表页点进商品详情页再点浏览器左上角“后退”按钮时，为什么别人的网站能快速恢复原滚动位置，而你们的列表页每次后退都要重新白屏转圈发请求（DevTools Application → Back/forward cache 提示被阻断）？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;">检查代码或第三方埋点 SDK 是否注册了早已废弃的 <strong><code>window.addEventListener('unload', ...)</code></strong> 或是否给主文档 HTML 配了 <strong><code>Cache-Control: no-store</code></strong>！这两者都会直接禁止浏览器启用<strong>往返缓存（<code>bfcache</code>）</strong>内存冻结快照。将卸载监听统一替换为 <code>pagehide</code> / <code>visibilitychange</code>，并将 HTML 缓存头改为 <code>no-cache</code> 即可激活后退瞬开（见 <a href="principles.html#navigation-lifecycle">原理篇 01.1</a>）。</p>
+      <p style="margin:0;">先用 DevTools 的 <strong>Back/forward cache</strong> 测试查看未恢复原因，再排查 <code>unload</code>、活动连接、页面生命周期与内存压力。将卸载逻辑迁到 <code>pagehide / visibilitychange</code>，并在恢复时处理连接和鉴权状态。<strong><code>no-store</code> 禁止的是 HTTP 缓存，现代 Chrome 已允许部分此类页面进入 bfcache</strong>；不能为追求命中率盲目取消敏感页面的 <code>no-store</code>，也不能承诺改成 <code>no-cache</code> 就一定命中（见 <a href="principles.html#navigation-lifecycle">原理篇 01.1</a>）。</p>
     </div>
   </details>
 </div>
@@ -102,7 +102,7 @@
       <tbody>
         <tr>
           <td><strong>① 现代浏览器进程分工</strong></td>
-          <td>1 个 Browser 主进程 + Network 网络进程 + GPU 进程 + 按站点（<code>eTLD+1</code>）隔离的多个受限沙箱渲染进程，跨进程大数据走 Mojo 共享内存 <code>DataPipe</code>。</td>
+          <td>1 个 Browser 主进程 + Network 网络进程 + GPU 进程 + 按站点/源与关联上下文隔离或复用的多个受限沙箱渲染进程，跨进程大数据走 Mojo 共享内存 <code>DataPipe</code>。</td>
           <td><a href="#browser-intro">实战 00.1</a> · <a href="principles.html#chromium-multi-process">原理 00.1</a></td>
         </tr>
         <tr>
@@ -112,12 +112,12 @@
         </tr>
         <tr>
           <td><strong>③ TLS 1.2 vs TLS 1.3 握手</strong></td>
-          <td>TCP 三次握手需 <code>1 RTT</code>；TLS 1.2 额外需 <code>2 RTT</code>，而 TLS 1.3 在首包 <code>ClientHello</code> 预带密钥参数压缩至 <code>1 RTT</code>（会话恢复支持 <code>0-RTT</code>）。</td>
+          <td>典型完整握手中 TCP 需 <code>1 RTT</code>，TLS 1.2 额外约 <code>2 RTT</code>，TLS 1.3 无重试时约 <code>1 RTT</code>；双方交换公钥参数并<strong>本地派生密钥</strong>。恢复时的 <code>0-RTT</code> 有重放风险。</td>
           <td><a href="#sc-perf-sop">实战 06.8</a> · <a href="principles.html#dns-tcp-tls">原理 01.2</a></td>
         </tr>
         <tr>
           <td><strong>④ HTTP/1.1 → H2 → H3 演进</strong></td>
-          <td>H1.1 存在应用层队头阻塞（单域名限 6 连接）；H2 用二进制分帧多路复用解决应用层阻塞但仍受 TCP 丢包阻塞整条连接；H3 基于 UDP + QUIC 按流独立重传彻底消除传输层队头阻塞。</td>
+          <td>H1.1 常见串行复用与每源 6 连接限制属于浏览器实现；H2 多路复用仍受 TCP 字节流队头阻塞；H3 的 QUIC 独立流避免跨流交付阻塞，但同流有序与共享拥塞约束仍在。</td>
           <td><a href="#prod-nginx-cdn">实战 07.2</a> · <a href="principles.html#http-protocol-evolution">原理 01.3</a></td>
         </tr>
         <tr>
@@ -127,7 +127,7 @@
         </tr>
         <tr>
           <td><strong>⑥ <code>ETag</code> 相比 <code>Last-Modified</code></strong></td>
-          <td>解决秒级内多次修改漏判、文件内容未变仅构建时间戳改变误重传两大缺陷，且校验优先级高于 <code>Last-Modified</code>。</td>
+          <td>是服务端生成的不透明验证器；按内容哈希/可靠版本生成时可改善秒级时间戳的局限，不能假定 Nginx 默认 ETag 就是内容哈希；<code>If-None-Match</code> 优先于 <code>If-Modified-Since</code>。</td>
           <td><a href="#http-cache-practice">实战 05.2</a> · <a href="principles.html#etag-vs-last-modified">原理 02.2</a></td>
         </tr>
         <tr>
@@ -152,12 +152,12 @@
         </tr>
         <tr>
           <td><strong>⑪ 重排、重绘与合成快车道</strong></td>
-          <td>改几何宽高触发重排（必带重绘，最慢）；改颜色触发重绘（跳过 Layout）；改独立合成层的 <code>transform / opacity</code> 仅走合成线程与 GPU 矩阵变换（不占主线程，最快）。</td>
+          <td>几何变化需更新布局，绘制与光栅化按失效范围执行；颜色变化通常需重绘；满足条件的 <code>transform / opacity</code> 动画可复用合成层，逐帧插值不依赖主线程，并非任何写法都零主线程成本。</td>
           <td><a href="#sc-perf-sop">实战 06.8</a> · <a href="principles.html#reflow-repaint-composite">原理 04.2</a></td>
         </tr>
         <tr>
           <td><strong>⑫ 事件循环与 16.67ms 一帧</strong></td>
-          <td>取 1 个最高优先级宏任务 → <strong>彻底清空全部微任务</strong> → 若到达 VSync 渲染机会则执行 <code>rAF</code> → <code>Style/Layout/Paint</code> → 若本帧仍有剩余毫秒才跑 <code>rIC</code>。</td>
+          <td>浏览器选择可运行任务 → <strong>微任务检查点排空</strong>；有渲染机会时执行 <code>rAF</code> 等更新步骤。<code>rIC</code> 由空闲期调度，指定 <code>timeout</code> 后也可因超时在非空闲期执行；不是每个任务后都绘制。</td>
           <td><a href="#main-thread-async">实战 04.1</a> · <a href="principles.html#frame-lifecycle-pipeline">原理 05.2</a></td>
         </tr>
         <tr>
@@ -182,5 +182,5 @@
 
 <!-- 08.3 · 规范核对依据与适用版本说明 -->
 <div class="plop-callout info" style="margin-bottom:4px;">
-  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 核对依据与适用版本说明：</strong>本篇所有 API 代码、配置与机制描述均基于 <strong>Chromium / Google Chrome 120+（Blink + V8）</strong>、<strong>Node.js 20 / 22 LTS</strong> 与 <strong>Nginx 1.25+</strong> 核实，对齐 <strong>WHATWG HTML Living Standard</strong>（解析状态机、脚本加载与事件循环）、<strong>IETF RFC 9110 / 9111 / 9114</strong>（HTTP 语义、缓存状态机与 HTTP/3）及 <strong>W3C / Google Web Vitals（2024+ INP 正式标准）</strong>。准备好深入底层状态机与跨进程时序了吗？点击进入 <a href="principles.html"><strong>《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 浏览器工作原理 · 核心原理篇》↗</strong></a>。
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 核对依据与适用版本说明：</strong>本篇浏览器示例以 <strong>Chromium / Google Chrome 120+</strong> 为基础，注明了较新行为的版本差异（如 2025 年 bfcache 调整）；本地服务代码需 <strong>Node.js 20+</strong>，Nginx 模板需 <strong>1.25.1+</strong> 且补全部署参数。<code>scheduler.yield()</code> 等较新 API 须做能力检测并提供 <code>MessageChannel</code> 等降级。核对日期：<strong>2026-11-28</strong>；机制说明参照 <strong>WHATWG HTML Living Standard</strong>（解析状态机、脚本加载与事件循环）、<strong>IETF RFC 9110 / 9111 / 9114</strong>（HTTP 语义、缓存状态机与 HTTP/3）及 <strong>W3C / Google Web Vitals（2024+ INP 正式标准）</strong>。变动项依据：<a href="https://developer.chrome.com/docs/web-platform/bfcache-ccns">bfcache</a>、<a href="https://vite.dev/config/build-options.html#build-sourcemap">SourceMap</a>、<a href="https://chromium.googlesource.com/chromium/src/+/main/services/network/cors/preflight_result.cc">预检缓存上限</a>、<a href="https://nginx.org/en/docs/http/ngx_http_v2_module.html">HTTP/2 指令</a>。准备好深入底层状态机与跨进程时序了吗？点击进入 <a href="principles.html"><strong>《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 浏览器工作原理 · 核心原理篇》↗</strong></a>。
 </div>

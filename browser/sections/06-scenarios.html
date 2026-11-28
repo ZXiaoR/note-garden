@@ -19,45 +19,66 @@
 
   <ul style="font-size:13.3px; line-height:1.68;">
     <li><strong>业务需求</strong>：用户在商城顶部输入商品名（如先敲 <code>手机</code>，停顿一下又接着敲成 <code>手机壳</code>），下拉面板需实时展示匹配联想词，既不能每敲一个拼音字母就打爆后端检索库，也绝不能出现输入框里写着“手机壳”、下拉列表却闪回“手机”的乱序错位。</li>
-    <li><strong>方案设计</strong>：组合使用第 04 章的 <code>debounce</code>（停手 <code>200ms</code> 再发请求）与第 02 章的 <code>AbortController</code>——每次发起新搜索请求前，立刻调用上一个控制器的 <code>abort()</code> 中止仍在路上的旧请求。</li>
+    <li><strong>方案设计</strong>：组合使用第 04 章的 <code>debounce</code>（停手 <code>200ms</code> 再发请求）与第 02 章的 <code>AbortController</code>——每次输入变化就立即递增请求版本并调用旧控制器的 <code>abort()</code>，取消待执行的防抖；读取完响应体后再次校验版本，只渲染当前输入对应的结果。</li>
   </ul>
 
   <div class="plop-code-box" style="margin-bottom:10px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> search_suggest.js · 防抖 + AbortController 根治网络慢响应倒挂覆盖</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> search_suggest.js · 防抖 + 即时取消 + 版本校验，防止旧结果回写</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-search', this)">复制代码</button>
     </div>
-    <pre class="plop-code-pre" id="code-sc-search"><code><span class="c-kw">let</span> activeController = <span class="c-kw">null</span>;
+    <pre class="plop-code-pre" id="code-sc-search"><code><span class="c-cm">// 复用 04.1 的 debounce（含 cancel）；renderList 负责安全渲染。</span>
+let activeController = null;
+let searchVersion = 0;
+let disposed = false;
 
-<span class="c-kw">const</span> fetchSuggestions = <span class="c-fn">debounce</span>(<span class="c-kw">async</span> (keyword) =&gt; {
-  <span class="c-cm">// 1. 若上一次搜索请求还在路上，立即取消它，防止它晚返回把新结果覆盖掉</span>
-  <span class="c-kw">if</span> (activeController) activeController.<span class="c-fn">abort</span>();
-  <span class="c-kw">if</span> (!keyword.<span class="c-fn">trim</span>()) <span class="c-kw">return</span> <span class="c-fn">renderList</span>([]);
-
-  activeController = <span class="c-kw">new</span> <span class="c-fn">AbortController</span>();
-  <span class="c-kw">try</span> {
-    <span class="c-kw">const</span> url = <span class="c-kw">new</span> <span class="c-fn">URL</span>(<span class="c-str">'/api/products/suggest'</span>, window.location.origin);
-    url.searchParams.<span class="c-fn">set</span>(<span class="c-str">'q'</span>, keyword.<span class="c-fn">trim</span>());
-
-    <span class="c-kw">const</span> res = <span class="c-kw">await</span> <span class="c-fn">fetch</span>(url, { signal: activeController.signal });
-    <span class="c-kw">if</span> (!res.ok) <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">`HTTP ${res.status}`</span>);
-    <span class="c-fn">renderList</span>(<span class="c-kw">await</span> res.<span class="c-fn">json</span>());
-  } <span class="c-kw">catch</span> (err) {
-    <span class="c-cm">// 2. 主动取消会抛出 Name 为 AbortError 的异常，属于预期行为无需弹报错提示</span>
-    <span class="c-kw">if</span> (err.name === <span class="c-str">'AbortError'</span>) <span class="c-kw">return</span>;
-    console.<span class="c-fn">error</span>(<span class="c-str">'联想词查询失败：'</span>, err);
+const fetchSuggestions = debounce(async (keyword, version) =&gt; {
+  const controller = new AbortController();
+  activeController = controller;
+  try {
+    const url = new URL('/api/products/suggest', window.location.origin);
+    url.searchParams.set('q', keyword);
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const items = await res.json();
+<span class="c-cm">    // 即使取消来不及生效，也只提交当前输入版本的结果。</span>
+    if (!disposed &amp;&amp; version === searchVersion) renderList(items);
+  } catch (err) {
+    if (!disposed &amp;&amp; version === searchVersion &amp;&amp; err.name !== 'AbortError') {
+      console.error('联想词查询失败：', err);
+    }
+  } finally {
+    if (activeController === controller) activeController = null;
   }
-}, <span class="c-num">200</span>);
+}, 200);
 
-<span class="c-cm">// 3. 中文拼音输入法兼容：在拼写选词阶段（isComposing）暂不触发搜索，选词上屏后再触发</span>
-inputEl.<span class="c-fn">addEventListener</span>(<span class="c-str">'input'</span>, (e) =&gt; {
-  <span class="c-kw">if</span> (!e.isComposing) <span class="c-fn">fetchSuggestions</span>(e.target.value);
-});
-inputEl.<span class="c-fn">addEventListener</span>(<span class="c-str">'compositionend'</span>, (e) =&gt; <span class="c-fn">fetchSuggestions</span>(e.target.value));</code></pre>
+function onSearchInput(event) {
+  if (disposed) return;
+  const version = ++searchVersion;
+<span class="c-cm">  // 在输入变化时立刻取消，不等下一次防抖回调开始。</span>
+  activeController?.abort();
+  activeController = null;
+  fetchSuggestions.cancel();
+  renderList([]);
+  const keyword = event.target.value.trim();
+  if (!event.isComposing &amp;&amp; keyword) fetchSuggestions(keyword, version);
+}
+inputEl.addEventListener('input', onSearchInput);
+inputEl.addEventListener('compositionend', onSearchInput);
+
+<span class="c-cm">// 组件卸载时调用；不能只取消网络而留下待执行的防抖定时器。</span>
+function disposeSearch() {
+  disposed = true;
+  ++searchVersion;
+  fetchSuggestions.cancel();
+  activeController?.abort();
+  inputEl.removeEventListener('input', onSearchInput);
+  inputEl.removeEventListener('compositionend', onSearchInput);
+}</code></pre>
   </div>
 
   <p style="font-size:13px; margin:0 0 8px;">
-    <strong>关键配置与常见坑</strong>：① 为什么只加防抖还会乱序？因为第 1 次搜 <code>手机</code> 可能命中冷数据耗时 <code>600ms</code>，停顿后第 2 次搜 <code>手机壳</code> 命中热缓存仅耗时 <code>80ms</code>——若不取消旧请求，第 1 次响应会在最后到达并覆盖掉正确结果；② 中文输入法敲拼音字母时每按一下都会触发 <code>input</code> 事件，务必结合 <code>e.isComposing</code> 与 <code>compositionend</code> 过滤未上屏拼音。
+    <strong>关键配置与常见坑</strong>：① 为什么只加防抖还会乱序？因为第 1 次搜 <code>手机</code> 可能命中冷数据耗时 <code>600ms</code>，停顿后第 2 次搜 <code>手机壳</code> 命中热缓存仅耗时 <code>80ms</code>——若只在下一次防抖回调里取消，等待期间仍可能显示旧结果；因此输入时立即失效，提交结果时再核对版本；② 中文输入法敲拼音字母时每按一下都会触发 <code>input</code> 事件，务必结合 <code>e.isComposing</code> 与 <code>compositionend</code> 过滤未上屏拼音。
   </p>
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#navigation-lifecycle">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 01.1 网络服务请求生命周期》</a> 与 <a href="principles.html#whatwg-event-loop">《05.1 多任务队列异步回调》</a>。
@@ -152,7 +173,7 @@ authChannel.<span class="c-fn">addEventListener</span>(<span class="c-str">'mess
   </div>
 
   <p style="font-size:13px; margin:0 0 8px;">
-    <strong>常见坑</strong>：不要一次性往真实 DOM 树里挂载超过 <code>1500</code> 个复杂评论卡片节点——即便首屏渲染勉强能看，后续任意一次微小的窗口尺寸变化也会迫使渲染主线程重算上万个子节点的盒模型坐标。
+    <strong>常见坑</strong>：节点数量不是固定的失效阈值；大量复杂卡片会增加布局、绘制和内存成本。根据 Performance 记录和目标设备表现选择分页或虚拟列表，不能断言任意尺寸变化都会重算整棵树。
   </p>
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
     <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>详见 <a href="principles.html#reflow-repaint-composite">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 04.2 重排、重绘开销分级与合成器优化》</a>。
@@ -172,7 +193,7 @@ authChannel.<span class="c-fn">addEventListener</span>(<span class="c-str">'mess
 
   <div class="plop-code-box" style="margin-bottom:10px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> product_images.html · 首屏主图最高优先级 + 零布局跳动 + 屏下原生懒加载</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-doc"></use></svg> product_images.html · 首屏主图提高优先级 + 提前占位 + 屏下原生懒加载</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-img', this)">复制代码</button>
     </div>
     <pre class="plop-code-pre" id="code-sc-img"><code><span class="c-cm">&lt;!-- 1. 首屏第一张主图：显式给 width/height 提前算出宽高比占位（CSS 设 width:100%; height:auto 自适应），</span>
@@ -234,7 +255,8 @@ authChannel.<span class="c-fn">addEventListener</span>(<span class="c-str">'mess
     form.<span class="c-fn">append</span>(<span class="c-str">'hash'</span>, fileHash);
     form.<span class="c-fn">append</span>(<span class="c-str">'index'</span>, String(idx));
     form.<span class="c-fn">append</span>(<span class="c-str">'chunk'</span>, chunkBlob);
-    <span class="c-kw">await</span> <span class="c-fn">fetch</span>(<span class="c-str">'/api/uploads/chunk'</span>, { method: <span class="c-str">'POST'</span>, body: form });
+    <span class="c-kw">const</span> res = <span class="c-kw">await</span> <span class="c-fn">fetch</span>(<span class="c-str">'/api/uploads/chunk'</span>, { method: <span class="c-str">'POST'</span>, body: form });
+    <span class="c-kw">if</span> (!res.ok) <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">`分片 ${idx} 上传失败 (${res.status})`</span>);
   }
   <span class="c-kw">await</span> <span class="c-fn">requestJson</span>(<span class="c-str">'/api/uploads/merge'</span>, { method: <span class="c-str">'POST'</span>, data: { hash: fileHash, totalChunks } });
 }</code></pre>
@@ -256,26 +278,28 @@ authChannel.<span class="c-fn">addEventListener</span>(<span class="c-str">'mess
 
   <ul style="font-size:13.3px; line-height:1.68;">
     <li><strong>业务需求</strong>：小林下午 3 点上线了新版后台，结果已经打开着网页没刷新的运营同学点击“财务报表”子菜单时页面突然白屏，控制台报 <code>TypeError: Failed to fetch dynamically imported module: .../ReportView.a1b2c3.js (404)</code>。</li>
-    <li><strong>根因与方案设计</strong>：路由懒加载会在点击菜单时才去下载子分包。如果部署脚本在发新版时<strong>把服务器上旧版本的静态文件清空覆盖了</strong>，停留着未刷新的老标签页手里拿的还是旧版路由映射表，去请求 <code>ReportView.a1b2c3.js</code> 自然拿到 <code>404</code>。根治需前后端两步配合：① 静态资源目录采用<strong>增量追加保留最近 N 个历史版本的哈希文件</strong>（详见 <a href="#prod-rum-deploy">07.3</a>）；② 前端监听动态模块加载失败事件，带防死循环标记自动刷新一次拉取最新 <code>index.html</code>：</li>
+    <li><strong>根因与方案设计</strong>：路由懒加载会在点击菜单时才去下载子分包。如果部署脚本在发新版时<strong>把服务器上旧版本的静态文件清空覆盖了</strong>，停留着未刷新的老标签页手里拿的还是旧版路由映射表，去请求 <code>ReportView.a1b2c3.js</code> 自然拿到 <code>404</code>。治理需前后端两步配合：① 静态资源目录采用<strong>按最长会话与回滚窗口增量保留历史哈希文件</strong>（详见 <a href="#prod-rum-deploy">07.3</a>）；② 前端监听动态模块加载失败事件，带防死循环标记自动刷新一次拉取最新 <code>index.html</code>：</li>
   </ul>
 
   <div class="plop-code-box" style="margin-bottom:10px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> chunk_reload_guard.js · 监听 Vite / 原生 ESM 动态分包 404 并安全单次自愈刷新</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> chunk_reload_guard.js · 监听 Vite 分包加载失败，每会话最多自动刷新一次</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-chunk', this)">复制代码</button>
     </div>
-    <pre class="plop-code-pre" id="code-sc-chunk"><code><span class="c-cm">// Vite 4.4+ 专门在动态 import 分包 404 时派发 vite:preloadError 事件</span>
-window.<span class="c-fn">addEventListener</span>(<span class="c-str">'vite:preloadError'</span>, (event) =&gt; {
-  event.<span class="c-fn">preventDefault</span>();
-  <span class="c-kw">const</span> RELOAD_KEY = <span class="c-str">'chunk_reload_guard'</span>;
-  <span class="c-kw">const</span> lastReload = <span class="c-fn">Number</span>(sessionStorage.<span class="c-fn">getItem</span>(RELOAD_KEY) || <span class="c-num">0</span>);
-
-  <span class="c-cm">// 防死循环保护：10 秒内最多自动重载 1 次，避免 CDN 真挂掉时页面无限疯狂刷新</span>
-  <span class="c-kw">if</span> (Date.<span class="c-fn">now</span>() - lastReload &gt; <span class="c-num">10000</span>) {
-    sessionStorage.<span class="c-fn">setItem</span>(RELOAD_KEY, String(Date.<span class="c-fn">now</span>()));
-    window.location.<span class="c-fn">reload</span>();
+    <pre class="plop-code-pre" id="code-sc-chunk"><code><span class="c-cm">// 由 Vite 派发；原生 ESM 本身不会派发 vite:preloadError。</span>
+window.addEventListener('vite:preloadError', (event) =&gt; {
+  const RELOAD_KEY = 'chunk_reload_guard';
+<span class="c-cm">  // 同一标签页会话最多自动刷新一次；存储不可用时也不盲目刷新。</span>
+  try {
+    if (sessionStorage.getItem(RELOAD_KEY)) return;
+    sessionStorage.setItem(RELOAD_KEY, '1');
+  } catch {
+    return; // 保留原错误，交给监控或业务错误页处理。
   }
-});</code></pre>
+  event.preventDefault();
+  window.location.reload();
+});
+<span class="c-cm">// 再次失败时展示手动重试入口，不自动删除标记；更细策略可按构建版本设置 Key。</span></code></pre>
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
@@ -291,7 +315,7 @@ window.<span class="c-fn">addEventListener</span>(<span class="c-str">'vite:prel
 
   <ul style="font-size:13.3px; line-height:1.68;">
     <li><strong>业务需求</strong>：集团有商城 <code>shop.example.com</code> 与会员中心 <code>vip.example.com</code>，希望在一处登录后两处自动免登（单点登录 <code>SSO</code>，Single Sign-On），且两处统一请求 <code>api.example.com</code> 时不要每个 POST 接口都多花一趟网络往返发 <code>OPTIONS</code> 请求。</li>
-    <li><strong>方案设计</strong>：① 由于三者共享同一个有效根站点 <code>example.com</code>（属于<strong>跨源但同站 Same-Site</strong>），登录接口种 Cookie 时显式指定 <code>Domain=.example.com; Path=/; HttpOnly; Secure; SameSite=Lax</code>，两个子域名请求 <code>api.example.com</code>（配置 <code>credentials: 'include'</code>）即可共享同一份登录态；② 网关按白名单动态回显 <code>Access-Control-Allow-Origin</code>，加上 <strong><code>Access-Control-Max-Age: 86400</code></strong> 让浏览器将预检结果缓存 24 小时，并<strong>强制返回 <code>Vary: Origin</code></strong>。</li>
+    <li><strong>方案设计</strong>：① 由于三者共享同一个有效根站点 <code>example.com</code>（属于<strong>跨源但同站 Same-Site</strong>），登录接口种 Cookie 时显式指定 <code>Domain=.example.com; Path=/; HttpOnly; Secure; SameSite=Lax</code>，两个子域名请求 <code>api.example.com</code>（配置 <code>credentials: 'include'</code>）即可共享同一份登录态；② 网关按白名单动态回显 <code>Access-Control-Allow-Origin</code>，加上 <strong><code>Access-Control-Max-Age: 7200</code></strong> 请求缓存预检授权最多 2 小时（Chromium 当前上限；浏览器可更早淘汰，其他浏览器上限可能不同），并<strong>强制返回 <code>Vary: Origin</code></strong>。</li>
     <li><strong>常见坑（CDN 缓存串源故障）</strong>：如果接口或静态字体挂在 CDN 后面，后端动态根据请求头返回了 <code>Access-Control-Allow-Origin: https://shop.example.com</code> 却<strong>漏写了 <code>Vary: Origin</code></strong>，CDN 会把这份响应头缓存下来直接原样返给随后访问的 <code>https://vip.example.com</code> 用户，导致后者因 <code>Allow-Origin</code> 域名不匹配大面积跨域报错！</li>
   </ul>
 
@@ -356,7 +380,7 @@ window.<span class="c-fn">addEventListener</span>(<span class="c-str">'vite:prel
   <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
     <summary><span class="plop-drawer-title">思考 01 · 小吴在搜索框已经加了 <code>300ms</code> 防抖，为什么线上弱网用户依然偶尔截图反馈“输入框里是 B，底下搜出来的却是刚才输的 A”？</span></summary>
     <div class="drawer-body">
-      <p style="margin:0;">防抖只控制<strong>请求发出的间隔</strong>，不控制<strong>响应回来的先后顺序</strong>。用户输完 A 停顿超过 300ms 发出了请求 1（耗时 900ms），紧接着改成 B 停顿 300ms 发出了请求 2（耗时 100ms）——请求 2 先返回渲染了 B，几百毫秒后慢吞吞的请求 1 才返回并把结果覆盖回错误的 A。必须在发请求 2 前用 <code>AbortController.abort()</code> 取消请求 1。</p>
+      <p style="margin:0;">防抖只控制<strong>请求发出的间隔</strong>，不控制<strong>响应回来的先后顺序</strong>。用户输完 A 停顿超过 300ms 发出了请求 1（耗时 900ms），紧接着改成 B 停顿 300ms 发出了请求 2（耗时 100ms）——请求 2 先返回渲染了 B，几百毫秒后慢吞吞的请求 1 才返回并把结果覆盖回错误的 A。应在<strong>输入变为 B 的当下</strong>使请求 1 失效并取消它，不能等请求 2 的防抖回调才取消；渲染前还需校验请求版本。清空输入、输入法组合阶段和组件卸载也要取消待执行定时器。</p>
     </div>
   </details>
 

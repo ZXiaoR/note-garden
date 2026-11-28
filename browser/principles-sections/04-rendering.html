@@ -42,7 +42,7 @@
 
         <rect x="24" y="192" width="912" height="140" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.2" stroke-dasharray="5,4"/>
         <rect x="36" y="196" width="328" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="200" y="206" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.08em">STAGE 5–6 · COMPOSITOR THREAD &amp; GPU VIZ (OFF-MAIN-THREAD)</text>
+        <text x="200" y="206" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.08em">STAGE 5–6 · COMPOSITOR / RASTER / VIZ</text>
 
         <!-- 2. Orthogonal Connectors drawn BEFORE node boxes -->
         <line x1="224" y1="96" x2="260" y2="96" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#bp-arrow)"/>
@@ -63,7 +63,7 @@
 
         <rect x="260" y="52" width="184" height="88" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
         <text x="352" y="76" text-anchor="middle" fill="#bf4520" font-size="13" font-weight="700">② 布局计算 (Layout)</text>
-        <text x="352" y="96" text-anchor="middle" fill="#2d3142" font-size="11">仅遍历可见节点算坐标宽高</text>
+        <text x="352" y="96" text-anchor="middle" fill="#2d3142" font-size="11">布局对象计算坐标与宽高</text>
         <text x="352" y="114" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10" font-weight="700">产出 LayoutObject Tree</text>
 
         <rect x="480" y="52" width="184" height="88" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.5"/>
@@ -104,7 +104,7 @@
   <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 04.2 · 页面更新开销分级：重排、重绘与合成器硬件加速路径，以及强制同步布局与层爆炸防范</div>
   <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 04.2 重排（Reflow）、重绘（Repaint）与直接合成（Composite）对比 <span class="plop-tag tomato" style="vertical-align:middle; margin-left:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flame"></use></svg> 常问</span></h3>
   <p style="font-size:13.3px; color:var(--plop-ink-soft); margin:0 0 10px;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#raf-and-worker">实战篇 04.2</a>、<a href="index.html#sc-list-draft">06.3</a> 与 <a href="index.html#sc-perf-sop">06.8</a> —— 为什么用 <code>width / left</code> 写动画容易掉帧，而改用 <code>transform / opacity</code> 就能完全跳过主线程在 GPU 上丝滑运行？
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> <strong>这节回答实战篇哪个问题：</strong>对应 <a href="index.html#raf-and-worker">实战篇 04.2</a>、<a href="index.html#sc-list-draft">06.3</a> 与 <a href="index.html#sc-perf-sop">06.8</a> —— 为什么用 <code>width / left</code> 写动画容易掉帧，而满足条件的 <code>transform / opacity</code> 动画可以走合成路径？
   </p>
 
   <p>
@@ -124,9 +124,9 @@
       <tbody>
         <tr>
           <td><strong>① 重排 / 回流<br>（Reflow / Layout）</strong></td>
-          <td><code>Style → Layout → Layer → Paint → Raster → Composite</code>（全流程重跑）</td>
+          <td><code>Style → Layout →（按需）Paint / Raster → Composite</code>（受影响部分按需更新）</td>
           <td>修改 <code>width / height / margin / padding / top / left / font-size</code>、增删 DOM、调整窗口尺寸</td>
-          <td><span class="plop-tag tomato">开销最大</span> <strong>重排必然引发重绘</strong>：几何尺寸改变会波及父子节点与后续兄弟节点，在<strong>主线程</strong>同步重算整片布局坐标。</td>
+          <td><span class="plop-tag tomato">开销最大</span> <strong>重排通常伴随绘制失效</strong>：几何尺寸改变会波及父子节点与后续兄弟节点，在 <strong>主线程</strong> 更新受影响的布局；未改变的绘制内容可能复用。</td>
         </tr>
         <tr>
           <td><strong>② 重绘<br>（Repaint / Paint）</strong></td>
@@ -136,9 +136,9 @@
         </tr>
         <tr>
           <td><strong>③ 仅合成<br>（Composite-only）</strong></td>
-          <td><code>Style → Composite</code>（<strong>完全跳过 Layout、Paint 与光栅化</strong>）</td>
+          <td><code>Style → Composite</code>（满足条件时复用现有栅格内容）</td>
           <td>在独立合成层上修改 <strong><code>transform</code>（平移/缩放/旋转）</strong> 与 <strong><code>opacity</code>（不透明度）</strong></td>
-          <td><span class="plop-tag mint">开销最低</span> 图块纹理早已驻留 GPU 显存，CSS 过渡动画可完全由<strong>合成线程与 GPU</strong> 经矩阵变换直接合成新帧，主线程占用为 <code>0</code>。</td>
+          <td><span class="plop-tag mint">开销最低</span> 图块纹理早已驻留 GPU 显存，CSS 过渡动画可完全由<strong>合成线程与 GPU</strong> 经矩阵变换直接合成新帧，逐帧插值可不依赖主线程；动画设置与图层提交仍有成本，缩放等场景也可能重新光栅化。</td>
         </tr>
       </tbody>
     </table>
@@ -159,7 +159,7 @@
         <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 风险二：独立合成层提升与「层爆炸（Layer Explosion）」
       </div>
       <p style="font-size:12.8px; margin:0; line-height:1.62; color:var(--plop-ink-text);">
-        具备 3D 变换（<code>translate3d</code>）、<code>&lt;video&gt; / &lt;canvas&gt;</code>、活跃 <code>transform / opacity</code> 动画或显式声明 <code>will-change: transform</code> 的节点会被提升为<strong>独立合成层（Compositing Layer）</strong>。<br>
+        具备 3D 变换（<code>translate3d</code>）、<code>&lt;video&gt; / &lt;canvas&gt;</code>、活跃 <code>transform / opacity</code> 动画或显式声明 <code>will-change: transform</code> 的节点可能促成<strong>独立合成层（Compositing Layer）</strong>；具体提升由浏览器启发式决定，<code>will-change</code> 也只是提示。<br>
         <strong>切勿给通配符或大量卡片常驻声明 <code>will-change</code></strong>：每个独立合成层都需单独占用 GPU 显存纹理；且若一个低层叠顺序（低 <code>z-index</code>）元素提升为合成层，视觉上交叠压在它上方的普通兄弟节点也会被浏览器<strong>隐式连带提升（Implicit Compositing）</strong>，引发移动端显存耗尽闪退（可在 DevTools <code>Layers</code> 面板核查图层数）。
       </p>
     </div>

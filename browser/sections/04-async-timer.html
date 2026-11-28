@@ -49,23 +49,31 @@ console.<span class="c-fn">log</span>(<span class="c-str">'2. 同步脚本结束
         <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> debounce_throttle.js · 输入防抖（停手才发）与滚动节流（匀速触发）</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-browser-debounce', this)">复制代码</button>
       </div>
-      <pre class="plop-code-pre" id="code-browser-debounce"><code><span class="c-cm">// 1. 防抖 (Debounce)：连续打字时不断重置计时，停手满 delay 毫秒才执行最后一次</span>
-<span class="c-kw">export function</span> <span class="c-fn">debounce</span>(fn, delay = <span class="c-num">250</span>) {
-  <span class="c-kw">let</span> timerId = <span class="c-kw">null</span>;
-  <span class="c-kw">return function</span> (...args) {
-    <span class="c-fn">clearTimeout</span>(timerId);
-    timerId = <span class="c-fn">setTimeout</span>(() =&gt; fn.<span class="c-fn">apply</span>(<span class="c-kw">this</span>, args), delay);
+      <pre class="plop-code-pre" id="code-browser-debounce"><code><span class="c-cm">// 1. 防抖：停手满 delay 毫秒后执行；组件卸载时调用 debounced.cancel()。</span>
+export function debounce(fn, delay = 250) {
+  let timerId = null;
+  function debounced(...args) {
+    clearTimeout(timerId);
+    timerId = setTimeout(() =&gt; {
+      timerId = null;
+      fn.apply(this, args);
+    }, delay);
+  }
+  debounced.cancel = () =&gt; {
+    clearTimeout(timerId);
+    timerId = null;
   };
+  return debounced;
 }
 
-<span class="c-cm">// 2. 节流 (Throttle)：持续拖拽窗口或滚动时，每满 interval 毫秒最多放行一次</span>
-<span class="c-kw">export function</span> <span class="c-fn">throttle</span>(fn, interval = <span class="c-num">100</span>) {
-  <span class="c-kw">let</span> lastRun = <span class="c-num">0</span>;
-  <span class="c-kw">return function</span> (...args) {
-    <span class="c-kw">const</span> now = Date.<span class="c-fn">now</span>();
-    <span class="c-kw">if</span> (now - lastRun &gt;= interval) {
+<span class="c-cm">// 2. 前沿节流：每满 interval 毫秒最多执行一次，不补最后一次调用。</span>
+export function throttle(fn, interval = 100) {
+  let lastRun = -Infinity;
+  return function (...args) {
+    const now = performance.now();
+    if (now - lastRun &gt;= interval) {
       lastRun = now;
-      fn.<span class="c-fn">apply</span>(<span class="c-kw">this</span>, args);
+      fn.apply(this, args);
     }
   };
 }</code></pre>
@@ -94,7 +102,7 @@ console.<span class="c-fn">log</span>(<span class="c-str">'2. 同步脚本结束
 
 <span class="c-cm">// rAF 会把高精度时间戳 timestamp 传给回调，切到后台标签页时自动暂停省电</span>
 <span class="c-kw">function</span> <span class="c-fn">stepFrame</span>(timestamp) {
-  <span class="c-kw">if</span> (!startTs) startTs = timestamp;
+  <span class="c-kw">if</span> (startTs === <span class="c-kw">null</span>) startTs = timestamp;
   <span class="c-cm">// 按经过的毫秒数算进度（500ms 走完），兼容 60Hz 与 120Hz 高刷屏匀速动画</span>
   <span class="c-kw">const</span> ratio = Math.<span class="c-fn">min</span>((timestamp - startTs) / <span class="c-num">500</span>, <span class="c-num">1</span>);
   barEl.style.transform = <span class="c-str">`scaleX(${ratio})`</span>; <span class="c-cm">// 优先用 transform 走 GPU 合成</span>
@@ -138,7 +146,7 @@ self.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</s
         <tr>
           <td><strong>搜索框停手后再发请求 / 按钮防连点</strong></td>
           <td><code>setTimeout</code> 防抖（<code>debounce</code>）</td>
-          <td>注意单页组件卸载时务必调用 <code>clearTimeout</code> 清理残余定时器，防止闭包引用已销毁组件引发内存泄漏。</td>
+          <td>注意单页组件卸载时务必调用返回函数的 <code>cancel()</code> 清理残余定时器，防止闭包引用已销毁组件引发内存泄漏。</td>
         </tr>
         <tr>
           <td><strong>在当前函数结束后、浏览器重绘前立刻衔接状态</strong></td>
@@ -153,19 +161,19 @@ self.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</s
         <tr>
           <td><strong>检测图片或列表底部是否滚入可视区域</strong></td>
           <td><code>IntersectionObserver</code></td>
-          <td>由浏览器合成引擎异步计算交叉比例，<strong>全面替代监听 <code>scroll</code> 事件读 <code>getBoundingClientRect()</code></strong>，彻底消除滚动布局抖动。</td>
+          <td>由浏览器异步计算交叉状态并投递回调，适合懒加载和曝光统计，减少脚本反复读取几何信息；它不保证逐像素实时反馈，也不保证计算和回调都脱离主线程。</td>
         </tr>
         <tr>
           <td><strong>大表格前端排序、大文件算哈希、Markdown/Excel 解析</strong></td>
           <td><code>Web Worker</code>（配合 <code>Transferable</code> 零拷贝传输 <code>ArrayBuffer</code>）</td>
-          <td>运行在独立操作系统线程，完全不占主线程预算；传输几十 MB 二进制块时传 <code>postMessage(buf, [buf])</code> 直接转移内存所有权避免深拷贝耗时。</td>
+          <td>重计算在独立线程执行，但创建 Worker、消息序列化及结果更新仍有主线程成本；传输几十 MB 二进制块时传 <code>postMessage(buf, [buf])</code> 直接转移内存所有权避免深拷贝耗时。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
   <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:0;">
-    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>在 60Hz 屏幕 <code>16.67ms</code> 一帧的垂直同步（<code>VSync</code>）窗口内，宏任务、微任务检查点、<code>rAF</code>、<code>Style/Layout/Paint</code> 与空闲回调 <code>requestIdleCallback</code> 按什么精确顺序流转？为什么嵌套超过 5 层的 <code>setTimeout(fn, 0)</code> 会被强制钳制到至少 <code>4ms</code>？详见 <a href="principles.html#event-loop">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.05 HTML 事件循环规范与一帧生命周期》</a>。
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>在 60Hz 屏幕 <code>16.67ms</code> 一帧的垂直同步（<code>VSync</code>）窗口内，宏任务、微任务检查点、<code>rAF</code>、<code>Style/Layout/Paint</code> 与空闲回调 <code>requestIdleCallback</code> 有哪些顺序约束与调度边界？为什么嵌套超过 5 层的 <code>setTimeout(fn, 0)</code> 会被强制钳制到至少 <code>4ms</code>？详见 <a href="principles.html#event-loop">《<svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · Ch.05 HTML 事件循环规范与一帧生命周期》</a>。
   </p>
 </div>
 
@@ -186,4 +194,9 @@ self.<span class="c-fn">addEventListener</span>(<span class="c-str">'message'</s
       <p style="margin:0;">因为 <code>requestAnimationFrame</code> 的调用频率跟随屏幕硬件刷新率：60Hz 每秒调 60 次（移动 <code>120px/s</code>），而 120Hz 每秒调 120 次（变成 <code>240px/s</code>）。正确做法是利用回调传入的 <code>timestamp</code> 参数，按 <strong><code>位移 = 速度(px/ms) × (当前帧 timestamp - 起始 timestamp)</code></strong> 计算位置，所有刷新率屏幕上观感速度完全一致。</p>
     </div>
   </details>
+  <details class="plop-drawer" style="margin-top:10px;">
+    <summary><span class="plop-drawer-title">思考 03 · rIC 只能在一帧剩余时间内执行，且绝不能改 DOM，对吗？</span></summary>
+    <div class="drawer-body"><p style="margin:0;">不对。<code>requestIdleCallback</code> 在空闲期调度，指定 <code>timeout</code> 后也可因超时在非空闲期执行。改 DOM 不是禁令，但视觉更新宜集中在 <code>rAF</code>，并避免写后立即读取几何信息。</p></div>
+  </details>
+
 </div>
