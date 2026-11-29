@@ -1,13 +1,214 @@
-<div class="wb-sec-header" id="release" style="background:var(--plop-mustard);"><span class="wb-sec-num">06</span><span class="wb-sec-title">手动更新到自动交付：制品、迁移与恢复</span></div>
-<div class="plop-callout tip" style="margin:14px 0;"><strong>🎯 学完本章你能做什么：</strong>分清前端静态产物、后端镜像和数据库迁移的更新方式，把手动部署接到已有 CI/CD 示例。</div><div class="wb-card" id="deploy-release-artifacts" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>06.1 发布产物、数据和版本记录</h3><div class="table-wrap"><table class="plop-table"><thead><tr><th>对象</th><th>怎么更新</th><th>不应做什么</th></tr></thead><tbody><tr><td>前端静态产物</td><td>构建后传 dist/ 内容；先完整上传到版本目录，验收后切换入口；本例 site/ 是无需构建的静态目录</td><td>把源码中的 node_modules、.env 一起复制进 Web 根目录</td></tr><tr><td>API 镜像</td><td>记录验收通过的 image@sha256:摘要，预发与生产使用相同内容</td><td>每台生产机器现场重新构建，或只记可变 latest</td></tr><tr><td>数据库结构</td><td>单独的版本迁移步骤，先做向后兼容增量变更</td><td>每个应用副本启动时都自动改表；回滚应用时随手删新列</td></tr><tr><td>用户数据与图片</td><td>按自己的生命周期持久化与备份</td><td>把清理旧版本目录等同于清空数据卷</td></tr></tbody></table></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / 手动 API 更新步骤与恢复边界</span><button type="button" class="sticker-btn" onclick="copyText('deploy-manual-release', this)">复制</button></div><pre class="plop-code-pre" id="deploy-manual-release"><code># 服务器：教学规模的手动后端更新；源码与锁文件先审核，保留旧镜像。
-cd /opt/acme-shop
-# OLD_REF 应从当前运行容器与已验收版本记录核对，不能盲目猜 latest。
-sudo docker compose ps -q app
-sudo docker inspect --format '{{.Config.Image}}' "$(sudo docker compose ps -q app)"
-# 生产优先填写 CI 产出的真实仓库@sha256:摘要，然后拉取该内容。
-sudoedit .env
-# .env 新增或更新 IMAGE_REF=真实仓库@sha256:真实64位摘要
-sudo docker compose pull app
-sudo docker compose up -d --no-deps app
-curl --fail --max-time 5 http://127.0.0.1:8080/healthz
-# 若失败，恢复已记录的旧 IMAGE_REF，重新 up 并检查旧版健康；不能把这段当自动回滚脚本。</code></pre></div><p>本例的数据库初始化 SQL 只在 MySQL 数据目录为空时运行；修改 schema/ 后重启旧数据卷不会自动执行新 SQL。后续 schema 变更应用迁移工具，步骤见 <a href="../cicd/index.html#sc-db-migrate">CI/CD 06.7</a>。前端和 API 的接口要向后兼容；单机前端切换与 API 重建并不是跨进程原子事务。</p></div><div class="wb-card" id="deploy-ci-bridge" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>06.2 从手动步骤映射到自动交付</h3><p>CI/CD（Continuous Integration / Continuous Delivery，持续集成 / 持续交付）把刚才的动作按触发、依赖、权限和审批组织起来。构建前可用 Makefile 统一本地检查入口，见 <a href="../cicd/index.html#qs-makefile">Make 入门</a>；完整工作流不在这里再维护一份，直接使用 <a href="../cicd/index.html#sc-delivery-loop">CI/CD 06.3 完整部署闭环</a>。</p><div class="table-wrap"><table class="plop-table"><thead><tr><th>手动动作</th><th>流水线对应位置</th><th>接入本篇前必须核对</th></tr></thead><tbody><tr><td>go/node 检查与打包</td><td>verify 与 build/push Job</td><td>本例 Node 应改为 npm ci 与项目测试；镜像 context 指向练习工程目录</td></tr><tr><td>记录已验收镜像</td><td>build 输出 image_ref</td><td>部署只接受预期仓库的完整 digest，不接收任意 shell 命令</td></tr><tr><td>预发服务器更新</td><td>staging Environment 的 SSH Job</td><td>先准备独立配置、数据与服务器指纹，再完成同源接口与图片验证</td></tr><tr><td>生产批准</td><td>production Environment 必审人</td><td>后台真的配置审批规则；是否支持取决于仓库类型和套餐</td></tr><tr><td>服务器固定入口</td><td>forced-command + 部署脚本</td><td>现有示例使用 Rootless Docker；本篇手动主线为 rootful，不能直接互换命令</td></tr><tr><td>失败与恢复</td><td>远端脚本非零退出、告警与人工核对</td><td>容器更新失败、HTTPS 外部探活失败和业务异常不是同一种自动恢复承诺</td></tr></tbody></table></div><p><strong>权限适配是必要步骤：</strong>若采用现有 Rootless 路线，应在隔离预发环境完成 daemon、数据卷、私有仓库认证与 socket 的迁移验证，避免误以为原来的 rootful 卷会自动出现。若保留 rootful，不授予 CI 任意 sudo/docker 权限，应由管理员维护只接受指定镜像引用的固定部署入口，并保护 Compose、脚本和 Secret；Rootless 也不替代业务授权。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>一个工作流负责何时与何处执行，Makefile 或部署脚本负责具体动作；环境权限不能靠脚本命名保证。 · <a href="../cicd/index.html#sc-delivery-loop">继续查对应机制</a></div></div><div class="wb-card" id="deploy-release-acceptance" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>06.3 更新验收与回滚清单</h3><p>开始发布前记录当前版本、备份状态和变更范围；发布后依次核对容器、数据库连接、本地 /healthz、域名 HTTPS、关键业务读写与上传。回滚程序不意味着数据库、第三方支付或已发消息被回滚。健康探针只能说明它检查的依赖，不应凭一个 200 就宣称全站业务正确。</p><div class="table-wrap"><table class="plop-table"><thead><tr><th>异常</th><th>处理原则</th></tr></thead><tbody><tr><td>新 API 无法启动</td><td>保留旧镜像与配置，恢复旧引用；确认旧版确实恢复健康</td></tr><tr><td>数据库迁移失败</td><td>停止应用晋升；核对迁移锁、版本与 dirty 状态，不能自动 down/drop 试错</td></tr><tr><td>证书或代理探活失败</td><td>先区分入口问题和程序问题；不一定需要撤销已成功的 API 更新</td></tr><tr><td>历史工作流重跑</td><td>重新核对提交、digest 与当前生产状态，防止无意重新发布旧版</td></tr><tr><td>前端更新后静态资源 404</td><td>保留旧 hash 资源一段兼容窗口，HTML 短缓存；缓存策略与回滚目录一起设计</td></tr></tbody></table></div></div><div class="wb-card" id="deploy-quiz-6" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>本章即时场景题（先想答案，再展开）</h3><details class="plop-drawer"><summary><span class="plop-drawer-title">1. 同一份源码在预发测试过，生产重新 build 一遍一定相同吗？</span></summary><div class="drawer-body"><p>不保证。基础镜像、系统包、时间和构建环境可能变化；复用已验收的镜像 digest 和前端产物。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">2. 现有 CI 脚本使用普通 docker，本篇手动命令使用 sudo docker，可以直接删掉 sudo 接起来吗？</span></summary><div class="drawer-body"><p>不能。要先确定 rootful 与 Rootless 的运行账号、daemon、数据卷和配置；只删命令前缀可能连错 Docker 或读不到原数据。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">3. 数据库新增可空列后回滚 API，需要立刻 DROP COLUMN 吗？</span></summary><div class="drawer-body"><p>通常不应紧急删除。优先恢复兼容的程序版本，保留已经写入的数据；是否收缩表结构要在旧代码退出且回滚窗口关闭后单独计划。</p></div></details></div>
+<!-- ====================================================================
+     PART 06: 手动更新到自动交付 · 不可变制品、数据库兼容迁移与回滚边界
+     ==================================================================== -->
+<div class="wb-sec-header" id="release" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">从手动改版到自动发布：怎么更新代码才不会搞崩线上服务</span>
+  <span class="plop-tag tomato">IMMUTABLE DIGEST · SCHEMA MIGRATION · CI/CD BRIDGE · ROLLBACK</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清改前端、改后端接口与改数据库表结构各自的正确上线姿势，用镜像摘要（Digest）稳妥完成单服务热替换与快速回退，并把手动流程平滑对接到 GitHub Actions 自动流水线。
+</div>
+
+<!-- 06.1 · 网站上线第二天要改需求了，四类东西分别怎么更？ -->
+<div class="wb-card" id="deploy-release-artifacts" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.1 · 发版基本功：前端文件、后端镜像、数据库表结构与用户数据各自的更新规则</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.1 第一次发 v1.1 新版：四类对象千万别混着覆盖</h3>
+
+  <p>
+    把 v1.0 跑通上线只是开始。第二天你要改两行前端样式、加一个后端接口、还要给数据库 <code>messages</code> 表多加一列字段——很多新手图快，直接把新代码硬拷覆盖旧目录再敲重启，结果轻则发版那十几秒用户白屏报错，重则发现新加的 SQL 压根没执行。先记住<strong>四类对象各自的更新规矩</strong>：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">要更新的对象</th>
+          <th style="width:46%">稳妥的生产更新方式</th>
+          <th>千万别踩的粗暴操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>前端静态网页</strong><br><span style="font-size:11px;">(<code>site/</code> 或打包后的 <code>dist/</code>)</span></td>
+          <td>在本地或流水线打包好纯静态产物，先完整上传到带版本号的新目录（如 <code>/var/www/releases/20261129</code>），核对无误后再原子切换软链接 <code>/var/www/shop</code>（本篇练习站 <code>site/</code> 为免构建纯静态页）。</td>
+          <td>把整个项目源码连带 <code>node_modules/</code>、<code>.env</code> 一起拷进 <code>/var/www/shop</code>；或者边删线上旧 JS 边慢速上传新文件导致访问半截报错。</td>
+        </tr>
+        <tr>
+          <td><strong>后端 API 容器</strong></td>
+          <td>构建一次镜像后记录唯一的<strong>内容摘要（<code>image@sha256:64位哈希</code>）</strong>，预发环境测过哪一份摘要，生产就直接 <code>pull</code> 同一份摘要并只替换 <code>app</code> 容器（<code>up -d --no-deps app</code>）。</td>
+          <td>每次都在小内存生产机器上现场跑 <code>npm ci</code> 重新构建（既挤占线上 CPU/内存，又可能因基础包变动构建出与测试环境不一致的代码），或只写可变标签 <code>:latest</code> 导致回滚时找不到上一版。</td>
+        </tr>
+        <tr>
+          <td><strong>数据库表结构</strong><br><span style="font-size:11px;">(Schema 变更)</span></td>
+          <td>使用独立版本迁移工具执行<strong>向后兼容的增量 SQL</strong>（例如先加可空新列 → 再发新后端代码 → 稳定后再清理废弃逻辑，详见 <a href="../cicd/index.html#sc-db-migrate">《CI/CD · 06.7 数据库平滑迁移》</a>）。</td>
+          <td><strong>新手高频误区：</strong>去改 <code>schema/001-init.sql</code> 然后重启 MySQL——容器挂载的 <code>/docker-entrypoint-initdb.d</code> <strong>只在数据卷完全空白的首次启动时执行一次</strong>，已有数据的卷重启根本不会跑它！另外切忌回滚代码时顺手执行 <code>DROP COLUMN</code> 删掉新写入的数据。</td>
+        </tr>
+        <tr>
+          <td><strong>用户数据与图片</strong></td>
+          <td>始终独立保存在命名卷（<code>mysql_data</code> / <code>redis_data</code>）与私有对象存储中，按备份周期单独守护。</td>
+          <td>清理旧代码目录或排障重装时敲下 <code>docker compose down -v</code> 把持久化数据卷一并销毁。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    下面这段是在接入全自动流水线之前，在服务器上<strong>手动平滑升级后端 API 容器并保留回退退路</strong>的标准步骤（注意 <code>--no-deps app</code> 只重建后端容器本身，不会连带重启底下的 MySQL 和 Redis）：
+  </p>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 【服务器终端】先记下当前健康镜像版本 → 拉取指定 sha256 新镜像 → 仅替换 app 容器</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-manual-release', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-manual-release"><code><span class="c-fn">cd</span> /opt/acme-shop
+
+<span class="c-cm"># 1. 发版前先查清并记下当前线上正在跑的旧镜像完整标识（万一新版异常，靠它精准回退，别盲猜 latest）</span>
+<span class="c-fn">sudo</span> docker compose ps <span class="c-flag">-q</span> app
+<span class="c-fn">sudo</span> docker inspect <span class="c-flag">--format</span> <span class="c-str">'{{.Config.Image}}'</span> <span class="c-str">"$(sudo docker compose ps -q app)"</span>
+
+<span class="c-cm"># 2. 编辑 .env，写入已在测试/预发环境验收通过的不可变镜像摘要：</span>
+<span class="c-cm">#    IMAGE_REF=ghcr.io/你的组织/shop-api@sha256:真实64位摘要</span>
+<span class="c-fn">sudoedit</span> .env
+
+<span class="c-cm"># 3. 先把新镜像完整拉到本地，再用 --no-deps 单独替换 app 容器（不重启 mysql 与 redis）</span>
+<span class="c-fn">sudo</span> docker compose pull app
+<span class="c-fn">sudo</span> docker compose up <span class="c-flag">-d --no-deps</span> app
+
+<span class="c-cm"># 4. 探活验收；若新版启动报错，把 .env 的 IMAGE_REF 改回第 1 步记下的旧版本再跑一次 up -d --no-deps app 即可恢复</span>
+<span class="c-fn">curl</span> <span class="c-flag">--fail --max-time</span> <span class="c-num">5</span> http://127.0.0.1:8080/healthz</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <strong>为什么前后端接口要保持“向后兼容”？</strong>因为切换前端静态文件与重建后端容器是两个先后发生的独立动作，中间那几秒（以及还停留在旧网页没刷新的用户浏览器）会出现“旧前端调新后端”或“新前端调旧后端”。不要在一个版本里直接删掉旧字段名，先兼容并存一版最稳妥。
+  </p>
+</div>
+
+<!-- 06.2 · 把刚才的手动动作映射成 CI/CD 自动流水线 -->
+<div class="wb-card" id="deploy-ci-bridge" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.2 · 自动化衔接：把手动发版翻译成 CI/CD 流水线，并避开 rootful / Rootless 权限错位</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.2 从手动敲命令升级到自动流水线（CI/CD）</h3>
+
+  <p>
+    看懂了上面的手动步骤，所谓的 <strong>CI/CD（Continuous Integration / Continuous Delivery，持续集成 / 持续交付）</strong> 就一点都不神秘了——它无非是让代码仓库里的自动化机器人在你每次合并代码时，替你按顺序执行刚才那几步，并在推向生产前加一道人工点选审批锁。你可以先用 Makefile 统一本机与流水线的检查命令（见 <a href="../cicd/index.html#qs-makefile">《CI/CD · 01.2 Makefile 统一入口》</a>），完整的 GitHub Actions YAML 模板已在 <a href="../cicd/index.html#sc-delivery-loop">《CI/CD · 06.3 完整预发审批部署闭环》</a> 中备好，对照下表改几个参数就能接上本篇工程：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">你刚才手动做的动作</th>
+          <th style="width:26%">对应流水线里的哪个环节</th>
+          <th>接入本篇练习站时要核对的细节</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>本地装依赖跑语法测试</td>
+          <td><code>verify</code> 检查与 <code>build</code> 构建 Job</td>
+          <td>将流水线里的语言检查命令换成 Node 的 <code>npm ci</code> 与测试脚本，<code>Dockerfile</code> 构建上下文指向工程目录。</td>
+        </tr>
+        <tr>
+          <td>记下验收通过的镜像摘要</td>
+          <td>构建 Job 输出不可变 <code>image_ref</code></td>
+          <td>远端部署脚本严格校验只接收指定镜像仓库的 <code>@sha256:</code> 摘要字符串，拒绝拼接执行任意外部 Shell 命令。</td>
+        </tr>
+        <tr>
+          <td>先在测试环境试跑</td>
+          <td><code>staging</code> 预发环境自动部署 Job</td>
+          <td>预发使用独立的服务器/配置与测试数据库，跑通同域 HTTPS 接口与上传验收后再往生产晋升。</td>
+        </tr>
+        <tr>
+          <td>决定什么时候真正发生产</td>
+          <td><code>production</code> 环境人工审批门禁</td>
+          <td>需在 GitHub 仓库后台的 <code>Settings -&gt; Environments</code> 真实勾选必审人（注意留意私有仓库套餐对环境审批规则的支持范围）。</td>
+        </tr>
+        <tr>
+          <td>SSH 连上服务器只换镜像</td>
+          <td>SSH <code>command="..."</code> 受限公钥 + 固定脚本</td>
+          <td><strong>特别注意 Docker 权限模式对齐（见下方说明）</strong>：<code>cicd</code> 专题模板默认演示 Rootless Docker，而本篇手动主线用的是 <code>sudo docker</code>（rootful），两边不能只删个 <code>sudo</code> 硬拼！</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-callout warn" style="margin:14px 0 10px;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 接入自动化前必查：rootful 与 Rootless Docker 不要混连！</strong>同一台 Linux 机器上，系统级的 <code>sudo docker</code>（rootful）与某个普通用户自己的 Rootless Docker 拥有<strong>完全独立的后台守护进程、容器列表与命名数据卷目录</strong>。如果你想沿用本篇的 rootful 模式，不要给 CI 账号开放任意无密码 <code>sudo docker</code>（那等于把服务器 root 权限交给了流水线），而应由管理员编写一份固定路径、只接收合法镜像摘要并固定调用该 Compose 项目的受控包装脚本；若你想切到 Rootless 模式，请先在预发环境完整演练用户级 systemd 服务、端口映射与旧数据卷迁移。
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>SSH 受限公钥（<code>authorized_keys</code> 里的 <code>command=</code> 强制指令限制）是怎么做到“就算流水线私钥泄露，攻击者也拿不到交互式 Shell、只能触发固定更新脚本”的？详见 <a href="../cicd/index.html#sc-delivery-loop">《CI/CD · 06.3 受限部署入口设计》</a>。
+  </p>
+</div>
+
+<!-- 06.3 · 发完新版怎么验收、遇到异常按什么原则回退 -->
+<div class="wb-card" id="deploy-release-acceptance" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 06.3 · 验收与止损：不要看一眼 /healthz 返回 200 就立刻关电脑下班</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 06.3 发版验收顺序与五类常见异常止损原则</h3>
+
+  <p>
+    每次发版前先记好「当前线上镜像摘要 + 最近一次可用备份时间」；发版完成后按<strong>「容器状态（<code>compose ps</code>）→ 本机探针（<code>127.0.0.1:8080/healthz</code>）→ 公网真实域名 HTTPS 页面 → 核心读写/上传主流程」</strong>走一遍。记住：<code>/healthz</code> 返回 <code>200</code> 只证明进程活着且能连上库，不代表新改的业务逻辑没写错；而把后端容器回滚回上一版，也不会自动撤销已经写进数据库的记录或已发出的第三方通知。
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:26%">发版时遇到的异常现象</th>
+          <th>冷静止损与恢复步骤</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>新 API 容器反复重启起不来</strong></td>
+          <td>先敲 <code>sudo docker compose logs --tail=80 app</code> 保留报错原因；立即把 <code>.env</code> 的 <code>IMAGE_REF</code> 改回发版前记下的旧镜像摘要，执行 <code>up -d --no-deps app</code> 并确认旧版恢复健康。</td>
+        </tr>
+        <tr>
+          <td><strong>数据库迁移脚本中途报错</strong></td>
+          <td><strong>立刻停止把新代码推向生产！</strong>先检查迁移工具的版本记录表与 <code>dirty</code> 锁状态，人工核对表结构现状后再修复，切忌让脚本自动盲跑 <code>DOWN / DROP</code> 把线上列删掉。</td>
+        </tr>
+        <tr>
+          <td><strong>本机 <code>:8080</code> 正常，但公网域名探活失败</strong></td>
+          <td>说明新后端其实已经更成功了，问题出在外层 Nginx 重载、证书过期或 CDN/安全组上——先查 <code>nginx -t</code> 与外部证书链，不必盲目回滚健康的后端容器。</td>
+        </tr>
+        <tr>
+          <td><strong>有人误点了三个月前的旧流水线重跑（Re-run）</strong></td>
+          <td>旧工作流重跑可能会把古老的旧版代码重新覆盖到当前生产环境！重新执行任何历史任务前，必须核对它的 Git 提交哈希与镜像摘要是否匹配当前预期版本。</td>
+        </tr>
+        <tr>
+          <td><strong>前端发版后老用户点按钮报 JS 分块 404</strong></td>
+          <td>新构建生成了新的带哈希 JS 文件名，若把上一版的静态文件立刻删光，还没刷新 HTML 的老用户按需加载旧 JS 就会 404。解决法：<code>index.html</code> 设 <code>no-cache</code> 短缓存，而带哈希的旧版 JS/CSS 静态文件在目录里多保留一两个发布周期再清理。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 06 章末即时场景题 -->
+<div class="wb-card" id="deploy-quiz-6" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <h3 style="margin-top:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h3>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小周在测试服务器拉了最新 Git 代码执行 <code>docker compose build</code> 测得没问题，上线时去生产服务器拉同一份 Git 代码再重新跑一遍 <code>docker compose build</code>，两台机器跑出来的镜像一定一模一样吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不一定。</strong>即使业务源码和 <code>package-lock.json</code> 相同，如果两次构建之间上游的 <code>node:22-bookworm-slim</code> 基础镜像推了新层、<code>apt</code> 系统动态库更新了小版本，或者构建脚本依赖了当前时间/网络状态，生产现场重打出来的镜像就可能跟测试测过的那份不一样（甚至直接卡在生产机器拉外网包超时）。标准做法永远是<strong>“一次构建，到处按同一个 <code>@sha256</code> 摘要拉取运行”</strong>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 小林照着本篇用 <code>sudo docker compose up -d</code> 跑了半个月，今天接 CI 脚本时直接去掉 <code>sudo</code> 改用另一个开启了 Rootless Docker 的账号跑 <code>docker compose up -d</code>，会发生什么？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不仅不会平滑升级原来的容器，还会出现“端口冲突”或“跑起一套全新的空数据库”！</strong>因为 <code>sudo docker</code> 连的是宿主机系统级守护进程（数据存在 <code>/var/lib/docker</code>），而 Rootless 账号连的是用户自己的守护进程（数据存在 <code>~/.local/share/docker</code>）。接自动化前必须先统一两边使用的 Docker 守护进程与权限边界，绝不能只删掉命令前面的 <code>sudo</code> 了事。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 发 v1.2 时先给订单表加了一个可为空的新字段 <code>remark VARCHAR(100) NULL</code>，上线 10 分钟发现新 API 有个逻辑小 Bug 需要先把 API 回滚到 v1.1，此时要不要顺手执行 <code>ALTER TABLE orders DROP COLUMN remark</code>？</span></summary>
+    <div class="drawer-body">
+      <p><strong>千万不要立刻删列！</strong>这 10 分钟里可能已经有真实用户写入了带 <code>remark</code> 的订单数据，一敲 <code>DROP COLUMN</code> 这批数据就永久蒸发了，而且删列还可能触发额外的表元数据锁阻塞线上查询。既然新增的是<strong>可空兼容列</strong>，v1.1 旧版代码原本就不认识也不读写这一列，直接把 API 镜像切回 v1.1 就能安全运行，修复好 Bug 后再发 v1.2.1 即可。</p>
+    </div>
+  </details>
+</div>

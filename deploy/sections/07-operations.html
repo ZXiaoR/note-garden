@@ -1,12 +1,230 @@
-<div class="wb-sec-header" id="operations" style="background:var(--plop-mint);"><span class="wb-sec-num">07</span><span class="wb-sec-title">上线后日常：备份、监控、日志与成本</span></div>
-<div class="plop-callout tip" style="margin:14px 0;"><strong>🎯 学完本章你能做什么：</strong>建立可恢复的备份与基本可观测性，识别容量和成本信号，再决定是否拆分服务。</div><div class="wb-card" id="deploy-backups" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>07.1 备份与可恢复性</h3><p>数据库卷不是备份，同机快照也不能覆盖所有误删或账号失陷风险。至少把数据库可恢复备份、对象存储版本/保留策略、部署配置和密钥恢复流程分别设计；敏感备份加密，访问权限独立控制。Redis 若只是缓存可以重建，若承担会话、队列或其他唯一状态，就必须按业务重新确定持久化与恢复要求。</p><div class="table-wrap"><table class="plop-table"><thead><tr><th>指标</th><th>问题与验收</th></tr></thead><tbody><tr><td>RPO（Recovery Point Objective，恢复点目标）</td><td>最多能接受丢多久数据？据此决定备份频率、日志与复制策略</td></tr><tr><td>RTO（Recovery Time Objective，恢复时间目标）</td><td>发生故障后多久恢复？定期在隔离实例实际计时演练</td></tr><tr><td>恢复验证</td><td>文件能解压不等于可用；恢复库后校验关键表、约束与业务读写</td></tr><tr><td>离机与权限</td><td>备份不能只放会一起损坏的同一块盘，也不能让 Web 应用任意删除所有历史副本</td></tr></tbody></table></div><p>本篇不重复 mysqldump 和 Cron 脚本：数据库一致性与恢复见 <a href="../mysql/index.html">MySQL 专题</a>；定时认证环境、文件锁和校验边界见 <a href="../os/index.html#sc-cron-flock">Linux 06.8</a>。跨数据库与对象存储的一致恢复还需按业务时间线对账。</p></div><div class="wb-card" id="deploy-observability" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>07.2 日志、探测与告警</h3><div class="table-wrap"><table class="plop-table"><thead><tr><th>观察面</th><th>至少观察什么</th><th>为什么</th></tr></thead><tbody><tr><td>网站外部</td><td>真实域名 HTTPS、关键 API、证书续期失败</td><td>容器在跑不等于用户能访问</td></tr><tr><td>主机与存储</td><td>CPU、内存、磁盘容量、inode、OOM（Out Of Memory，内存不足）事件</td><td>磁盘满、内存杀进程可能先表现为 502 或间歇失败</td></tr><tr><td>应用与数据库</td><td>错误率、延迟、连接池、慢查询和依赖失败</td><td>请求成功数之外还要看失败和超时</td></tr><tr><td>对象存储</td><td>流量突增、异常上传、孤立对象和处理积压</td><td>防止容量/费用失控并发现业务垃圾</td></tr><tr><td>发布审计</td><td>版本 digest、审批者、时间与恢复结果</td><td>出问题能确认当前到底跑哪一版</td></tr></tbody></table></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / 常见诊断入口</span><button type="button" class="sticker-btn" onclick="copyText('deploy-diagnostics', this)">复制</button></div><pre class="plop-code-pre" id="deploy-diagnostics"><code># 备份操作示意：先使用最小备份账号与受保护的客户端配置，不把密码放命令参数。
-# 具体 mysqldump、定时任务、锁与恢复演练见 MySQL 和 Linux 备份章节。
-# 单次备份的验收至少包含：压缩/校验、离机存储、保留策略、隔离恢复与业务核对。
-cd /opt/acme-shop
-sudo docker compose logs --tail=100 app
-sudo docker compose logs --tail=100 mysql redis
-sudo journalctl -u nginx --since '30 minutes ago'
-sudo tail -n 50 /var/log/nginx/error.log
-sudo df -h
-sudo df -i
-sudo docker system df</code></pre></div><p>Nginx 日志可能带请求路径与参数；不要把令牌、数据库口令或完整签名 URL 写进 URL 查询参数或日志。Docker 的日志轮转需对每个服务确认，而不只是 app；示例已给 app、mysql、redis 分别配置 logging。不要把 <code>docker system prune -a</code> 放在发布成功后无条件执行，它可能清掉仍需保留的旧镜像。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>进程仍在、端口监听、依赖就绪与用户请求成功是不同的健康层次。 · <a href="../backend/index.html">继续查对应机制</a></div></div><div class="wb-card" id="deploy-capacity" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>07.3 成本控制与演进阶梯</h3><div class="table-wrap"><table class="plop-table"><thead><tr><th>观察到的信号</th><th>先做什么</th><th>何时考虑下一步</th></tr></thead><tbody><tr><td>静态资源流量大</td><td>压缩、正确缓存与 hash 文件名，核对流量账单</td><td>需要就近分发时接 CDN，并控制源站绕过和缓存策略</td></tr><tr><td>图片和附件增长</td><td>限制大小、配额、过期与孤立对象清理</td><td>独立对象存储与后台处理，而不是一直扩容根盘</td></tr><tr><td>数据库影响应用稳定</td><td>分析慢查询、连接数、内存与备份恢复</td><td>资源或恢复需求明确时迁移到独立数据库/托管服务</td></tr><tr><td>单机故障不可接受</td><td>先说明恢复目标、备份与依赖可用性</td><td>多应用副本 + 负载均衡；同时解决会话、上传和数据库可用性</td></tr><tr><td>服务和团队协作变复杂</td><td>统一制品、配置和发布流程</td><td>再评估容器平台/GitOps，不靠“机器超过某个数”自动做架构决定</td></tr></tbody></table></div><p>盗链和爬虫治理不能只靠 Referer：它可缺失或伪造，不能作为私有文件的身份凭据。结合授权、签名、配额、速率限制和账单告警。升级路径见 <a href="../os/index.html#prod-bare-to-ctn">Linux 07.4</a>，多机后文件本地化、数据库与缓存状态都要重新评估。</p></div><div class="wb-card" id="deploy-quiz-7" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>本章即时场景题（先想答案，再展开）</h3><details class="plop-drawer"><summary><span class="plop-drawer-title">1. 每天都备份且文件能解压，可以保证恢复吗？</span></summary><div class="drawer-body"><p>不能。必须在隔离环境恢复并核对业务数据、版本和凭据，按实际结果确认 RPO/RTO。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">2. 只给 app 开了日志轮转，磁盘还是满，先看哪里？</span></summary><div class="drawer-body"><p>看 MySQL、Redis、Nginx、镜像层和卷；再核对 df -h 与 df -i。不要先删除数据卷。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">3. 数据库迁到云服务后，还需要管权限和备份吗？</span></summary><div class="drawer-body"><p>需要。托管减少部分运维工作，但账号、网络、恢复策略、备份保留和业务恢复验证仍由使用方负责。</p></div></details></div>
+<!-- ====================================================================
+     PART 07: 上线后日常 · 离机备份演练、日志排障箱与成本扩容阶梯
+     ==================================================================== -->
+<div class="wb-sec-header" id="operations" style="background:var(--plop-mint);">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">上线后日常：怎么守住数据备份、半夜排障与云账单防线</span>
+  <span class="plop-tag tomato">RPO &amp; RTO BACKUP · LOGS &amp; DISK FULL · BILLING &amp; SCALING LADDER</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清“持久化数据卷”和“真正能救命的离机备份”，存好一套线上报 502 / 磁盘打满时上机必敲的 7 条排障命令，并学会看懂真实瓶颈信号按阶梯扩容而不乱烧钱。
+</div>
+
+<!-- 07.1 · 为什么挂了 Docker 命名卷，删库时还是一秒归零？ -->
+<div class="wb-card" id="deploy-backups" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 07.1 · 备份底线：数据卷防不了误删库，用 RPO / RTO 验收真备份</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 07.1 持久化卷不是备份：怎样才算真正“有备份”</h3>
+
+  <p>
+    很多第一次上线的同学以为：<em>“我在 <code>compose.yaml</code> 里给 MySQL 配了命名卷 <code>mysql_data</code>，还开了云硬盘同机快照，数据肯定高枕无忧了吧？”</em>想一想下面两个场景你就明白差在哪了：
+  </p>
+  <ul>
+    <li><strong>场景 A（手滑写错 SQL）</strong>：你自己上线了一版带 Bug 的接口，不小心执行了一条忘加 <code>WHERE</code> 条件的 <code>DELETE FROM messages</code>——命名卷会<strong>毫秒级忠实地把“全表清空”持久化到硬盘上</strong>！</li>
+    <li><strong>场景 B（服务器账号失陷）</strong>：如果云账号或宿主机 root 权限被盗，和服务器绑在同一权限下的本机备份目录或同账号未开启防删保护的快照，可能被攻击者顺手一锅端。</li>
+  </ul>
+
+  <p>
+    所以生产上至少要分开准备四样东西：<strong>① 数据库定时逻辑/物理备份、② 对象存储桶的版本控制/防误删保留策略、③ Nginx 与 Compose 配置文件版本库、④ <code>secrets/</code> 密钥的安全离线归档</strong>（备份文件本身须加密，且不能让日常跑 Web 业务的权限直接删光所有历史备份；Redis 若仅作可重建缓存可接受重算，若存有唯一会话或业务队列则同样须纳入持久化与恢复方案）。设计备份时先用两个大白话指标问自己：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">核心指标</th>
+          <th style="width:34%">翻译成大白话问题</th>
+          <th>它决定你怎么做与怎么验收</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>RPO</strong><br><span style="font-size:11px;">(Recovery Point Objective，恢复点目标)</span></td>
+          <td><strong>“万一现在硬盘炸了，业务最多能接受丢掉过去多久的数据？”</strong></td>
+          <td>如果能接受丢 24 小时，每天凌晨一次全量 <code>mysqldump</code> 就够；如果连 5 分钟订单都不能丢，就必须叠加 MySQL Binlog 增量归档或云数据库按时间点恢复（PITR）。</td>
+        </tr>
+        <tr>
+          <td><strong>RTO</strong><br><span style="font-size:11px;">(Recovery Time Objective，恢复时间目标)</span></td>
+          <td><strong>“从发现故障到整个网站重新恢复对外服务，最多允许停机多久？”</strong></td>
+          <td>不能靠脑补拍脑袋——必须在另一台干净的隔离测试机上<strong>掐着秒表真演练一次</strong>从零拉起环境并导回备份要花多少分钟。</td>
+        </tr>
+        <tr>
+          <td><strong>恢复演练（金标准）</strong></td>
+          <td><strong>“躺在那里的 <code>.sql.gz</code> 压缩包真的能导回去跑通业务吗？”</strong></td>
+          <td>没在隔离环境成功恢复过的备份，只能叫“薛定谔的压缩包”（实战中常遇到导出时漏了字符集、漏了表或备份空文件却返回 0）。导回后须实测关键表行数、约束与读写接口，且涉及图片时需结合对象存储按业务时间线对账。</td>
+        </tr>
+        <tr>
+          <td><strong>异地隔离与最小权限</strong></td>
+          <td><strong>“主服务器挂了的时候，备份还在不在？”</strong></td>
+          <td>遵循“3-2-1”思路：备份必须传走一份到<strong>另一块独立存储/异地专用备份桶</strong>，并使用仅允许追加上传、不允许日常业务账号随意删除历史副本的独立凭据。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    无锁一致性热备命令（<code>--single-transaction</code>）与按时间点恢复实操见 <a href="../mysql/index.html">《MySQL · 备份与时间点恢复》</a>；给凌晨定时任务加文件锁防重叠执行与失败告警脚本见 <a href="../os/index.html#sc-cron-flock">《Linux · 06.8 Cron 与 flock 定时防重》</a>。
+  </p>
+</div>
+
+<!-- 07.2 · 线上监控看什么 + 上机排障急救 7 条命令 -->
+<div class="wb-card" id="deploy-observability" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.2 · 观测与排障箱：别等用户发微信告诉你网站挂了，存好这组上机急救命令</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 07.2 日常盯着哪五个信号，出故障上机先敲什么</h3>
+
+  <p>
+    新手刚上线完最容易陷入“只要 <code>docker compose ps</code> 显示 Up 就以为天下太平”的错觉——殊不知磁盘日志塞满、证书忘了续期或者内存超限被内核强杀，容器状态可能还在重启循环而外部早已报 <code>502 Bad Gateway</code>。哪怕是单机个人小站，也建议配一个免费的外部拨测告警，覆盖下面五个观察面：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">观察面</th>
+          <th style="width:38%">至少盯住哪些指标</th>
+          <th>它能提前揪出什么隐患</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>① 外部真实拨测</strong></td>
+          <td>每隔几分钟从外网请求 <code>https://真实域名/api/status</code>，并监控 HTTPS 证书剩余有效天数（如 &lt; 14 天告警）。</td>
+          <td>第一时间发现 DNS 解析失效、安全组误改、Nginx 挂死或 Certbot 自动续期静默失败。</td>
+        </tr>
+        <tr>
+          <td><strong>② 主机磁盘与内存</strong></td>
+          <td>CPU、可用内存、磁盘容量（<code>df -h</code>）、小文件索引节点 inode（<code>df -i</code>）及内核 OOM（Out Of Memory，内存不足强杀进程）日志。</td>
+          <td>很多莫名其妙的 MySQL 写入报错或 API 间歇性 502，根因其实是 40G 系统盘被容器日志塞到了 100%，或者内存爆满触发了 OOM Killer。</td>
+        </tr>
+        <tr>
+          <td><strong>③ 接口与数据库</strong></td>
+          <td><code>5xx</code> 错误率、P95 响应耗时、数据库连接池排队数与 MySQL 慢查询。</td>
+          <td>不能只看成功请求总数——连接池耗尽时成功数看似还有，实则大量请求正在超时边缘排队。</td>
+        </tr>
+        <tr>
+          <td><strong>④ 对象存储与账单</strong></td>
+          <td>云账户月度消费阈值告警、Bucket 外网流量突增、<code>quarantine/</code> 孤立对象堆积。</td>
+          <td>第一时间拦住被恶意爬虫盗刷流量或代码死循环调云接口产生的天价账单。</td>
+        </tr>
+        <tr>
+          <td><strong>⑤ 发布变更记录</strong></td>
+          <td>每次上线的时间、操作人、Git 提交号与镜像 <code>@sha256</code> 摘要。</td>
+          <td>线上半夜突然报错时，30 秒确认“最近两小时到底有没有人发过新版或改过配置”。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    当网站真的出现打不开、报错或变慢时，SSH 登录上服务器，按顺序跑下面这组<strong>无副作用的只读诊断命令</strong>即可快速缩小包围圈：
+  </p>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 【服务器终端】线上故障只读诊断七连（看容器日志 → 看 Nginx 错误 → 查磁盘与镜像占用）</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-diagnostics', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-diagnostics"><code><span class="c-fn">cd</span> /opt/acme-shop
+
+<span class="c-cm"># 1. 看后端 API 与数据库/缓存容器最近 100 行报错日志</span>
+<span class="c-fn">sudo</span> docker compose logs <span class="c-flag">--tail=100</span> app
+<span class="c-fn">sudo</span> docker compose logs <span class="c-flag">--tail=100</span> mysql redis
+
+<span class="c-cm"># 2. 看宿主机 Nginx 服务状态与最近 50 条反向代理错误（如连接 8080 被拒或超时）</span>
+<span class="c-fn">sudo</span> journalctl <span class="c-flag">-u</span> nginx <span class="c-flag">--since</span> <span class="c-str">'30 minutes ago'</span>
+<span class="c-fn">sudo</span> tail <span class="c-flag">-n</span> <span class="c-num">50</span> /var/log/nginx/error.log
+
+<span class="c-cm"># 3. 查磁盘剩余容量（df -h）与文件数量配额（df -i），以及 Docker 镜像/卷各占了多少空间</span>
+<span class="c-fn">sudo</span> df <span class="c-flag">-h</span>
+<span class="c-fn">sudo</span> df <span class="c-flag">-i</span>
+<span class="c-fn">sudo</span> docker system df</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft);">
+    <strong>三条高频日志与清理铁律：</strong>① Nginx 访问日志默认会完整记录请求 URL 路径和 <code>?</code> 后面的查询参数，所以<strong>永远不要把管理员令牌、密码或长期密钥塞进 URL 查询参数里</strong>；② 容器日志轮转（<code>max-size: 10m, max-file: '3'</code>）要给 <code>app</code>、<code>mysql</code>、<code>redis</code> <strong>每一个服务都配上</strong>（练习包 <code>compose.yaml</code> 已全部配齐）；③ <strong>千万不要在每次发版脚本末尾无脑加上 <code>docker system prune -a -f</code></strong>——它会把你刚替下来、万一两分钟后出故障急需用来回滚的上一版旧镜像直接删光！
+  </p>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么“进程存活探针（Liveness）”和“依赖就绪探针（Readiness）”混为一谈会导致数据库短暂抖动时引发全站容器级联重启雪崩？可按需查阅 <a href="../backend/index.html">《服务端稳定性 · 健康检查分层设计》</a>。
+  </p>
+</div>
+
+<!-- 07.3 · 成本控制与架构演进阶梯 -->
+<div class="wb-card" id="deploy-capacity" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 07.3 · 演进阶梯：访问量涨起来以后，按什么顺序升级才不花冤枉钱</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 07.3 流量和图片涨起来后，按什么阶梯平滑升级</h3>
+
+  <p>
+    单台 4 GiB 云服务器跑这套「Nginx + Node + MySQL + Redis」起步架构，只要索引与缓存得当，完全能稳稳扛住早期可观的日常访问。不要在只有几十个用户时就焦虑着拆微服务；等观察到下面对应的<strong>真实瓶颈信号</strong>时，再按阶梯每次只动最痛的那一块：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">观察到的真实瓶颈信号</th>
+          <th style="width:38%">第一步低成本优化（先做这个！）</th>
+          <th>什么时候再迈出下一步架构拆分</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>公网出站带宽常常跑满，静态 JS/图片加载慢</strong></td>
+          <td>开启 Nginx <code>gzip</code> 压缩，给带哈希的静态资源配好浏览器强缓存，核对流量账单构成。</td>
+          <td>用户遍布各地或静态流量占比高时，给公开静态资源接上 <strong>CDN</strong>，并做好源站防绕过与缓存上限控制。</td>
+        </tr>
+        <tr>
+          <td><strong>用户传图越来越多，服务器云盘快满了</strong></td>
+          <td>收紧单图大小与像素上限、清理失败残留文件。</td>
+          <td>不要无休止扩容昂贵的服务器系统盘——按第 05 章切到<strong>私有对象存储直传 + 独立后台转码 Worker</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong>MySQL 占满 CPU/内存，挤压同机 API 稳定性</strong></td>
+          <td>先查慢查询日志补齐联合索引（80% 的慢库都是没加对索引！），限制应用连接池上限。</td>
+          <td>优化完 SQL 后单机磁盘 I/O 或备份恢复指标仍吃紧时，将数据库独立迁往专机或<strong>云厂商托管数据库（RDS）</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong>业务已不允许单台机器重启/死机中断服务</strong></td>
+          <td>先明确业务要求的 RTO/RPO 并跑熟备份恢复流程。</td>
+          <td>升级为<strong>负载均衡 + 至少 2 台无状态 API 实例</strong>（注意：扩成多台前，必须先确保登录态在 Redis/Token、上传文件在对象存储、数据库已独立，不能还有任何东西只存在单台机器本地目录里！）。</td>
+        </tr>
+        <tr>
+          <td><strong>十几个服务多团队并行高频发版协作困难</strong></td>
+          <td>先用统一的 CI/CD 镜像摘要与标准化 Compose 模板理顺交付。</td>
+          <td>确有跨多机动态调度、自动扩缩容与统一网格治理刚需时，再评估 <strong>Kubernetes / GitOps 平台</strong>（详见 <a href="../os/index.html#prod-bare-to-ctn">《Linux · 07.4 裸机到容器平台演进》</a>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <strong>防盗链与防刷账单小贴士：</strong>很多教程教你在 Nginx 或 CDN 配 <code>Referer</code> 防盗链——它能拦住别人直接把你的公开图贴到别的论坛网页上蹭流量，但<strong>脚本和爬虫可以一秒钟伪造任意 <code>Referer</code> 头</strong>（正常浏览器在部分隐私策略下也可能不发 <code>Referer</code>）。因此公开资源防刷要靠「速率限制 + CDN 用量封顶/告警」，私有文件防偷看永远要靠「服务端鉴权 + 短期签名」。
+  </p>
+</div>
+
+<!-- 07 章末即时场景题 -->
+<div class="wb-card" id="deploy-quiz-7" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <h3 style="margin-top:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h3>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小陈写了定时脚本每天凌晨生成一份 <code>backup.sql.gz</code>，他用 <code>gunzip -t</code> 测过压缩包没损坏，大小也有几十 MB，这就能 100% 保证出事时一定能恢复业务吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不能打包票。</strong>实战中“压缩包能解压但恢复失败”的案例比比皆是：比如导出账号缺权限漏掉了触发器/视图、未加 <code>--single-transaction</code> 导致多表外键时间线错乱、<code>secrets/</code> 里的业务加密密钥没跟着备份导致密文字段解不开，或者真导入时才发现大表恢复要花 4 小时远超业务 RTO。唯一可靠的证明是<strong>定期拉起一个全新的空 MySQL 容器把备份真导进去，连上测试 API 核对核心读写</strong>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 服务器突然报警磁盘使用率 99%，小陈看了一眼 <code>compose.yaml</code> 里的 <code>app</code> 容器明明配了 <code>max-size: 10m</code> 日志轮转，为什么磁盘还是满了？应该先查哪几个地方？</span></summary>
+    <div class="drawer-body">
+      <p><strong>只管住 <code>app</code> 一个容器远远不够。</strong>立刻按顺序敲这几条命令找元凶：① <code>sudo df -h</code> 与 <code>sudo df -i</code>（确认是容量满了还是几百万个碎文件把 inode 耗尽了）；② <code>sudo docker system df</code>（是不是历次构建攒了几十个几百 MB 的废弃悬空镜像层与 Build Cache）；③ 检查 <code>mysql</code> / <code>redis</code> 容器有没有漏配日志轮转、MySQL Binlog 有没有设过期天数；④ <code>sudo du -sh /var/log/*</code> 看宿主机 Nginx 访问日志或 <code>journald</code> 系统日志是不是涨到了几十 GB。记住<strong>排障清理时绝不要碰存真数据的 Volume 目录</strong>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 后来团队预算充足，把容器里的自建 MySQL 迁移到了云厂商的托管 RDS 数据库，是不是从此以后数据库权限、网络隔离和备份就全归云厂商管，自己什么都不用操心了？</span></summary>
+    <div class="drawer-body">
+      <p><strong>云托管只替你免掉了装系统、换坏硬盘和底层主从切换，使用方依然要对自己这一侧的四件事负责：</strong>① 决不开启 RDS 的公网连接地址（只允许同内网 VPC 里的应用机器访问）；② 业务代码依旧使用最小权限子账号而非高权限管理员账号；③ 亲自核对自动备份保留天数与跨地域容灾开关（默认配置可能只保留 7 天）；④ 防范应用层逻辑 Bug 误删数据并定期演练克隆恢复。</p>
+    </div>
+  </details>
+</div>

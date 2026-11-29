@@ -1,13 +1,235 @@
-<div class="wb-sec-header" id="network-security" style="background:var(--plop-pink);"><span class="wb-sec-num">04</span><span class="wb-sec-title">端口与安全：逐层放行、权限与应用防护</span></div>
-<div class="plop-callout tip" style="margin:14px 0;"><strong>🎯 学完本章你能做什么：</strong>用监听地址、端口发布和两层访问规则解释连通性，建立明确的管理权限与应用安全边界。</div><div class="wb-card" id="deploy-ports" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>04.1 地址和端口的逐层访问矩阵</h3><div class="table-wrap"><table class="plop-table"><thead><tr><th>服务</th><th>进程监听 / 发布方式</th><th>谁可以访问</th></tr></thead><tbody><tr><td>Nginx</td><td>宿主机 TCP 80、443</td><td>需要公开网站时对公网开放；练习阶段可限制来源</td></tr><tr><td>SSH</td><td>宿主机 TCP 22</td><td>仅管理出口 IP、VPN 或堡垒机，不随意向全网开放</td></tr><tr><td>Node API</td><td>容器内 0.0.0.0:8080 → 宿主机 127.0.0.1:8080</td><td>宿主机 Nginx 与本机诊断；外网不直接访问</td></tr><tr><td>MySQL</td><td>容器网络 mysql:3306，不配置 ports</td><td>同一 Compose 网络里获授权的应用；不是浏览器</td></tr><tr><td>Redis</td><td>容器网络 redis:6379，不配置 ports</td><td>同一 Compose 网络里的 API；密码仍须配置</td></tr><tr><td>对象存储</td><td>云服务 HTTPS API</td><td>按 Bucket 策略与短期签名访问，不能把存储桶设置为任意上传</td></tr></tbody></table></div><p>0.0.0.0 表示该网络命名空间内的所有 IPv4 地址，不表示“任何情况下都可公网访问”。容器端口能否从宿主机或公网到达，还取决于网络模式、端口发布、路由和规则。<code>EXPOSE</code> 是镜像元信息，不自动发布端口。</p></div><div class="wb-card" id="deploy-firewall" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>04.2 云安全组、主机防火墙与 Docker 边界</h3><p>云安全组在云侧过滤流量；UFW（Uncomplicated Firewall，简化防火墙工具）管理主机规则。Docker 发布端口还会配置自己的转发/NAT（Network Address Translation，网络地址转换）规则，不能只看到 UFW deny 就认定容器端口不可访问。主线首先不发布数据库端口，API 仅绑定回环地址，再用云侧规则兜底。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / 先允许管理入口，再启用防火墙</span><button type="button" class="sticker-btn" onclick="copyText('deploy-ufw', this)">复制</button></div><pre class="plop-code-pre" id="deploy-ufw"><code># 示例只适用于新服务器；先在云安全组放行自己的 SSH 来源并保留当前会话。
-# 把 198.51.100.20 替换成当前管理端真实公网 IPv4；不要直接执行示例值。
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow from 198.51.100.20 to any port 22 proto tcp
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw status numbered
-# 确认规则正确且云控制台可救援后才启用；启用后从第二个终端验证 SSH。
-sudo ufw enable
-sudo ss -lntp
-sudo docker compose -f /opt/acme-shop/compose.yaml ps</code></pre></div><p>还要核对 Engine 版本及网络模式：<a href="https://docs.docker.com/engine/network/port-publishing/">Docker 官方端口文档</a>说明，28.0.0 之前的版本存在同二层网络主机可到达 localhost 发布端口的已知问题；不要把回环绑定当作唯一安全边界。保持受支持的补丁版本，并从另一台机器实际验证 8080 无法直连。本文按默认 bridge/NAT 路线，不启用额外 direct routing。</p><p>如果用了 IPv6，必须核对云与主机的 IPv6 规则；不要只验证 IPv4。使用 CDN 时还要确认源站是否可被直接访问；如果要限制为仅 CDN 回源，使用服务商官方 IP 范围并维护更新，不能直接相信客户端自带的 X-Forwarded-For。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>Docker 端口发布走的过滤路径与普通主机进程可能不同，具体实现还取决于 Engine 版本与防火墙后端。 · <a href="../docker/principles.html#iptables-nat">继续查对应机制</a></div></div><div class="wb-card" id="deploy-security-baseline" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>04.3 操作系统权限与应用安全清单</h3><div class="table-wrap"><table class="plop-table"><thead><tr><th>边界</th><th>要做的动作</th><th>容易误解的反例</th></tr></thead><tbody><tr><td>SSH 与权限</td><td>密钥登录；核验指纹；修改后开第二会话测试；保留救援入口</td><td>只改 SSH 端口，不等于限制了谁能登录</td></tr><tr><td>Docker 管理</td><td>API 容器 USER node；不挂 docker.sock；仅受控人员管理 daemon</td><td>deployer 加入 rootful docker 组仍具有 root 级能力</td></tr><tr><td>秘密与配置</td><td>secrets/ 不入 Git，父目录 0700；最少服务挂载</td><td>把 .env 放进 Nginx root，或把 API 密钥写到前端 JS</td></tr><tr><td>SQL 注入</td><td>参数化查询；数据库账号只授应用所需权限</td><td>把用户输入直接拼进 SQL 字符串</td></tr><tr><td>XSS（Cross-Site Scripting，跨站脚本）</td><td>输出按上下文编码，用户内容用 textContent</td><td>以为输入里过滤一个 script 标签就能防所有脚本注入</td></tr><tr><td>CSRF（Cross-Site Request Forgery，跨站请求伪造）</td><td>使用 Cookie 身份时配置 CSRF 防护、SameSite 和来源检查</td><td>把允许 CORS 当作登录校验；CORS 不能阻止所有非浏览器请求</td></tr><tr><td>限流与资源</td><td>在入口和业务层限制频率、请求体、超时与容量</td><td>只在前端限制大小，攻击者直接调接口</td></tr><tr><td>错误与日志</td><td>用户看简短错误，后台记录脱敏诊断；不要记录令牌和签名 URL</td><td>把数据库口令与堆栈一起返回给浏览器</td></tr><tr><td>更新与补丁</td><td>关注系统、镜像与依赖更新；备份后验证重启和回滚</td><td>只锁版本、不安排修复；或生产自动升级后无人验证</td></tr></tbody></table></div><p>练习站只用一个操作员 Bearer 令牌，不通过 Cookie 自动携带身份；写入还检查 APP_ORIGIN，并用 Redis 做操作次数限制。它不是可直接扩展为用户平台的身份系统。CDN/WAF 可缓解部分流量与应用层攻击，但不能代替鉴权、资源限制、源站保护或业务风控。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>安全的业务接口还需要对象归属检查、最小权限和稳定性保护。 · <a href="../backend/index.html">继续查对应机制</a></div></div><div class="wb-card" id="deploy-quiz-4" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>本章即时场景题（先想答案，再展开）</h3><details class="plop-drawer"><summary><span class="plop-drawer-title">1. 安全组只开 80/443，但 API 仍写成 0.0.0.0，是错误吗？</span></summary><div class="drawer-body"><p>要看地址属于哪里。容器内部 API 监听 0.0.0.0 是为了让端口映射或同网容器访问；危险的是把宿主机发布地址也省略成所有接口，而无访问约束。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">2. 要禁用密码登录，可以直接改配置然后关掉当前 SSH 吗？</span></summary><div class="drawer-body"><p>不可以。先验证密钥可登录、配置语法正确，保留会话和控制台救援，再用新会话测试配置，避免把自己锁在外面。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">3. 隐藏 Redis 密码后发现大量异常 key，只改密码就结束吗？</span></summary><div class="drawer-body"><p>不够。限制入口、保存必要证据并排查配置与宿主机是否受损，轮换相关凭据，从可信版本恢复，再确认业务数据与其他暴露服务；不能默认机器仍可信。</p></div></details></div>
+<!-- ====================================================================
+     PART 04: 端口与安全 · 逐层端口矩阵、云安全组与 UFW 防火墙、应用安全基线
+     ==================================================================== -->
+<div class="wb-sec-header" id="network-security" style="background:var(--plop-pink);">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">端口与安全：管住每一扇门，搞懂防火墙与 Docker 网络边界</span>
+  <span class="plop-tag tomato">0.0.0.0 VS 127.0.0.1 · SECURITY GROUP &amp; UFW · DOCKER NAT · APP SECURITY</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>彻底搞清容器内 <code>0.0.0.0</code>、宿主机 <code>127.0.0.1</code> 与 <code>EXPOSE</code> 的区别，在不把自己锁出 SSH 的前提下启用双层防火墙，并对照 9 项安全清单堵住密钥外泄与注入漏洞。
+</div>
+
+<!-- 04.1 · 0.0.0.0 vs 127.0.0.1 vs 不写 ports：一张表理清谁能连谁 -->
+<div class="wb-card" id="deploy-ports" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 04.1 · 端口开门矩阵：0.0.0.0、127.0.0.1 与 EXPOSE 到底谁决定公网能不能连进来</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 04.1 先把最绕的三个地址概念一次性理顺</h3>
+
+  <p>
+    新手排查部署问题时最容易被 <code>127.0.0.1</code>、<code>0.0.0.0</code> 和 <code>EXPOSE</code> 绕晕。先记住一台服务器身上其实同时插着好几张“虚拟或真实网卡”（比如公网网卡 <code>203.0.113.10</code>、内网网卡 <code>172.17.0.1</code>，以及一张专门给自己说话用的虚拟网卡 <code>127.0.0.1</code>）：
+  </p>
+
+  <ul>
+    <li><strong>什么是回环地址 <code>127.0.0.1</code>（Loopback）≈ 屋里只打给自己的内部对讲机</strong>：流量发往 <code>127.0.0.1</code>（也就是平时写的 <code>localhost</code>）时，数据包<strong>根本不会走出网卡流向网线</strong>，而是在操作系统内部直接“掉头绕回来（回环）”交给自己。所以程序一旦只监听 <code>127.0.0.1:8080</code>，就<strong>只有当前这台机器内部的其他程序能连它</strong>，门外任何电脑都连不上。</li>
+    <li><strong>什么是 <code>0.0.0.0:8080</code> ≈ 把当前机器上的所有门牌号全接通</strong>：<code>0.0.0.0</code> 不是一个真实 IP，而是一个通配符，意思是<strong>“不管别人是走内部对讲机 <code>127.0.0.1</code>、走内网 IP 还是走公网 IP 敲 8080 端口，我都接听”</strong>。</li>
+    <li><strong>把这俩放进 Docker 里看就全通了：</strong>
+      <br>① <code>Dockerfile</code> 里的 <code>EXPOSE 8080</code> 只是贴在集装箱外面的纸质说明书，<strong>不会打开任何端口</strong>；
+      <br>② 容器是一个独立小房间，容器里的 Node 必须写 <code>0.0.0.0:8080</code> 把小房间门打开（若在容器里写 <code>127.0.0.1</code>，它就只跟容器自己说话，连外面的宿主机都进不去）；
+      <br>③ <code>compose.yaml</code> 写 <code>ports: ['127.0.0.1:8080:8080']</code>，意思是把容器引出来的管道插在<strong>宿主机的内部对讲机 <code>127.0.0.1</code> 上</strong>（宿主机 Nginx 能连，公网进不来）；如果偷懒只写 <code>8080:8080</code>，默认等价于 <code>0.0.0.0:8080:8080</code>，就把管道直接插到宿主机公网大门上了！</li>
+  </ul>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:16%">组件</th>
+          <th style="width:32%">进程监听与 Compose 发布写法</th>
+          <th style="width:24%">谁能连上它</th>
+          <th>为什么这样设计</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>宿主机 Nginx</strong></td>
+          <td>宿主机直接监听 TCP <code>80</code>、<code>443</code></td>
+          <td>公网所有用户浏览器（实验期可限自己 IP）</td>
+          <td>全站唯一的正门前台，统一承担证书解密、请求体大小限制与静态文件响应。</td>
+        </tr>
+        <tr>
+          <td><strong>SSH 远程管理</strong></td>
+          <td>宿主机监听 TCP <code>22</code></td>
+          <td><strong>仅限管理员自己的出口 IP</strong>、办公 VPN 或云控制台救援终端</td>
+          <td>公网 22 端口每分钟都有自动化脚本暴力撞库，绝不裸开密码登录给全网。</td>
+        </tr>
+        <tr>
+          <td><strong>Node API 容器</strong></td>
+          <td>容器内 <code>0.0.0.0:8080</code><br>Compose 写 <code>127.0.0.1:8080:8080</code></td>
+          <td>仅宿主机 Nginx 与本机终端诊断；<strong>外网无法直连 8080</strong></td>
+          <td>防止外部绕过 Nginx 的 HTTPS 加密、速率与大小限制直接打后端容器。</td>
+        </tr>
+        <tr>
+          <td><strong>MySQL 8.4 容器</strong></td>
+          <td>容器内 <code>3306</code>；Compose <strong>不写 <code>ports</code></strong></td>
+          <td>仅同一 Compose 内网里的 <code>app</code> 容器（连主机名 <code>mysql:3306</code>）</td>
+          <td>数据库存有全站核心资产，不映射宿主机端口即可从根源杜绝公网扫描直连。</td>
+        </tr>
+        <tr>
+          <td><strong>Redis 7.4 容器</strong></td>
+          <td>容器内 <code>6379</code>；Compose <strong>不写 <code>ports</code></strong></td>
+          <td>仅同一 Compose 内网里的 <code>app</code> 容器（连主机名 <code>redis:6379</code>，且带密码）</td>
+          <td>历史上大量云服务器被植入挖矿木马，起因都是把无密码 Redis 6379 暴露到了公网。</td>
+        </tr>
+        <tr>
+          <td><strong>私有对象存储</strong></td>
+          <td>云厂商 HTTPS 接口</td>
+          <td>服务端凭专用密钥读写；浏览器仅凭限时签名临时上传/查看</td>
+          <td>关闭 Bucket 公共读写，杜绝被恶意刷流量账单或遍历下载他人附件。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 04.2 · 云安全组 + 主机 UFW 防火墙 + Docker 绕过 UFW 的经典大坑 -->
+<div class="wb-card" id="deploy-firewall" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 · 双层门禁实战：启用 UFW 不锁死 SSH 的标准姿势，以及 Docker 绕过 UFW 的真相</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.2 云安全组、主机防火墙（UFW）与 Docker 的隐藏关系</h3>
+
+  <p>
+    服务器外面有两道门禁：第一道是云厂商网页后台配置的<strong>「云安全组」</strong>（流量还没进服务器网卡就先过滤），第二道是 Ubuntu 系统自带的<strong>「UFW（Uncomplicated Firewall，简化防火墙工具）」</strong>。很多新手做运维时最怕两件事——<strong>一是开防火墙把自己踢出 SSH 再也连不上，二是以为开了 UFW 就万事大吉，结果容器端口还是裸奔了。</strong>
+  </p>
+
+  <div class="plop-callout warn" style="margin:14px 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 必知的 Docker 网络特性（为什么不能只靠 UFW 挡容器端口）：</strong>当你用 Docker 发布宿主机端口（例如写 <code>-p 3306:3306</code>）时，Docker 会直接在 Linux 内核网络层写入自己的 NAT（Network Address Translation，网络地址转换）转发规则——<strong>外部流量在走到常规 UFW 入站拦截规则之前，就已经被转发进容器了！</strong>因此保护容器的正确顺序永远是：<strong>① 数据库根本不写 <code>ports</code> → ② API 显式绑 <code>127.0.0.1</code> → ③ 云安全组只放行 80/443（及受限 22）兜底。</strong>
+  </div>
+
+  <p>
+    在新服务器上首次启用 UFW 时，严格按下面<strong>「先放行 SSH → 再启用 → 保留原窗口不关，新开第二个窗口测试登录」</strong>的防锁死流程操作：
+  </p>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 【服务器终端】先放行管理 IP 与 80/443，再安全启用 UFW 防火墙</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-ufw', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-ufw"><code><span class="c-cm"># 仅面向新实验服务器；动手前确认云安全组已放行你的 SSH，且你知道云厂商网页 VNC 救援终端在哪</span>
+<span class="c-cm"># 1. 设置默认策略：外部主动连进来的默认全拒，服务器自己往外发请求的默认放行</span>
+<span class="c-fn">sudo</span> ufw default deny incoming
+<span class="c-fn">sudo</span> ufw default allow outgoing
+
+<span class="c-cm"># 2. 【最关键一步】先把你当前电脑的真实公网 IPv4 放行 22 端口（将 198.51.100.20 换成你的真实出口 IP；</span>
+<span class="c-cm">#    若你家用宽带公网 IP 每天变动，建议配合云安全组临时授权或办公固定出口，切勿照抄示例 IP 直接回车！）</span>
+<span class="c-fn">sudo</span> ufw allow from 198.51.100.20 to any port <span class="c-num">22</span> proto tcp
+
+<span class="c-cm"># 3. 放行网站唯一的两个公网端口 80（HTTP）与 443（HTTPS）</span>
+<span class="c-fn">sudo</span> ufw allow <span class="c-num">80</span>/tcp
+<span class="c-fn">sudo</span> ufw allow <span class="c-num">443</span>/tcp
+<span class="c-fn">sudo</span> ufw status numbered
+
+<span class="c-cm"># 4. 确认上面规则无误后正式启用；【不要关闭当前终端！】立刻在本地新开第二个终端窗口测试 ssh 能否连上</span>
+<span class="c-fn">sudo</span> ufw enable
+
+<span class="c-cm"># 5. 查看宿主机当前所有正在监听的 TCP 端口，确认 8080 只绑在 127.0.0.1，且没有 3306 / 6379</span>
+<span class="c-fn">sudo</span> ss <span class="c-flag">-lntp</span>
+<span class="c-fn">sudo</span> docker compose <span class="c-flag">-f</span> /opt/acme-shop/compose.yaml ps</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft);">
+    <strong>补充核对细节：</strong>① 根据 <a href="https://docs.docker.com/engine/network/port-publishing/" target="_blank" rel="noopener">Docker 官方端口发布文档</a>，Docker Engine <code>28.0.0</code> 之前的版本在特定二层网络环境下存在同网段主机可触达 <code>127.0.0.1</code> 映射端口的已知缺陷，因此务必保持 Docker 补丁更新、配合云安全组兜底，并从另一台外网设备实测 <code>http://服务器公网IP:8080</code> 确实无法连通（本篇采用默认 bridge/NAT 模式，不开启 direct routing）；② 若服务器启用了 IPv6，云安全组与主机规则须同步检查 IPv6；③ 后续若接入 CDN 并想限制源站仅允许 CDN 回源，应按 CDN 官方公布的回源 IP 段配置白名单，<strong>绝不能轻信客户端请求头里可随意伪造的 <code>X-Forwarded-For</code></strong>。
+  </p>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么 Docker 映射端口会写进内核的 <code>PREROUTING / DOCKER</code> 链从而早于 UFW 的 <code>INPUT</code> 链生效？可按需查阅 <a href="../docker/principles.html#iptables-nat">《Docker 核心原理篇 · 03.2 veth pair 与 iptables NAT 流量路径》</a>。
+  </p>
+</div>
+
+<!-- 04.3 · 操作系统权限与应用层安全九项清单 -->
+<div class="wb-card" id="deploy-security-baseline" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 04.3 · 纵深防御清单：管好了端口，为什么代码与密钥配置还得守住这 9 条线</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 04.3 端口锁好还不够：系统权限与应用层 9 项安全基线</h3>
+
+  <p>
+    防火墙只能拦住走后门的人；如果坏人堂堂正正走 <code>443</code> 正门发恶意请求（比如传一段特殊字符串删库、或者疯狂刷接口把内存打爆），就得靠<strong>系统最小权限 + 应用代码防线</strong>来兜底。本篇练习工程 <code>shop-lab</code> 已经把下面这些基线落进了那两百行代码与配置里，你可以直接对照迁移到自己的项目：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">防护维度</th>
+          <th style="width:44%">正确工程做法（<code>shop-lab</code> 已落地示范）</th>
+          <th>新手最容易踩的反例误区</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>SSH 登录权限</strong></td>
+          <td>改用公私钥登录、核对主机指纹；禁用密码登录前保留旧会话并用新窗口验证通过。</td>
+          <td>以为把 SSH 22 端口改成 <code>2222</code> 就安全了，却依然留着弱密码。</td>
+        </tr>
+        <tr>
+          <td><strong>容器运行身份</strong></td>
+          <td><code>Dockerfile</code> 切换低权限 <code>USER node</code>（UID，即 User Identifier 用户标识符 <code>1000</code>），<code>compose.yaml</code> 开启只读根文件系统 <code>read_only: true</code> 与 <code>cap_drop: [ALL]</code>，绝不把 <code>docker.sock</code> 挂进业务容器。</td>
+          <td>把日常跑业务的账号随手加进宿主机 rootful <code>docker</code> 用户组还以为是“低权限”（拥有该组即等价于可挂载宿主机根目录提权为 root）。</td>
+        </tr>
+        <tr>
+          <td><strong>密钥与配置隔离</strong></td>
+          <td><code>.gitignore</code> 排除 <code>.env</code> 与 <code>secrets/</code>；<code>secrets/</code> 父目录设为 <code>0700</code>，在 Compose 中按需只把对应密码文件挂给需要的容器。</td>
+          <td>图省事把整个项目连同 <code>.env</code> 一起扔进 <code>/var/www/shop</code>，或把对象存储主密钥硬编码进前端 JS。</td>
+        </tr>
+        <tr>
+          <td><strong>防 SQL 注入</strong></td>
+          <td>所有 SQL（Structured Query Language，结构化查询语言）读写一律走参数化预编译占位符 <code>pool.execute('INSERT ... VALUES (?)', [text])</code>；业务库账号只授单库读写权限，不用 MySQL <code>root</code> 跑应用。</td>
+          <td>用模板字符串把用户输入直接拼进 SQL：<code>`SELECT * FROM users WHERE name='${input}'`</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>防 XSS 脚本注入</strong></td>
+          <td>前端展示用户留言统一用纯文本赋值 <code>li.textContent = row.body</code>，配合 Nginx 的 CSP 响应头禁止内联恶意脚本（XSS 即 Cross-Site Scripting，跨站脚本）。</td>
+          <td>直接把用户输入的留言塞进 <code>element.innerHTML</code>，以为简单正则删掉 <code>&lt;script&gt;</code> 就能防住所有变种。</td>
+        </tr>
+        <tr>
+          <td><strong>防跨站伪造与越权</strong></td>
+          <td>练习站通过请求头显式携带 <code>Authorization: Bearer</code> 令牌（使用常量时间比对 <code>timingSafeEqual</code>）并校验写请求的 <code>Origin</code> 与 <code>APP_ORIGIN</code> 一致；若你的正式项目改用 Cookie 登录态，须配齐 <code>SameSite</code> 与 CSRF（Cross-Site Request Forgery，跨站请求伪造）令牌，并在每条接口里校验数据归属人（<code>WHERE id=? AND owner_id=?</code>）。</td>
+          <td>误以为“配了 CORS 白名单就能代替登录鉴权”（脚本工具如 <code>curl</code> / Python 发请求根本不受浏览器 CORS 限制）。</td>
+        </tr>
+        <tr>
+          <td><strong>限流、体积与超时</strong></td>
+          <td>Nginx 限 6m + Node 流式读取超过 5 MiB 立即截断返回 <code>413</code>（防撑爆内存）+ Redis Lua 脚本限制每分钟写操作不超过 20 次 + 显式设置连接与请求超时。</td>
+          <td>只在前端 HTML 写了 <code>maxlength="200"</code> 和文件大小判断，攻击者直接调接口传 2 GB 数据瞬间把容器打崩。</td>
+        </tr>
+        <tr>
+          <td><strong>报错与日志脱敏</strong></td>
+          <td>向浏览器只返回简短业务提示（如 <code>服务暂不可用</code>），后台日志不打印密码、Bearer 令牌与完整预签名 URL。</td>
+          <td>捕获异常后直接把含数据库账号连接串的完整 <code>err.stack</code> 原样返回给前端页面。</td>
+        </tr>
+        <tr>
+          <td><strong>系统与依赖补丁</strong></td>
+          <td>关注 Ubuntu 安全更新、基础镜像与 <code>npm audit</code> 漏洞通告；备份后在可控窗口升级并验证回滚。</td>
+          <td>上线后三年不打补丁，或者开全自动无值守大版本升级导致半夜服务重启不兼容。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>高并发场景下令牌桶/滑动窗口限流、超时级联传播与优雅停机在服务端内部是怎么协同保护系统的？可按需查阅 <a href="../backend/index.html">《服务端稳定性与防护设计》</a>（注：CDN/WAF 可以帮源站挡掉一部分流量洪峰与常见扫描，但永远替代不了上面代码里的鉴权与归属校验）。
+  </p>
+</div>
+
+<!-- 04 章末即时场景题 -->
+<div class="wb-card" id="deploy-quiz-4" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <h3 style="margin-top:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h3>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 同事代码审查时看到 <code>app.mjs</code> 里写着 <code>server.listen(8080, '0.0.0.0')</code>，大惊失色说：“写 <code>0.0.0.0</code> 不是把 API 暴露给全世界了吗？赶紧改成 <code>127.0.0.1</code>！”他说的对吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>搞混了“容器内”和“宿主机”两个层级。</strong><code>app.mjs</code> 跑在独立的 Docker 容器内部，如果改成 <code>127.0.0.1</code>，它就只接受容器内部自己发来的请求，宿主机上的 Nginx 转发都会被拒之门外！正确做法正是保持<strong>容器内监听 <code>0.0.0.0:8080</code></strong>，同时在 <code>compose.yaml</code> 的端口映射上写死<strong>宿主机回环前缀 <code>127.0.0.1:8080:8080</code></strong>——这样既让宿主机 Nginx 顺畅转发，又挡住了宿主机外网卡上的外部直连。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 为了加固 SSH，小陈准备编辑 <code>/etc/ssh/sshd_config</code> 把密码登录关掉（<code>PasswordAuthentication no</code>），改完直接重启 sshd 并顺手关掉当前终端下班，有什么风险？</span></summary>
+    <div class="drawer-body">
+      <p><strong>一旦公钥权限（如 <code>~/.ssh/authorized_keys</code> 权限过宽）或配置语法有一点小问题，明天早上他就彻底进不去服务器了！</strong>修改任何 SSH 或防火墙规则的标准保命动作永远是：① 先确认自己的公钥免密登录已经测试成功，且知道云厂商网页控制台的应急 VNC 登录入口；② 执行 <code>sudo sshd -t</code> 校验配置语法无误后再 reload；③ <strong>保持当前已登录的 SSH 窗口千万别关</strong>，另外新开一个终端窗口实测能免密连进去，才算大功告成。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 某天发现早期误把 Redis 6379 暴露在公网，里面多出了名为 <code>backup1</code>、内容像定时任务脚本的陌生 key，只把端口关掉再改个 Redis 密码就安全了吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>远远不够——出现这种陌生 key 说明攻击者极可能已经在尝试利用 Redis 写公钥或 Crontab 定时任务入侵宿主机。</strong>一旦服务曾无保护暴露并出现入侵迹象，不能只改密码当作无事发生：① 立即收紧安全组阻断异常连接并保留日志/快照供排查；② 全面检查宿主机进程、<code>crontab</code>、<code>authorized_keys</code> 及同网其他容器是否已被横向渗透；③ 轮换这台机器接触过的全部数据库、S3 与业务密钥，最稳妥的做法是在全新干净主机上用可信代码与干净数据备份重建环境。</p>
+    </div>
+  </details>
+</div>

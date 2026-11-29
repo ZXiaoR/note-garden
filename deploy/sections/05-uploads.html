@@ -1,17 +1,379 @@
-<div class="wb-sec-header" id="uploads" style="background:var(--plop-periwinkle);"><span class="wb-sec-num">05</span><span class="wb-sec-title">文件上传与存储：持久化、中转与安全直传</span></div>
-<div class="plop-callout tip" style="margin:14px 0;"><strong>🎯 学完本章你能做什么：</strong>区分部署产物和用户文件，选择持久化位置，并用两条可运行上传路径理解鉴权、限额与私有访问。</div><div class="wb-card" id="deploy-file-lifecycle" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>05.1 程序文件与用户文件的生命周期</h3><p>“上传文件”有两层含义：开发者把源码、静态产物或镜像交给服务器，是部署；用户通过网页上传头像、附件，是业务数据。发布新版可以替换程序，但不能顺手删除用户数据。</p><div class="table-wrap"><table class="plop-table"><thead><tr><th>存放位置</th><th>适用边界</th><th>发布与恢复时要注意</th></tr></thead><tbody><tr><td>容器可写层</td><td>临时文件、可重建缓存</td><td>容器被删除后可能丢失；不存唯一一份上传文件</td></tr><tr><td>宿主机持久目录 / 命名卷</td><td>单机、小规模、愿意维护容量与备份</td><td>容器重建不必丢失，但磁盘故障、误删和多机共享仍要处理</td></tr><tr><td>数据库 BLOB（二进制大对象）</td><td>小体量且需要事务一致性的特定场景</td><td>会增加库与备份体积，不作为本篇图片默认方案</td></tr><tr><td>私有对象存储</td><td>多实例、图片附件独立扩容、希望结合 CDN</td><td>仍需访问控制、计费、生命周期和误删恢复；不是无限免费磁盘</td></tr></tbody></table></div><p>数据库记录对象 key、归属身份、状态与元信息。域名或 CDN 可以调整，短期签名 URL 会过期，所以不要把签名 URL 存成永久业务地址。本篇主线数据库卷持久化；图片章节选用私有 S3（Simple Storage Service，简单存储服务）协议示例。其他厂商兼容性、签名和 CORS 配置应按其文档适配，不能假设所有 S3 兼容服务都支持完全相同的策略。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>目录挂载与容器生命周期分离，才能让数据跨版本保留。 · <a href="../docker/index.html#volume-net">继续查对应机制</a></div></div><div class="wb-card" id="deploy-upload-paths" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>05.2 后端中转与预签名直传</h3><p>两条上传路径都在示例前后端实现。中转上传让图片先经过 Nginx 与 API；预签名直传则让 API 只签发受限凭据，文件直接进对象存储，上传完成后再请求 API 验证。Presigned URL（预签名地址）/ Policy（签名策略）是限时能力凭证，不是绕过鉴权的公开上传入口。</p><figure style="margin:18px 0;"><div style="overflow-x:auto;"><svg viewBox="0 0 880 320" style="width:100%;min-width:880px;height:auto;background:#FFFDF7;border:2.4px solid #2848D8;border-radius:14px;" role="img" aria-labelledby="deploy-relay-title deploy-relay-desc"><title id="deploy-relay-title">图片经 API 中转后进入私有对象存储</title><desc id="deploy-relay-desc">时间从上向下推进；实线为调用，虚线为返回。</desc><defs><marker id="deploy-relay-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6 Z" fill="#45536c"/></marker></defs><line x1="80.0" y1="80" x2="80.0" y2="280" stroke="#8791a8" stroke-dasharray="3,4"/><line x1="440.0" y1="80" x2="440.0" y2="280" stroke="#8791a8" stroke-dasharray="3,4"/><line x1="800.0" y1="80" x2="800.0" y2="280" stroke="#8791a8" stroke-dasharray="3,4"/><line x1="80.0" y1="116" x2="440.0" y2="116" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-relay-arrow)"/><text x="260.0" y="104" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">带身份凭据上传原始图片</text><line x1="440.0" y1="164" x2="800.0" y2="164" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-relay-arrow)"/><text x="620.0" y="152" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">解码重编码后写入随机 ready key</text><line x1="800.0" y1="212" x2="440.0" y2="212" stroke="#45536c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-relay-arrow)"/><text x="620.0" y="200" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">存储成功</text><line x1="440.0" y1="260" x2="80.0" y2="260" stroke="#45536c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-relay-arrow)"/><text x="260.0" y="248" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">返回上传 ID，不返回永久公开地址</text><rect x="12.0" y="24" width="136" height="56" rx="6" fill="#FFFDF7" stroke="#2848D8" stroke-width="1.5"/><text x="80.0" y="49" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="13" fill="#2848D8">浏览器</text><rect x="372.0" y="24" width="136" height="56" rx="6" fill="#FFFDF7" stroke="#2848D8" stroke-width="1.5"/><text x="440.0" y="49" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="13" fill="#2848D8">后端 API</text><rect x="732.0" y="24" width="136" height="56" rx="6" fill="#FFFDF7" stroke="#2848D8" stroke-width="1.5"/><text x="800.0" y="49" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="13" fill="#2848D8">私有存储</text><text x="28" y="304" text-anchor="start" font-family="system-ui, PingFang SC, sans-serif" font-size="11" fill="#45536c">时间 ↓    实线：请求    虚线：返回；拒绝、超时与重试见正文</text></svg></div></figure><figure style="margin:18px 0;"><div style="overflow-x:auto;"><svg viewBox="0 0 880 560" style="width:100%;min-width:880px;height:auto;background:#FFFDF7;border:2.4px solid #2848D8;border-radius:14px;" role="img" aria-labelledby="deploy-direct-title deploy-direct-desc"><title id="deploy-direct-title">预签名 POST 直传与完成后校验</title><desc id="deploy-direct-desc">时间从上向下推进；实线为调用，虚线为返回。</desc><defs><marker id="deploy-direct-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6 Z" fill="#45536c"/></marker></defs><line x1="80.0" y1="80" x2="80.0" y2="520" stroke="#8791a8" stroke-dasharray="3,4"/><line x1="440.0" y1="80" x2="440.0" y2="520" stroke="#8791a8" stroke-dasharray="3,4"/><line x1="800.0" y1="80" x2="800.0" y2="520" stroke="#8791a8" stroke-dasharray="3,4"/><line x1="80.0" y1="116" x2="440.0" y2="116" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-direct-arrow)"/><text x="260.0" y="104" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">鉴权后申请限时上传策略</text><line x1="440.0" y1="164" x2="80.0" y2="164" stroke="#45536c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-direct-arrow)"/><text x="260.0" y="152" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">返回指定 key、类型及大小策略</text><line x1="80.0" y1="212" x2="800.0" y2="212" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-direct-arrow)"/><text x="440.0" y="200" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">文件直接上传到 quarantine/</text><line x1="800.0" y1="260" x2="80.0" y2="260" stroke="#45536c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-direct-arrow)"/><text x="440.0" y="248" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">上传成功（尚未发布）</text><line x1="80.0" y1="308" x2="440.0" y2="308" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-direct-arrow)"/><text x="260.0" y="296" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">携上传 ID 请求完成校验</text><line x1="440.0" y1="356" x2="800.0" y2="356" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-direct-arrow)"/><text x="620.0" y="344" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">读取隔离对象（随后由 API 校验）</text><line x1="800.0" y1="404" x2="440.0" y2="404" stroke="#45536c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-direct-arrow)"/><text x="620.0" y="392" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">返回隔离对象内容</text><line x1="440.0" y1="452" x2="800.0" y2="452" stroke="#45536c" stroke-width="1.5" marker-end="url(#deploy-direct-arrow)"/><text x="620.0" y="440" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">写入新的 ready key</text><line x1="440.0" y1="500" x2="80.0" y2="500" stroke="#45536c" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-direct-arrow)"/><text x="260.0" y="488" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="12" fill="#45536c">返回 ready 状态</text><rect x="12.0" y="24" width="136" height="56" rx="6" fill="#FFFDF7" stroke="#2848D8" stroke-width="1.5"/><text x="80.0" y="49" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="13" fill="#2848D8">浏览器</text><rect x="372.0" y="24" width="136" height="56" rx="6" fill="#FFFDF7" stroke="#2848D8" stroke-width="1.5"/><text x="440.0" y="49" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="13" fill="#2848D8">后端 API</text><rect x="732.0" y="24" width="136" height="56" rx="6" fill="#FFFDF7" stroke="#2848D8" stroke-width="1.5"/><text x="800.0" y="49" text-anchor="middle" font-family="system-ui, PingFang SC, sans-serif" font-size="13" fill="#2848D8">私有存储</text><text x="28" y="544" text-anchor="start" font-family="system-ui, PingFang SC, sans-serif" font-size="11" fill="#45536c">时间 ↓    实线：请求    虚线：返回；拒绝、超时与重试见正文</text></svg></div></figure><div class="table-wrap"><table class="plop-table"><thead><tr><th>约束</th><th>后端中转</th><th>对象存储直传</th></tr></thead><tbody><tr><td>请求体上限</td><td>浏览器 5 MiB；Nginx 6m；API 再限制原始体 5 MiB</td><td>浏览器只是提示；POST 策略使用 content-length-range，原图不经过 Nginx</td></tr><tr><td>真实类型</td><td>后端用 sharp 解码，只接受 JPEG/PNG 并重编码</td><td>先进入私有 quarantine/；完成时后端下载、限额、解码再重编码</td></tr><tr><td>命名和归属</td><td>服务端生成随机 ID 与 ready key</td><td>服务端固定 quarantine key，数据库绑定 owner；不接受客户端自报可任意写入的 key</td></tr><tr><td>私有访问</td><td>数据库记 ready key，认证后签发 60 秒 GET 链接</td><td>同左；短期链接可被持有者重放，不能把过期等同于已下载文件被撤回</td></tr></tbody></table></div><p>示例把浏览器请求的 Content-Type 当作签名约束之一，不把它当作真实文件格式证明。图片解码与重编码仍不能代替依赖补丁和资源隔离；生产应把高成本处理放进有并发、像素和内存限制的后台任务。本例在 API 中处理仅用于小图教学。</p></div><div class="wb-card" id="deploy-upload-setup" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>05.3 私有存储配置与实际验证</h3><p>先建私有 Bucket，关闭公共访问；为服务端创建只作用于该 Bucket 的最小对象读写、删除权限。示例需要 quarantine/ 与 ready/ 两个前缀，不需要列出所有 Bucket 或管理 IAM（Identity and Access Management，身份与访问管理）。密钥只进服务器 secrets/；浏览器只拿到受限签名字段。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / 按实际对象存储配置，Secret 通过编辑器写入</span><button type="button" class="sticker-btn" onclick="copyText('deploy-s3-env', this)">复制</button></div><pre class="plop-code-pre" id="deploy-s3-env"><code>cd /opt/acme-shop
-# 在 .env 增加 S3_BUCKET、S3_REGION；需要兼容服务时再加真实 S3_ENDPOINT。
-sudoedit .env
-# 分别填入服务端专用访问标识与密钥，不在 shell 命令参数或历史中写明文。
-sudoedit secrets/s3_access_key_id secrets/s3_secret_access_key
-sudo chmod 444 secrets/s3_access_key_id secrets/s3_secret_access_key
-# secrets/ 父目录必须保持 0700；API 挂载各自 Secret 后可读取。
-sudo docker compose up -d --no-deps app</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>AWS S3 CORS 配置示例 / 替换为真实 HTTPS 来源</span><button type="button" class="sticker-btn" onclick="copyText('deploy-s3-cors', this)">复制</button></div><pre class="plop-code-pre" id="deploy-s3-cors"><code>{
-  "CORSRules": [{
-    "AllowedOrigins": ["https://shop.example.com"],
-    "AllowedMethods": ["POST", "GET", "HEAD"],
-    "AllowedHeaders": ["Content-Type"],
-    "ExposeHeaders": ["ETag"],
-    "MaxAgeSeconds": 300
+<!-- ====================================================================
+     PART 05: 文件上传与存储 · 持久化选型、后端中转与预签名安全直传
+     ==================================================================== -->
+<div class="wb-sec-header" id="uploads" style="background:var(--plop-periwinkle);">
+  <span class="wb-sec-num">05</span>
+  <span class="wb-sec-title">文件上传与存储：用户上传的图片存哪才不会发版就丢</span>
+  <span class="plop-tag mint">PERSISTENCE · RELAY VS PRESIGNED POST · QUARANTINE CHECK · PRIVATE BUCKET</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清“单机挂载目录存图”与“对象存储存图”的取舍，读懂为什么直传能省掉服务器带宽，并用练习站跑通「后端中转」与「预签名 POST 直传 + 隔离区验货」两条完整链路。
+</div>
+
+<!-- 05.1 · 用户上传的图片存哪？从容器丢文件惨案到四种方案对比 -->
+<div class="wb-card" id="deploy-file-lifecycle" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 05.1 · 存储选型：为什么一发新版用户头像全没了？四种存文件方案的演进边界</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 05.1 先分清两类文件，选对用户图片的安家位置</h3>
+
+  <p>
+    口语里说的“上传文件”其实包含两件生命周期完全相反的事：<strong>开发者把代码镜像传上服务器（部署产物）</strong>——每次发新版都可以把旧容器删掉重来；而<strong>用户在网页上传头像、证件或商品图（持久业务数据）</strong>——就算你的后端重启十次、升了二十个版本，用户的图也一张都不能丢！
+  </p>
+  <p>
+    新手第一次写文件上传接口，最常写 <code>fs.writeFile('./uploads/avatar.jpg', ...)</code> 直接存进容器默认目录，结果第二次运行 <code>docker compose up -d --build</code> 发完新版，用户头像全变裂图了——因为容器自身的可写层会随容器重建一并销毁。真实工程里存文件有下面四种选择：
+  </p>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">存放位置</th>
+          <th style="width:28%">适合什么阶段 / 场景</th>
+          <th style="width:26%">优点</th>
+          <th>真实代价与上线注意事项</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>容器内部可写层</strong><br><span style="font-size:11px;">(如容器内 <code>/tmp</code>)</span></td>
+          <td><strong>仅限用完即扔的临时中转文件</strong>或可随时重建的本地缓存</td>
+          <td>无需额外配置</td>
+          <td><strong>严禁存唯一一份业务附件！</strong>只要删除重建容器，里面的文件瞬间清零。</td>
+        </tr>
+        <tr>
+          <td><strong>宿主机持久目录 / 命名卷</strong><br><span style="font-size:11px;">(如挂载 <code>/data/uploads</code>)</span></td>
+          <td>纯单机内部小工具、附件总量不大且不准备扩多台机器</td>
+          <td>零额外云产品开销，本机读写直接，容器重建不丢</td>
+          <td>吃服务器系统盘容量（几千张高清图就能把 40G 云盘塞满）、单盘故障有丢失风险，且<strong>将来扩成 2 台应用服务器时两台机器看到的本地目录不一致</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong>数据库 <code>BLOB</code> 字段</strong><br><span style="font-size:11px;">(Binary Large Object，二进制大对象)</span></td>
+          <td>极小体积（几 KB 证书/配置）且强依赖数据库事务原子一致的特殊场景</td>
+          <td>跟着数据库备份一起走</td>
+          <td>把几 MB 的图片塞进 MySQL 会急剧撑大表体积、拖慢查询与全库备份恢复，<strong>不作为常规图片存储方案</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong>私有对象存储 Bucket</strong><br><span style="font-size:11px;">(AWS S3 / 阿里云 OSS / 腾讯云 COS / R2)</span></td>
+          <td><strong>主流生产首选（本篇选配演示路线）</strong>：图片附件按量独立扩容、多实例天然共享、易接 CDN</td>
+          <td>不占应用主机磁盘，上传/下载可不挤占小水管云主机带宽</td>
+          <td>必须关掉公共任意读写、设计短期签名访问与孤立垃圾清理，并留意<strong>存储容量 + 请求次数 + 外网下行流量</strong>三项计费。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft);">
+    <strong>数据库与对象存储怎么分工记账？</strong>真正的图片字节躺在对象存储里，而 MySQL 的 <code>uploads</code> 表只存<strong>对象路径键（<code>object_key</code>，如 <code>ready/9f8c...jpg</code>）、上传者身份（<code>owner_id</code>）和处理状态（<code>pending / processing / ready</code>）</strong>。千万不要把带过期时间的临时访问链接存死在数据库里——否则 60 秒后全站图片链接就集体过期失效了！（注：本篇主线数据库用命名卷持久化；图片演示采用行业通用的 S3，即 Simple Storage Service 简单存储服务协议，换用其他兼容云厂商时请按其官方文档核对签名与跨域细节。）
+  </p>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>Docker 命名卷（Volume）在宿主机底层究竟存在哪个目录、为什么容器删了它还在？可按需查阅 <a href="../docker/index.html#volume-net">《Docker 实战 · 03.1 数据卷持久化机制》</a>。
+  </p>
+</div>
+
+<!-- 05.2 · 后端中转 vs 预签名直传：看图秒懂为什么要分两条路 -->
+<div class="wb-card" id="deploy-upload-paths" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 05.2 · 两条上传路径对比：后端中转省心 vs 预签名 POST 直传省带宽（附双时序图）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 05.2 后端中转 vs 预签名直传：文件到底走哪条路</h3>
+
+  <p>
+    假设你买的入门云服务器只有 <code>3 Mbps</code>～<code>5 Mbps</code> 带宽，十几个用户同时上传 4 MB 的手机照片，如果图片全先挤进你的云服务器再转存到对象存储，网页瞬间就会卡死。为此业界衍生出了两种经典传图模式，练习工程 <code>shop-lab</code> 把两条路都完整实现了，对比下面两张时序图就能一眼看懂：
+  </p>
+
+  <p style="margin-bottom:8px;">
+    <strong>路线一 · 后端中转上传（<code>/api/uploads/relay</code>）：</strong>逻辑最直白——浏览器把原图发给你的后端 API，后端当场用图像处理库 <code>sharp</code> 解码验真身、缩放到合理尺寸并重编码为干净 JPEG，再存进私有存储的成品目录 <code>ready/</code>。适合头像等小体积低频上传：
+  </p>
+
+  <!-- Editorial Sequence SVG 1: Relay Upload -->
+  <figure style="margin:12px 0 18px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 316" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="deploy-relay-title deploy-relay-desc">
+        <title id="deploy-relay-title">路线一：图片经后端 API 中转解码后存入私有对象存储</title>
+        <desc id="deploy-relay-desc">时间从上向下推进：浏览器携带身份令牌将原始图片发给后端 Node API，API 解码重编码后写入私有存储的 ready 目录，成功后仅向浏览器返回上传记录 ID。</desc>
+        <defs>
+          <marker id="deploy-rel-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="deploy-rel-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="deploy-rel-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Lifelines -->
+        <line x1="120" y1="76" x2="120" y2="260" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="432" y1="76" x2="432" y2="260" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="740" y1="76" x2="740" y2="260" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+
+        <!-- Messages (drawn BEFORE actor boxes, all masks 6px above stroke) -->
+        <!-- 1. Browser -> API (y=112) -->
+        <line x1="120" y1="112" x2="432" y2="112" stroke="#2e5aa8" stroke-width="1.5" marker-end="url(#deploy-rel-arr-link)"/>
+        <rect x="196" y="90" width="160" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="102" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="500" fill="#2e5aa8">1. 携令牌上传原图</text>
+
+        <!-- 2. API -> Storage (y=152) -->
+        <line x1="432" y1="152" x2="740" y2="152" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#deploy-rel-arr)"/>
+        <rect x="488" y="130" width="196" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="586" y="142" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">2. 解码重编码写入 ready/</text>
+
+        <!-- 3. Storage -> API return (y=192) -->
+        <line x1="740" y1="192" x2="432" y2="192" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#deploy-rel-arr)"/>
+        <rect x="524" y="170" width="124" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="586" y="182" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">3. 存储写入成功</text>
+
+        <!-- 4. API -> Browser return (y=232) -->
+        <line x1="432" y1="232" x2="120" y2="232" stroke="#bf4520" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-rel-arr-accent)"/>
+        <rect x="180" y="210" width="192" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="222" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#bf4520">4. 返回上传 ID（不暴裸地址）</text>
+
+        <!-- Actor Boxes -->
+        <rect x="44" y="24" width="152" height="52" rx="6" fill="rgba(79,93,117,0.08)" stroke="#5a6580" stroke-width="1.3"/>
+        <text x="120" y="47" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2d3142">用户浏览器</text>
+        <text x="120" y="65" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">POST /api/uploads/relay</text>
+
+        <rect x="352" y="24" width="160" height="52" rx="6" fill="#FFFDF7"/>
+        <rect x="352" y="24" width="160" height="52" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.7"/>
+        <text x="432" y="47" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">后端 Node API</text>
+        <text x="432" y="65" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#2d3142">sharp validate &amp; resize</text>
+
+        <rect x="664" y="24" width="152" height="52" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="740" y="47" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2d3142">私有对象存储</text>
+        <text x="740" y="65" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">ready/&lt;uuid&gt;.jpg</text>
+
+        <!-- Legend Strip -->
+        <line x1="44" y1="276" x2="816" y2="276" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <line x1="44" y1="296" x2="72" y2="296" stroke="#2e5aa8" stroke-width="1.5"/>
+        <text x="80" y="300" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">实线：同步请求调用（时间自上而下）</text>
+        <line x1="336" y1="296" x2="364" y2="296" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <text x="372" y="300" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">虚线：响应返回；原图流量全程经过你的云服务器</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="margin-bottom:8px;">
+    <strong>路线二 · 预签名 POST 直传 + 完成后隔离校验（<code>/policy</code> → 直传 → <code>/complete</code>）：</strong>既不给前端暴露云主密钥，又让几 MB 的原图<strong>绕开你自己的 Nginx 直接传进云厂商对象存储</strong>！秘诀是分三步走：① 浏览器先找 API 领一张“120 秒内有效、限 1B～5 MiB、只准写进隔离目录 <code>quarantine/该次ID</code>”的一次性策略凭证（Presigned POST Policy）；② 浏览器拿这张凭证把图片直传进隔离区（此时文件还处于 <code>pending</code> 未公开态）；③ 浏览器调 API 的 <code>/complete</code> 触发后台验货——API 从内网拉取隔离文件解码重编码，确认是合法好图后再写入全新的随机 <code>ready/</code> 路径并删掉隔离文件：
+  </p>
+
+  <!-- Editorial Sequence SVG 2: Presigned Direct Upload + Quarantine Verification -->
+  <figure style="margin:12px 0 18px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 488" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="deploy-direct-title deploy-direct-desc">
+        <title id="deploy-direct-title">路线二：预签名 POST 直传隔离区与服务端完成校验时序</title>
+        <desc id="deploy-direct-desc">时间从上向下推进：浏览器先向 API 申请限时直传凭证，随后直接将图片上传至对象存储 quarantine 隔离前缀，最后请求 API 完成归属与解码重编码校验并转入 ready 目录。</desc>
+        <defs>
+          <marker id="deploy-dir-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="deploy-dir-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="deploy-dir-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Lifelines -->
+        <line x1="120" y1="76" x2="120" y2="428" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="432" y1="76" x2="432" y2="428" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="740" y1="76" x2="740" y2="428" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+
+        <!-- Messages (drawn BEFORE actor boxes, cross-lifeline labels placed in 120..432 gap) -->
+        <!-- 1. Browser -> API (y=108) -->
+        <line x1="120" y1="108" x2="432" y2="108" stroke="#2e5aa8" stroke-width="1.4" marker-end="url(#deploy-dir-arr-link)"/>
+        <rect x="196" y="86" width="160" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="98" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2e5aa8">1. 申请限时直传凭证</text>
+
+        <!-- 2. API -> Browser (y=144) -->
+        <line x1="432" y1="144" x2="120" y2="144" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#deploy-dir-arr)"/>
+        <rect x="180" y="122" width="192" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="134" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">2. 返回签名策略与隔离路径</text>
+
+        <!-- 3. Browser -> Storage direct POST (y=184, crosses 432 -> label in left span 120..432) -->
+        <line x1="120" y1="184" x2="740" y2="184" stroke="#bf4520" stroke-width="1.7" marker-end="url(#deploy-dir-arr-accent)"/>
+        <rect x="176" y="162" width="200" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="174" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#bf4520">3. 表单直传至 quarantine/</text>
+
+        <!-- 4. Storage -> Browser return (y=220, label in left span) -->
+        <line x1="740" y1="220" x2="120" y2="220" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#deploy-dir-arr)"/>
+        <rect x="188" y="198" width="176" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="210" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">4. 上传成功（尚未发布）</text>
+
+        <!-- 5. Browser -> API complete (y=260) -->
+        <line x1="120" y1="260" x2="432" y2="260" stroke="#2e5aa8" stroke-width="1.4" marker-end="url(#deploy-dir-arr-link)"/>
+        <rect x="192" y="238" width="168" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="250" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#2e5aa8">5. 携 ID 请求完成校验</text>
+
+        <!-- 6. API -> Storage GET quarantine (y=296) -->
+        <line x1="432" y1="296" x2="740" y2="296" stroke="#4f5d75" stroke-width="1.3" marker-end="url(#deploy-dir-arr)"/>
+        <rect x="512" y="274" width="148" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="586" y="286" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">6. 读取隔离区原图</text>
+
+        <!-- 7. Storage -> API return bytes (y=332) -->
+        <line x1="740" y1="332" x2="432" y2="332" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#deploy-dir-arr)"/>
+        <rect x="512" y="310" width="148" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="586" y="322" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">7. 返回原图字节流</text>
+
+        <!-- 8. API -> Storage PUT ready & delete quarantine (y=368) -->
+        <line x1="432" y1="368" x2="740" y2="368" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#deploy-dir-arr)"/>
+        <rect x="488" y="346" width="196" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="586" y="358" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">8. 解码重编码写入 ready/</text>
+
+        <!-- 9. API -> Browser final ready (y=404) -->
+        <line x1="432" y1="404" x2="120" y2="404" stroke="#bf4520" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#deploy-dir-arr-accent)"/>
+        <rect x="192" y="382" width="168" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="276" y="394" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#bf4520">9. 标记 ready 并返回</text>
+
+        <!-- Actor Boxes -->
+        <rect x="44" y="24" width="152" height="52" rx="6" fill="rgba(79,93,117,0.08)" stroke="#5a6580" stroke-width="1.3"/>
+        <text x="120" y="47" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2d3142">用户浏览器</text>
+        <text x="120" y="65" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">Direct FormData POST</text>
+
+        <rect x="352" y="24" width="160" height="52" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="432" y="47" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2d3142">后端 Node API</text>
+        <text x="432" y="65" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">/policy + /complete</text>
+
+        <rect x="664" y="24" width="152" height="52" rx="6" fill="#FFFDF7"/>
+        <rect x="664" y="24" width="152" height="52" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.7"/>
+        <text x="740" y="47" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">私有对象存储</text>
+        <text x="740" y="65" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#2d3142">quarantine/ -&gt; ready/</text>
+
+        <!-- Legend Strip -->
+        <line x1="44" y1="444" x2="816" y2="444" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <line x1="44" y1="466" x2="72" y2="466" stroke="#bf4520" stroke-width="1.7"/>
+        <text x="80" y="470" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">红橙主线：客户端原图直传对象存储（不挤占你服务器入口带宽）</text>
+        <line x1="468" y1="466" x2="496" y2="466" stroke="#2e5aa8" stroke-width="1.4"/>
+        <text x="504" y="470" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">蓝线：轻量级鉴权签发与完成后验货确认</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">安全约束点</th>
+          <th style="width:38%">路线一：后端中转（<code>/relay</code>）</th>
+          <th>路线二：预签名 POST 直传（<code>/policy</code> + <code>/complete</code>）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>文件体积拦截</strong></td>
+          <td>Nginx <code>client_max_body_size 6m</code> + Node 流式读取超 <code>5 MiB</code> 立即中断抛 <code>413</code>。</td>
+          <td>原图<strong>根本不经过你的 Nginx</strong>！靠 S3 POST Policy 里的 <code>['content-length-range', 1, 5242880]</code> 由对象存储直接拒收超大文件。</td>
+        </tr>
+        <tr>
+          <td><strong>防伪造文件格式</strong></td>
+          <td>不轻信请求头的 <code>Content-Type</code>（改个后缀名就能伪造），统一用 <code>sharp</code> 限制 2000 万像素解码并重新编码为干净 JPEG。</td>
+          <td>直传时先落入不对外展示的 <code>quarantine/</code> 隔离区；调 <code>/complete</code> 时服务端校验大小并用 <code>sharp</code> 重编码后才转入 <code>ready/</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>防覆盖他人文件</strong></td>
+          <td>服务端用 <code>randomUUID()</code> 生成随机 ID 与 <code>ready/</code> 文件名，忽略客户端自报的文件名。</td>
+          <td>服务端锁死本次允许上传的唯一 <code>quarantine/&lt;id&gt;</code>，并在数据库绑定 <code>owner_id</code>；转正后另存为全新随机 <code>ready/</code> key（即使有效期内重复上传同一隔离 key 也不会篡改已发布成品）。</td>
+        </tr>
+        <tr>
+          <td><strong>私有查看方式</strong></td>
+          <td>认证通过且核对 <code>owner_id</code> 后，由 <code>/api/uploads/url</code> 临时签发 <strong>60 秒有效</strong>的 GET 链接。</td>
+          <td>与左相同（注意：短期链接在 60 秒内可被拿到链接的人重放访问，且链接过期不代表别人已下载到本地的图片会自动销毁）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <strong>生产扩展提示：</strong>练习站为了代码紧凑，在 API 进程内同步调用 <code>sharp</code> 处理 5 MiB 以内小图；正式高并发生产系统应将耗 CPU/内存的图像转码与病毒扫描拆到带并发与内存隔离的<strong>异步后台队列 Worker</strong> 中执行，并及时跟进图像处理库的安全补丁。
+  </p>
+</div>
+
+<!-- 05.3 · 动手配通私有 Bucket（选做实验）与孤立垃圾清理 -->
+<div class="wb-card" id="deploy-upload-setup" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 05.3 · 选做实操：配置私有 Bucket 最小权限、CORS 跨域规则与隔离区自动清理</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 05.3 动手接入私有对象存储 Bucket 并验收</h3>
+
+  <p>
+    如果你想在练习站上亲手跑通传图按钮，只需在对象存储控制台完成三步准备：① 新建一个<strong>阻止全部公共访问（Block All Public Access）</strong>的私有 Bucket；② 在 IAM（Identity and Access Management，身份与访问管理）中新建一个<strong>仅拥有该 Bucket 下 <code>quarantine/*</code> 与 <code>ready/*</code> 对象读写删除权限</strong>的子账号密钥（切勿使用云账号最高权限主密钥！）；③ 把密钥安全写进服务器的 <code>secrets/</code> 并为直传配好 Bucket CORS：
+  </p>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 步骤 A ·【服务器终端】填入 Bucket 信息与专用子账号密钥（勿在命令行参数里直接敲明文密钥）</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-s3-env', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-s3-env"><code><span class="c-fn">cd</span> /opt/acme-shop
+
+<span class="c-cm"># 1. 编辑 .env，补充 S3_BUCKET=你的桶名、S3_REGION=区域代号（用非 AWS 的 S3 兼容服务时再加 S3_ENDPOINT=真实端点）</span>
+<span class="c-fn">sudoedit</span> .env
+
+<span class="c-cm"># 2. 用编辑器把子账号 AccessKey 与 SecretKey 分别粘进对应文件（避免留在 bash_history 历史记录里）</span>
+<span class="c-fn">sudoedit</span> secrets/s3_access_key_id secrets/s3_secret_access_key
+<span class="c-fn">sudo</span> chmod <span class="c-num">444</span> secrets/s3_access_key_id secrets/s3_secret_access_key
+
+<span class="c-cm"># 3. 确认 secrets/ 父目录仍为 0700 后，仅重建 app 容器使配置生效</span>
+<span class="c-fn">sudo</span> docker compose up <span class="c-flag">-d --no-deps</span> app</code></pre>
+  </div>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 步骤 B ·【对象存储控制台】为浏览器直传配置 Bucket CORS 规则（压缩包内 shop/s3-cors.json）</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-s3-cors', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-s3-cors"><code>{
+  <span class="c-str">"CORSRules"</span>: [{
+    <span class="c-str">"AllowedOrigins"</span>: [<span class="c-str">"https://shop.example.com"</span>],
+    <span class="c-str">"AllowedMethods"</span>: [<span class="c-str">"POST"</span>, <span class="c-str">"GET"</span>, <span class="c-str">"HEAD"</span>],
+    <span class="c-str">"AllowedHeaders"</span>: [<span class="c-str">"Content-Type"</span>],
+    <span class="c-str">"ExposeHeaders"</span>: [<span class="c-str">"ETag"</span>],
+    <span class="c-str">"MaxAgeSeconds"</span>: <span class="c-num">300</span>
   }]
-}</code></pre></div><p>完成 HTTPS 并更新 APP_ORIGIN 后，输入操作员令牌，选择小图片分别点击中转和直传。预期能取得上传 ID，再申请 60 秒访问链接；Bucket 本身始终保持私有。源码位于<a href="examples/shop-lab.zip" download>完整示例 ZIP</a>：解压后查看 <code>shop/site/app.js</code> 中的浏览器调用，以及 <code>shop/app.mjs</code> 中的 policy / relay / complete / url 四个接口。本篇附完整源码，业务查询都使用参数绑定；不要只复制“生成签名”而省掉完成校验与归属检查。</p><p><strong>失败清理：</strong>直传策略不是一次性票据，同 key 在有效期内可被再次上传；完成校验后会写入另一个随机 ready key，从而不再依赖可覆写隔离对象。处理失败可能留下 processing 记录或孤立对象，演示不会自动无限重试；生产需要超时状态恢复、任务幂等和定期对账。为 quarantine/ 设置生命周期清理，ready/ 的过期策略按业务保留要求确定，不能把所有文件都按临时文件删除。</p><details class="plop-drawer"><summary><span class="plop-drawer-title">选读：大文件、秒传与 CDN</span></summary><div class="drawer-body"><p>大文件使用存储服务的分片协议，保存 upload ID 与分片状态，完成后由服务端核对归属；断点续传不等于任意用户都可复用他人的对象。客户端哈希用于一致性或去重提示，不能当作已有文件的下载授权，否则可能泄露他人私有内容。CDN 缓存公开静态资产时可用内容 hash 文件名；私有附件还要保护 CDN 回源与客户端访问，不应把私有签名地址缓存成公开资源。</p></div></details></div><div class="wb-card" id="deploy-quiz-5" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>本章即时场景题（先想答案，再展开）</h3><details class="plop-drawer"><summary><span class="plop-drawer-title">1. 直传图片 20 MiB，调大 Nginx client_max_body_size 就能解决吗？</span></summary><div class="drawer-body"><p>不一定。直传不经过你的 Nginx，本例存储 POST 策略只允许 5 MiB；必须按业务重新设计存储策略、服务端验证和资源限制，而不是只改一个代理参数。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">2. 浏览器上传成功，为什么还不能立即把 quarantine key 展示给用户？</span></summary><div class="drawer-body"><p>对象还未验证归属、真实内容和处理结果。需完成校验，生成独立 ready 对象，再按权限签发访问地址。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">3. 把所有头像放容器 /tmp，发布时会怎样？</span></summary><div class="drawer-body"><p>临时目录不应保存唯一一份业务文件；重建或清理可能丢失。选持久目录或对象存储，并设计备份和保留策略。</p></div></details></div>
+}</code></pre>
+  </div>
+
+  <p>
+    <strong>为什么前面同域 API 不用配 CORS，这里直传却必须去对象存储后台配一段 CORS？</strong>因为你的网页域名是 <code>https://shop.example.com</code>，而路线二第 3 步浏览器是直接往对象存储的域名（如 <code>https://xxx.s3.amazonaws.com</code>）发跨域表单请求——不配上面这段白名单，浏览器就会拦截直传请求！配好后打开 HTTPS 练习站填入管理员令牌，选一张 5 MiB 以内的 PNG/JPEG 分别点「后端中转」和「预签名 POST 直传」，就能拿到 60 秒有效的私有预览链接了（完整前后端实现可对照阅读压缩包内的 <code>shop/site/app.js</code> 与 <code>shop/app.mjs</code>）。
+  </p>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft);">
+    <strong>别忘了给隔离区配自动扫地机器人（生命周期规则）：</strong>如果用户领了直传凭证、传完 <code>quarantine/</code> 后直接关掉了浏览器没调 <code>/complete</code>，或者处理中途报错，就会留下半截状态记录或无人认领的隔离区文件。在对象存储后台给 <strong><code>quarantine/</code> 前缀单独设置“1～3 天后自动过期删除”的生命周期规则（Lifecycle Rule）</strong>即可低成本兜底（注意千万只针对 <code>quarantine/</code> 前缀，别手滑把存正式图片的 <code>ready/</code> 也设成 3 天自动删光了！生产环境还可配合定时任务恢复超时的 <code>processing</code> 记录）。
+  </p>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">选读拓展：几百 MB 视频分片断点续传、“秒传”防泄露陷阱与 CDN 加速</span></summary>
+    <div class="drawer-body">
+      <ul style="margin:0; padding-left:18px; line-height:1.7;">
+        <li><strong>大文件分片上传（Multipart Upload）</strong>：传几百 MB 视频时单次 HTTP 请求容易因网络抖动前功尽弃，应改用对象存储原生分片协议，由服务端记录 <code>uploadId</code>、分片进度并严格绑定当前登录用户 <code>owner_id</code>，合并完成后同样走后台异步转码验收。</li>
+        <li><strong>千万别把文件哈希“秒传”做成免鉴权偷看漏洞</strong>：网盘常算客户端文件的 SHA-256 问后端“库里有没有同哈希文件”。注意<strong>客户端报上来的哈希只能做完整性校验提示，绝不能仅凭一句“我算出了这个哈希值”就直接把别人传过的私有文件授权给他看</strong>——否则攻击者枚举或获知哈希就能偷看他人私密附件！</li>
+        <li><strong>公开资产 vs 私有附件的 CDN 边界</strong>：前端打包出的 JS/CSS/公开宣传图适合文件名带内容哈希（如 <code>app.8f3a1c.js</code>）挂 CDN 长期强缓存；而用户私有图片一旦挂 CDN，必须使用 CDN 鉴权签名回源并禁止把某人的临时签名结果缓存成全网可匿名读取的公共副本。</li>
+      </ul>
+    </div>
+  </details>
+</div>
+
+<!-- 05 章末即时场景题 -->
+<div class="wb-card" id="deploy-quiz-5" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <h3 style="margin-top:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h3>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 产品经理说要把预签名直传的图片上限从 5 MiB 放宽到 20 MiB，小周只去改了服务器 Nginx 的 <code>client_max_body_size 25m;</code>，结果用户直传 10 MiB 图片还是报错，为什么？</span></summary>
+    <div class="drawer-body">
+      <p><strong>改错地方了——预签名直传的原图压根就没经过你的 Nginx！</strong>直传时文件是从用户浏览器直接发给云厂商对象存储的，拦截它的是后端签发 POST Policy 时写死的 <code>['content-length-range', 1, 5 * 1024 * 1024]</code>（以及前端的提示判断和 <code>/complete</code> 拉回校验时的上限）。放宽大图限制必须同步评估对象存储策略、服务端解码内存开销与带宽成本，而不是只调一个代理参数。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 直传第 4 步对象存储已经返回 HTTP 204 上传成功了，为什么前端不干脆直接拼出 <code>quarantine/xxx</code> 的地址展示图片，还要多此一举调第 5 步 <code>/complete</code>？</span></summary>
+    <div class="drawer-body">
+      <p><strong>因为刚进 <code>quarantine/</code> 的文件还没验明正身，甚至可能是伪装成 <code>.jpg</code> 后缀的恶意文件或超大像素炸弹，而且同一个隔离 key 在凭证过期前还可能被重复覆盖。</strong>经过 <code>/complete</code> 核对上传人归属、用 <code>sharp</code> 真正解码重编码写入全新的只读 <code>ready/</code> key 后，才能确认是一张干净合规的图片并按权限签发短期访问链接。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 有人建议：“每次调接口换 60 秒临时签名太麻烦了，不如把 Bucket 设成公共读（Public Read），只要文件名用随机 UUID 别人猜不到不也一样安全吗？”</span></summary>
+    <div class="drawer-body">
+      <p><strong>这叫“靠难猜代替鉴权”，有两重隐患：</strong>① 一旦链接在聊天转发、浏览器插件、Referer 请求头或日志里泄露一次，该文件就变成<strong>永久全网公开且无法针对单个泄露链接立刻失效</strong>，脚本还可能持续盗刷你的外网流量账单；② 涉及用户私密资料、订单凭证或付费内容时，必须保持 Bucket 私有，每次在服务端核对当前登录人确有权限后再签发短期链接。</p>
+    </div>
+  </details>
+</div>

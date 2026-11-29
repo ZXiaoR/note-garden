@@ -1,27 +1,158 @@
-<div class="wb-sec-header" id="nginx-https" style="background:var(--plop-mustard);"><span class="wb-sec-num">03</span><span class="wb-sec-title">Nginx 与 HTTPS：静态文件、同域 API 与证书</span></div>
-<div class="plop-callout tip" style="margin:14px 0;"><strong>🎯 学完本章你能做什么：</strong>让 Nginx 分别处理静态文件和 API，完成 HTTPS 与续期验证，处理路径、刷新和长连接问题。</div><div class="wb-card" id="deploy-nginx-routes" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>03.1 静态目录与反向代理的路径边界</h3><p>Nginx 是公网入口。请求 <code>/</code> 时读取公开前端文件；请求 <code>/api/messages</code> 时转到宿主机回环地址上的 API。后端容器必须监听容器内 <code>0.0.0.0:8080</code>，Compose 再把它发布到宿主机 <code>127.0.0.1:8080</code>。把后端容器改成只听容器自己的 127.0.0.1，会让端口映射访问不到它。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>完整初始配置 / 压缩包内 shop/nginx/shop-http.conf</span><button type="button" class="sticker-btn" onclick="copyText('deploy-nginx-config', this)">复制</button></div><pre class="plop-code-pre" id="deploy-nginx-config"><code># Ubuntu 24.04 / Nginx 1.24+，放入 /etc/nginx/sites-available/shop。
-# 本文件只用于申请证书之前的 HTTP 初始化；之后由 Certbot 配置 HTTPS。
+<!-- ====================================================================
+     PART 03: Nginx 与 HTTPS · 同域静态托管、API 反向代理与免费证书自动续期
+     ==================================================================== -->
+<div class="wb-sec-header" id="nginx-https" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">Nginx 与 HTTPS：一处入口兼顾静态网页、同域 API 与加密小绿锁</span>
+  <span class="plop-tag tomato">NGINX ROUTING · PROXY_PASS · CERTBOT TLS · SSE &amp; WEBSOCKET</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>先从 12 行核心骨架彻底读懂 Nginx 是怎么分流前端页面与后端接口的，避开 <code>proxy_pass</code> 斜杠与前端路由刷新 404 两个高频坑，再用 Certbot 免费挂上自动续期的 HTTPS 证书并安全发出第一条留言。
+</div>
+
+<!-- 03.1 · 先看懂 12 行骨架，再读完整安全加固配置 -->
+<div class="wb-card" id="deploy-nginx-routes" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.1 · 反向代理拆解：先读懂 12 行分流骨架，再逐项加上生产安全头</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.1 Nginx 在干什么：静态网页直出与 <code>/api/</code> 反向代理</h3>
+
+  <p>
+    新手第一次打开别人的 Nginx 配置文件常常觉得眼花缭乱。其实剥掉所有安全加固参数后，宿主机 Nginx 作为全站唯一的“前台接待员”，干的核心工作只有<strong>按 URL 路径分流</strong>这一件事：
+  </p>
+
+  <!-- Editorial SVG: Nginx Same-Origin Routing -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 256" style="width:100%; min-width:860px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="deploy-ngx-route-title deploy-ngx-route-desc">
+        <title id="deploy-ngx-route-title">宿主机 Nginx 同域路径分流模型（静态直出与 API 反向代理）</title>
+        <desc id="deploy-ngx-route-desc">浏览器统一访问 shop.example.com，宿主机 Nginx 根据路径前缀将普通页面请求交由本地静态目录 /var/www/shop 返回，而将 /api/ 开头的请求通过回环地址转发给 127.0.0.1:8080 的 Node API 容器。</desc>
+        <defs>
+          <marker id="deploy-ngx-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="deploy-ngx-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Connectors (drawn BEFORE boxes) -->
+        <!-- 1. Browser (204,112) -> Nginx (324,112) -->
+        <line x1="204" y1="112" x2="324" y2="112" stroke="#bf4520" stroke-width="1.6" marker-end="url(#deploy-ngx-arr-accent)"/>
+        <rect x="216" y="88" width="96" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="264" y="100" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600" fill="#bf4520">同源请求</text>
+
+        <!-- 2. Nginx (508,92) -> Static Dir (652,56) -->
+        <path d="M 508,92 H 532 Q 540,92 540,84 V 64 Q 540,56 548,56 H 652" fill="none" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#deploy-ngx-arr)"/>
+        <rect x="560" y="32" width="76" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="598" y="43" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#4f5d75">location /</text>
+
+        <!-- 3. Nginx (508,132) -> API Container (652,168) -->
+        <path d="M 508,132 H 532 Q 540,132 540,140 V 160 Q 540,168 548,168 H 652" fill="none" stroke="#bf4520" stroke-width="1.6" marker-end="url(#deploy-ngx-arr-accent)"/>
+        <rect x="552" y="176" width="92" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="598" y="187" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" font-weight="500" fill="#bf4520">location /api/</text>
+
+        <!-- Node 1: Browser -->
+        <rect x="28" y="72" width="176" height="80" rx="6" fill="rgba(79,93,117,0.08)" stroke="#5a6580" stroke-width="1.3"/>
+        <text x="116" y="104" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="13" font-weight="600" fill="#2d3142">用户浏览器</text>
+        <text x="116" y="128" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">shop.example.com</text>
+
+        <!-- Node 2: Host Nginx (Focal 1) -->
+        <rect x="324" y="68" width="184" height="88" rx="6" fill="#FFFDF7"/>
+        <rect x="324" y="68" width="184" height="88" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="416" y="102" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="13" font-weight="700" fill="#bf4520">宿主机 Nginx</text>
+        <text x="416" y="124" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#2d3142">listen 80 / 443</text>
+        <text x="416" y="142" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11" fill="#5a6580">卸载证书 + 按路径分流</text>
+
+        <!-- Node 3: Static Directory -->
+        <rect x="652" y="24" width="184" height="64" rx="6" fill="#FFFFFF" stroke="#4f5d75" stroke-width="1.3"/>
+        <text x="744" y="52" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="600" fill="#2d3142">前端静态目录</text>
+        <text x="744" y="74" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#4f5d75">/var/www/shop</text>
+
+        <!-- Node 4: Node API Container (Focal 2) -->
+        <rect x="652" y="136" width="184" height="64" rx="6" fill="#FFFDF7"/>
+        <rect x="652" y="136" width="184" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.6"/>
+        <text x="744" y="164" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12.5" font-weight="700" fill="#bf4520">Node API 容器</text>
+        <text x="744" y="186" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9" fill="#2d3142">127.0.0.1:8080</text>
+
+        <!-- Bottom Legend Strip -->
+        <line x1="28" y1="216" x2="836" y2="216" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <line x1="28" y1="238" x2="56" y2="238" stroke="#4f5d75" stroke-width="1.4"/>
+        <text x="64" y="242" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">普通路径直接读宿主机磁盘文件（零容器开销）</text>
+        <line x1="364" y1="238" x2="392" y2="238" stroke="#bf4520" stroke-width="1.6"/>
+        <text x="400" y="242" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" fill="#4f5d75">接口路径反向代理至本机回环 8080（前后端天然同源免跨域）</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    理解分流逻辑最快的方法，是<strong>先只看最核心的 12 行骨架</strong>（左侧），弄明白这 3 个高频细节后，再对照练习包里的完整生产配置（下方）：
+  </p>
+
+  <div class="wb-grid-2" style="margin-bottom:14px;">
+    <div class="plop-code-box" style="margin:0;">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 助读拆解 · 剥离安全头后的 12 行核心骨架（仅作理解对照）</span>
+      </div>
+      <pre class="plop-code-pre"><code>server {
+    listen <span class="c-num">80</span>;
+    server_name shop.example.com;  <span class="c-cm"># 匹配访问的域名</span>
+    root /var/www/shop;            <span class="c-cm"># 静态文件去哪找</span>
+
+    location / {                   <span class="c-cm"># 规则 1：页面与静态资产</span>
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {               <span class="c-cm"># 规则 2：后端接口转发</span>
+        proxy_pass http://127.0.0.1:8080;
+    }
+}</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 新手必懂的 3 个配置细节</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>细节 ①（<code>proxy_pass</code> 末尾有没有斜杠 <code>/</code> 差很大！）</strong>：这里写的是 <code>http://127.0.0.1:8080;</code>（不带 URI，即 Uniform Resource Identifier 统一资源标识符路径），Nginx 会把完整的 <code>/api/messages</code> 原样传给 Node；如果你多手加了个斜杠写成 <code>http://127.0.0.1:8080/;</code>，Nginx 会把匹配的 <code>/api/</code> 截掉只传 <code>/messages</code>，导致后端直接报 404。</li>
+        <li><strong>细节 ②（为什么 React/Vue 刷新子页面要靠 <code>try_files</code>）</strong>：SPA（Single-Page Application，单页应用）切换 <code>/orders/123</code> 时磁盘上并没有这个文件，<code>try_files</code> 找不到真文件时会自动回退返回 <code>/index.html</code> 交给前端路由；而 <code>/api/</code> 有独立 <code>location</code> 优先拦截，不会把接口报错也糊弄成 HTML。</li>
+        <li><strong>细节 ③（同源免 CORS ≠ 免登录校验）</strong>：前端代码直接写相对路径 <code>fetch('/api/messages')</code>，协议和域名与网页完全相同，无需折腾 CORS（Cross-Origin Resource Sharing，跨源资源共享）；但攻击者依然可以用脚本直接调接口，后端鉴权一分都不能省。</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>
+    看懂了上面的 12 行骨架，再打开压缩包里的完整初始配置 <code>shop/nginx/shop-http.conf</code> 就非常清晰了——它只是在骨架之上补齐了<strong>上传体积限制（<code>client_max_body_size 6m</code>）、真实客户端 IP 透传头、隐藏敏感点文件（如防止误传 <code>.git</code> 被下载），以及防脚本注入的 CSP（Content Security Policy，内容安全策略）安全响应头</strong>：
+  </p>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 完整初始配置 · 压缩包内 shop/nginx/shop-http.conf（放入 /etc/nginx/sites-available/shop）</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-nginx-config', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-nginx-config"><code><span class="c-cm"># 适用 Ubuntu 24.04 / Nginx 1.24+；用于申请证书前的 HTTP 阶段，后续由 Certbot 自动补齐 443 块</span>
 server {
-    listen 80;
+    listen <span class="c-num">80</span>;
     server_name shop.example.com;
     root /var/www/shop;
     index index.html;
-    server_tokens off;
-    client_max_body_size 6m;
+    server_tokens off;                  <span class="c-cm"># 隐藏响应头里的 Nginx 具体版本号</span>
+    client_max_body_size 6m;            <span class="c-cm"># 限制单次上传请求体上限（略大于后端 5 MiB 限制）</span>
     client_body_timeout 15s;
+
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy <span class="c-str">"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"</span> always;
+
     location / {
         try_files $uri $uri/ /index.html;
         add_header Cache-Control no-cache;
-        # 此 location 自带 add_header，因此重复安全头，避免覆盖 server 级继承。
+        <span class="c-cm"># Nginx 语法特性：一旦子 location 写了任何 add_header，就会丢失外层 server 块的 add_header，因此需显式保留安全头</span>
         add_header X-Content-Type-Options nosniff always;
         add_header Referrer-Policy strict-origin-when-cross-origin always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+        add_header Content-Security-Policy <span class="c-str">"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"</span> always;
     }
+
     location /api/ {
-        # 不带末尾 /：保留 /api/messages 这样的完整路径。
+        <span class="c-cm"># 不带末尾斜杠 /：保留 /api/messages 完整路径转发给容器映射出的本机回环端口</span>
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -32,31 +163,127 @@ server {
         proxy_read_timeout 30s;
         proxy_send_timeout 30s;
     }
-    location ~ /\. { deny all; }
-}</code></pre></div><p>这里的 <code>proxy_pass http://127.0.0.1:8080;</code> 不附加 URI（Uniform Resource Identifier，统一资源标识符）路径，因此保留原始 <code>/api/</code>。若在该 location 中写成带末尾斜杠的 <code>http://127.0.0.1:8080/</code>，匹配前缀会被替换，后端收到的路径不同。两个写法不能无说明互换。</p><p>SPA（Single-Page Application，单页应用）使用前端路由时，<code>try_files</code> 在找不到文件时回到 index.html；API 使用独立 location，不能也回退成 HTML。前端请求相对地址 <code>/api/...</code> 后与页面同源，通常不需要 CORS（Cross-Origin Resource Sharing，跨源资源共享）；这不等于已经有鉴权。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>Nginx 的文件读取与上游代理是两条不同的处理路径。 · <a href="../browser/index.html">继续查对应机制</a></div></div><div class="wb-card" id="deploy-tls" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>03.2 HTTPS 申请、续期和来源配置</h3><p>先保证真实域名的 HTTP 站点能到达 Nginx，再申请证书。HTTP-01 验证需要外部访问 80；DNS-01 是另一条验证路线，适合通配符等场景，但要保护 DNS API 凭据。不要先手写指向尚不存在证书文件的 HTTPS 配置，导致 Nginx 无法启动。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / Certbot 配置 HTTPS 与验证自动续期</span><button type="button" class="sticker-btn" onclick="copyText('deploy-certbot', this)">复制</button></div><pre class="plop-code-pre" id="deploy-certbot"><code># 服务器：先把 server_name 的 _ 改为你控制的真实域名，确认 A/AAAA 与公网 80 正确。
-sudoedit /etc/nginx/sites-available/shop
-sudo nginx -t
-sudo systemctl reload nginx
-# HTTP 站点已可访问后申请证书；邮箱也替换为真实管理邮箱。
-sudo certbot --nginx -d shop.example.com --redirect -m ops@example.com --agree-tos
-sudo certbot renew --dry-run
-systemctl list-timers --all | grep certbot
-# 确认 HTTPS 已成功后，编辑 .env：APP_ORIGIN=https://真实域名
-sudoedit /opt/acme-shop/.env
-cd /opt/acme-shop
-sudo docker compose up -d --no-deps app
-curl --fail --max-time 10 https://shop.example.com/api/status</code></pre></div><p>Nginx 插件会修改站点配置，事前留备份，执行后重新 <code>nginx -t</code> 并检查 80 跳转与 443 访问。证书到期前需要真实续期任务，不是只运行过一次申请就结束。HSTS（HTTP Strict Transport Security，HTTP 严格传输安全）应在 HTTPS、续期和相关子域名验证稳定后逐步启用，不要起步就贸然设置长期 includeSubDomains。</p><p>本示例前端在公网 HTTP 下拒绝敏感写入；HTTPS 完成后，管理员在服务器用 <code>sudo cat /opt/acme-shop/secrets/admin_token</code> 查看令牌，私下输入页面，不能把它写进 HTML、截图或 CI 日志。这是单操作员教学凭据，正式多用户系统应换成项目已有的登录和授权机制。</p></div><div class="wb-card" id="deploy-long-connections" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>03.3 SSE、WebSocket 与同源边界</h3><p>只有项目实际使用时才加长连接配置。SSE（Server-Sent Events，服务端发送事件）需要关闭代理缓冲并让后端定期发送心跳；WebSocket 需要明确转发 Upgrade 和 Connection 头。下列片段不是本练习 API 已实现的路由，粘贴后不会凭空生成聊天接口。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>Nginx 可选 location / 放进已有 server 块</span><button type="button" class="sticker-btn" onclick="copyText('deploy-stream-config', this)">复制</button></div><pre class="plop-code-pre" id="deploy-stream-config"><code># 对接实际 SSE 接口；后端需定期发事件或心跳。
+
+    location ~ /\. { deny all; }        <span class="c-cm"># 拒绝访问任何以 . 开头的隐藏文件（如 .env / .git）</span>
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么浏览器看到 CSP 响应头就会主动拦截可疑外链脚本？同源策略与安全响应头在渲染进程里是如何工作的？可按需查阅 <a href="../browser/index.html">《浏览器工作原理与同源安全机制》</a>。
+  </p>
+</div>
+
+<!-- 03.2 · 申请免费 HTTPS 证书、验证自动续期并解锁线上写入 -->
+<div class="wb-card" id="deploy-tls" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 03.2 · 挂上小绿锁：Certbot 自动签发 HTTPS、验证续期定时器并完成首次安全留言</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 03.2 用 Certbot 免费开启 HTTPS，并安全写入第一条留言</h3>
+
+  <p>
+    第 02 章域名解析已经指向服务器 IP 后，我们就可以请开源工具 <strong>Certbot</strong> 自动向免费证书机构 Let’s Encrypt 申请证书并改写 Nginx 配置了。开始前记住<strong>两个关键前提</strong>：
+  </p>
+  <ul>
+    <li><strong>① 先去云安全组确认 TCP <code>80</code> 和 <code>443</code> 两个端口都已经放行</strong>：Certbot 默认走 <code>HTTP-01</code> 验证方式——证书机构会从外部主动访问 <code>http://你的域名/.well-known/...</code>（走 80 端口）来确认这个域名真的归你控制；签发成功后网站立刻跳往 <code>443</code> 端口，如果忘了开 443，签完证书反而会打不开网页！（注：需要泛域名证书如 <code>*.example.com</code> 时可改走 <code>DNS-01</code> 验证路线，但须妥善保管 DNS API 密钥。）</li>
+    <li><strong>② 不要在证书还没签下来之前，自己去 Nginx 里手写 <code>ssl_certificate</code> 路径</strong>：指向不存在的证书文件会导致 <code>nginx -t</code> 直接报错无法启动。保持上面的纯 HTTP 配置交给 <code>certbot --nginx</code> 自动升级即可（改前可先备份一份原配置）。</li>
+  </ul>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 【服务器终端】切回真实域名 → 签发 HTTPS 证书 → 演练自动续期 → 更新后端来源</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-certbot', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-certbot"><code><span class="c-cm"># 1. 把第 01 章临时写的 server_name _; 改回你自己的真实域名（如 server_name shop.example.com;）</span>
+<span class="c-cm">#    注：sudoedit 是一个连写的自带命令（等价于 sudo -e，不是漏了空格！Ubuntu 默认打开 nano：Ctrl+O 回车保存，Ctrl+X 退出）</span>
+<span class="c-fn">sudoedit</span> /etc/nginx/sites-available/shop
+<span class="c-fn">sudo</span> nginx <span class="c-flag">-t</span> &amp;&amp; <span class="c-fn">sudo</span> systemctl reload nginx
+
+<span class="c-cm"># 2. 一键申请证书并配置 HTTP 自动跳转 HTTPS（将域名和接收到期提醒的邮箱换成你自己的真实信息）</span>
+<span class="c-fn">sudo</span> certbot <span class="c-flag">--nginx -d</span> shop.example.com <span class="c-flag">--redirect -m</span> ops@example.com <span class="c-flag">--agree-tos</span>
+
+<span class="c-cm"># 3. 必做验收：Let's Encrypt 证书有效期为 90 天，模拟演练一次续期并确认系统定时任务处于激活态</span>
+<span class="c-fn">sudo</span> certbot renew <span class="c-flag">--dry-run</span>
+<span class="c-fn">systemctl</span> list-timers <span class="c-flag">--all</span> | <span class="c-fn">grep</span> certbot
+
+<span class="c-cm"># 4. 通知后端容器启用新的 HTTPS 来源校验：把 .env 里的 APP_ORIGIN 改为 https://你的真实域名（末尾不带 /）</span>
+<span class="c-fn">sudoedit</span> /opt/acme-shop/.env
+<span class="c-fn">cd</span> /opt/acme-shop
+<span class="c-fn">sudo</span> docker compose up <span class="c-flag">-d --no-deps</span> app
+
+<span class="c-cm"># 5. 验收加密接口与 Nginx 配置语法</span>
+<span class="c-fn">sudo</span> nginx <span class="c-flag">-t</span>
+<span class="c-fn">curl</span> <span class="c-flag">--fail --max-time</span> <span class="c-num">10</span> https://shop.example.com/api/status</code></pre>
+  </div>
+
+  <p>
+    <strong>现在去浏览器打开 <code>https://你的真实域名/</code> 体验完整闭环吧：</strong>地址栏已经亮起安全锁（且访问 <code>http://</code> 会自动 301 跳到 <code>https://</code>）。在服务器终端执行 <code>sudo cat /opt/acme-shop/secrets/admin_token</code> 查看本机生成的管理员令牌，私下粘贴进网页密码框并点击「保存留言」，你的第一条加密线上数据就正式落入 MySQL 并展示在页面上了！
+  </p>
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <strong>两点进阶提醒：</strong>① 练习站用的是单操作员口令（切勿把令牌硬编码进前端代码、截图或公开日志），正式多用户业务应接入完整的会话/令牌登录与权限系统；② 关于强制浏览器只走 HTTPS 的 HSTS（HTTP Strict Transport Security，HTTP 严格传输安全）响应头，建议等全站 HTTPS 与自动续期稳定运行一段时间后再逐步开启，切勿第一天就盲目加上超长有效期的 <code>includeSubDomains</code>，以免把尚未配好证书的其他子域名锁死。
+  </p>
+</div>
+
+<!-- 03.3 · 选读：当项目用到 AI 流式打字机（SSE）或实时聊天（WebSocket） -->
+<div class="wb-card" id="deploy-long-connections" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-wave"></use></svg> 03.3 · 按需扩展：AI 流式输出（SSE）、WebSocket 长连接代理与混合内容报错</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-wave"></use></svg> 03.3 选配：如果项目有流式推送（SSE）或 WebSocket</h3>
+
+  <p>
+    普通接口是“一问一答立刻挂断”，所以上面的默认 <code>location /api/</code> 就够用了。但如果你的项目里做了 <strong>AI 流式逐字输出（SSE，即 Server-Sent Events 服务端发送事件）</strong> 或 <strong>在线聊天/协同通知（WebSocket）</strong>，直接走默认代理常会遇到两个奇怪现象：<em>“本地开发时字是一个个蹦出来的，上线后怎么卡了十秒钟才整段一次性吐出来？”</em>或者<em>“WebSocket 握手直接报 400/426 失败？”</em>
+  </p>
+  <p>
+    原因在于 Nginx 默认会<strong>先把后端响应攒在缓冲区里再发给浏览器</strong>，且默认不转发协议升级头。当你的后端真正实现了对应路由时，只需在 <code>server</code> 块里按需加上下面对应的 <code>location</code> 片段（注：本篇练习站未内置这两个接口，无需提前空配）：
+  </p>
+
+  <div class="plop-code-box" style="margin:14px 0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Nginx 按需扩展片段 · 对接你项目实际的 SSE 或 WebSocket 路由</span>
+      <button type="button" class="sticker-btn" onclick="copyText('deploy-stream-config', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="deploy-stream-config"><code><span class="c-cm"># 场景 A：对接 SSE 流式接口（如 AI 对话流）—— 关闭代理缓冲，后端需定期发事件或注释心跳防空闲断连</span>
 location /api/events {
     proxy_pass http://127.0.0.1:8080;
-    proxy_buffering off;
+    proxy_http_version 1.1;
+    proxy_buffering off;                <span class="c-cm"># 关键：拿到一块数据立刻推给浏览器，不攒包</span>
     proxy_cache off;
-    proxy_read_timeout 75s;
+    proxy_read_timeout 75s;             <span class="c-cm"># 后端两次心跳间隔须小于此超时时间</span>
 }
-# 对接实际 WebSocket 接口。
+
+<span class="c-cm"># 场景 B：对接 WebSocket 双向长连接接口 —— 显式透传协议升级请求头</span>
 location /ws/ {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
+    proxy_set_header Connection <span class="c-str">"upgrade"</span>;
     proxy_read_timeout 75s;
-}</code></pre></div><p>若从 https 页面请求写死的 http API，会遇到混合内容限制；不要靠放宽 CORS 修复协议错误。<code>curl</code> 能成功也不代表浏览器一定允许访问。</p></div><div class="wb-card" id="deploy-quiz-3" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>本章即时场景题（先想答案，再展开）</h3><details class="plop-drawer"><summary><span class="plop-drawer-title">1. 首页能开，刷新 /orders/123 报 404，先改后端路由吗？</span></summary><div class="drawer-body"><p>先确定这是前端 SPA 路由还是 API。前端路径应由 Nginx try_files 回到入口；API 404 不应伪装成 index.html。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">2. 证书申请失败，就先关闭安全组或跳过 HTTPS 校验吗？</span></summary><div class="drawer-body"><p>不应。按域名解析、A/AAAA、80 可达性、Nginx 虚拟主机与验证路径逐层查；测试不要把 -k 当作最终验收通过。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">3. 改了 .env 的 APP_ORIGIN，为什么页面提交仍报来源不匹配？</span></summary><div class="drawer-body"><p>运行中容器的环境变量不会随磁盘文件自动变化。重建 app 容器后检查实际来源的协议、主机和端口，不能含路径或末尾斜杠。</p></div></details></div>
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin-bottom:0;">
+    <strong>顺手避开「混合内容（Mixed Content）」报错：</strong>网站升到 <code>https://</code> 后，如果前端代码里还硬编码写死了 <code>http://...</code> 的接口或图片地址，浏览器会直接拦截并在控制台报 <code>Mixed Content</code> 错误（注意你在终端用 <code>curl</code> 测不会触发浏览器这一拦截，所以上线验收一定要真开浏览器看一眼控制台；修复方法是统一改成相对路径 <code>/api/...</code> 或 <code>https://</code>，而不是去乱改 CORS）。
+  </p>
+</div>
+
+<!-- 03 章末即时场景题 -->
+<div class="wb-card" id="deploy-quiz-3" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <h3 style="margin-top:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h3>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小林部署完 Vue 单页项目后，从首页点按钮跳到 <code>/orders/123</code> 很正常，但一按 <code>F5</code> 刷新浏览器就报 Nginx <code>404 Not Found</code>，他应该去改后端代码加个路由吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不用改后端，这是最典型的 SPA 前端路由刷新问题。</strong>点按钮跳转是浏览器内存里的 JS 切换视图，没问服务器要文件；一按 <code>F5</code>，浏览器真去问 Nginx 要 <code>/var/www/shop/orders/123</code> 这个物理文件，磁盘上当然没有。只需确认前端 <code>location /</code> 里配了 <code>try_files $uri $uri/ /index.html;</code>（找不到物理文件时统一返回入口 HTML），同时保持 <code>location /api/</code> 独立转发，这样前端刷新不 404，真写错的 API 地址依然正常返回接口 404。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 执行 <code>sudo certbot --nginx -d shop.example.com</code> 时申请失败超时，新手群里有人支招“先把防火墙全关了，或者测试时用 <code>curl -k</code> 忽略证书就行”，能听吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>绝对不能把 <code>curl -k</code> 当成修好了——真实用户的浏览器可不会替你加 <code>-k</code>。</strong>Certbot <code>HTTP-01</code> 失败只需按顺序核对四件事：① <code>dig +short A</code> 与 <code>AAAA</code> 返回的是不是当前这台机器（特别小心残留了不通的 IPv6 记录，Let’s Encrypt 会优先走 IPv6 验证！）；② 云安全组和主机防火墙有没有放行 TCP <code>80</code>；③ Nginx <code>server_name</code> 是否已改成该真实域名并 <code>reload</code>；④ 中国内地主机是否已完成域名备案接入。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 开启 HTTPS 后，小林明明已经用编辑器把 <code>/opt/acme-shop/.env</code> 里的 <code>APP_ORIGIN</code> 改成了 <code>https://shop.example.com</code>，为什么在网页点保存留言还是报 <code>403 来源不匹配</code>？</span></summary>
+    <div class="drawer-body">
+      <p><strong>改磁盘上的 <code>.env</code> 文件不会自动刷新正在运行的容器内存环境变量！</strong>改完 <code>.env</code> 后必须执行 <code>sudo docker compose up -d --no-deps app</code> 让 Compose 用新环境变量重建 API 容器；另外核对一下有没有不小心在域名末尾多写了一个斜杠 <code>/</code>（浏览器发出的 <code>Origin</code> 请求头格式固定为 <code>https://shop.example.com</code>，不带末尾斜杠或路径）。</p>
+    </div>
+  </details>
+</div>
