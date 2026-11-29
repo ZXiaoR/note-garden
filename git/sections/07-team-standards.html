@@ -1,0 +1,133 @@
+<!-- ====================================================================
+     PART 07: 团队协作与上线防线 · 分支保护、安全强推、Git Hooks 与 LFS 大文件治理
+     ==================================================================== -->
+<div class="wb-sec-header" id="team-standards" style="background:var(--plop-mint);">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">团队协作与上线防线：分支保护、安全强推、Git Hooks 与 LFS 大文件治理</span>
+  <span class="plop-tag periwinkle">BRANCH PROTECTION · FORCE WITH LEASE · HOOKS · GIT LFS · GC</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>配好避免团队互相覆盖代码的分支保护与安全强推习惯，用 Git Hooks 在提交前自动拦住格式错误与敏感密钥，并用 Git LFS 管住大型二进制资产。
+</div>
+
+<!-- 07.1 · 分支保护与 --force-with-lease -->
+<div class="wb-card" id="ts-protect" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.1 · 主干保护防线：Protected Branches 配置与 --force-with-lease 安全强推</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.1 保护主干分支，且永远用 <code>--force-with-lease</code> 替代 <code>--force</code></h3>
+
+  <div class="wb-grid-2">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 代码平台（GitHub / GitLab）必开 4 项分支保护</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.72; color:var(--plop-ink-text);">
+        <li><strong>禁止直接推送 <code>main</code></strong>：所有改动必须通过 PR / MR 合入，留存审查记录。</li>
+        <li><strong>至少 1 人 Code Review 批准</strong>：消除单人盲点，避免低级配置失误直达生产。</li>
+        <li><strong>强制 CI 检查通过</strong>：单测、Lint 与构建脚本绿灯后才允许合并按钮解锁（完整流水线编排与门禁落地见 <a href="../cicd/index.html#qs-branch-gate">《CI/CD · 基础与实战篇》</a>）。</li>
+        <li><strong>禁止对主干 Force Push</strong>：防止有人误推改写全组公共基线。</li>
+      </ul>
+    </div>
+
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 个人分支 rebase 后如何安全强推</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-lease', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-lease"><code><span class="c-cm"># 在个人分支执行过 rebase 后，远端历史和本地不再一致，常规 push 会被拒绝</span>
+<span class="c-cm"># 危险做法：git push --force（会盲目覆盖远端，万一别人刚往这推过代码会直接丢失）</span>
+
+<span class="c-cm"># 推荐做法：使用 --force-with-lease（带租约检查的安全强推）</span>
+<span class="c-fn">git</span> <span class="c-kw">push</span> <span class="c-flag">--force-with-lease</span> origin feat/pay
+
+<span class="c-cm"># 作用：推送前核对远端分支指针是否仍等于你本地远程跟踪分支记录的值；</span>
+<span class="c-cm"># 注意边界：若你的编辑器/IDE 开启了后台自动 fetch，会静默刷新本地跟踪分支，</span>
+<span class="c-cm"># 从而削弱默认租约检查的保护，不能保证任何情况下都不覆盖他人提交。</span></code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 07.2 · Git Hooks 与敏感信息拦截 -->
+<div class="wb-card" id="ts-hooks" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 · 自动化卡点：Git Hooks 门禁与防密钥泄漏扫描</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.2 在 <code>commit</code> 之前把问题挡在本地</h3>
+
+  <p>
+    Git 在每个仓库的 <code>.git/hooks/</code> 下内置了钩子脚本机制（如 <code>pre-commit</code>、<code>commit-msg</code>、<code>pre-push</code>）。由于 <code>.git/</code> 不会被提交到远端，前端/Node 项目常配合 <strong>Husky + lint-staged</strong>（或全语言通用的 <strong>pre-commit</strong> 框架 / <strong>Lefthook</strong>）把钩子配置文件纳入版本管理，确保全组同步生效。注意本地钩子可被 <code>git commit --no-verify</code> 跳过，只能作为开发提效的第一道筛子，不可替代远端 <a href="../cicd/index.html">CI/CD 自动化门禁</a>。
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> .git/hooks/pre-commit · 轻量防大文件与密钥特征拦截示例</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-hook', this)">复制脚本</button>
+    </div>
+    <pre class="plop-code-pre" id="code-git-hook"><code><span class="c-cm">#!/usr/bin/env sh</span>
+<span class="c-cm"># 写好脚本后记得赋执行权限：chmod +x .git/hooks/pre-commit</span>
+
+<span class="c-cm"># 1. 若项目安装了 gitleaks，提交前自动扫描暂存区是否含 API Key / 私钥</span>
+<span class="c-kw">if</span> command -v gitleaks &gt;/dev/null 2&gt;&amp;1; <span class="c-kw">then</span>
+  gitleaks protect <span class="c-flag">--staged --verbose</span> || exit 1
+<span class="c-kw">fi</span>
+
+<span class="c-cm"># 2. 仅拦截新增/修改/重命名（--diff-filter=ACMR），避免阻断 git rm --cached .env 清理</span>
+<span class="c-kw">if</span> git diff <span class="c-flag">--cached --name-only --diff-filter=ACMR</span> | grep -qE <span class="c-str">'(^|/)\.env(\..+)?$'</span>; <span class="c-kw">then</span>
+  echo <span class="c-str">"[Blocked] 检测到暂存区包含 .env 环境文件，已拦截本次提交。"</span>
+  exit 1
+<span class="c-kw">fi</span></code></pre>
+  </div>
+</div>
+
+<!-- 07.3 · Git LFS 与仓库瘦身 -->
+<div class="wb-card" id="ts-lfs" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 07.3 · 大文件与体积治理：Git LFS 托管与日常克隆瘦身</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 07.3 大文件用 Git LFS，CI 构建用浅克隆</h3>
+
+  <div class="wb-grid-2" style="margin-bottom:16px;">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> Git LFS（Large File Storage）标准用法</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-lfs', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-lfs"><code><span class="c-cm"># 1. 宿主机安装并初始化 LFS（全局执行一次）</span>
+<span class="c-fn">git</span> <span class="c-kw">lfs install</span>
+
+<span class="c-cm"># 2. 在项目根目录声明哪些后缀走 LFS（自动生成/更新 .gitattributes）</span>
+<span class="c-fn">git</span> <span class="c-kw">lfs track</span> <span class="c-str">"*.psd"</span>
+<span class="c-fn">git</span> <span class="c-kw">lfs track</span> <span class="c-str">"*.onnx"</span>
+
+<span class="c-cm"># 3. 务必把 .gitattributes 一并提交，同事拉取才会按 LFS 指针解析</span>
+<span class="c-fn">git</span> <span class="c-kw">add</span> .gitattributes
+<span class="c-fn">git</span> <span class="c-kw">commit</span> <span class="c-flag">-m</span> <span class="c-str">"chore: track binary assets with git lfs"</span></code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 仓库体积检查与 CI 浅克隆提速</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-gc', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-gc"><code><span class="c-cm"># 1. 查看当前本地 .git 对象库占用的磁盘空间</span>
+<span class="c-fn">git</span> <span class="c-kw">count-objects</span> <span class="c-flag">-vH</span>
+
+<span class="c-cm"># 2. 日常整理与压缩仓库对象（保留默认宽限期；避免日常使用 --prune=now 防止并发写丢失对象）</span>
+<span class="c-fn">git</span> <span class="c-kw">gc</span>
+
+<span class="c-cm"># 3. CI/CD 流水线或只需要最新代码时使用浅克隆（仅拉取最近 1 次快照）</span>
+<span class="c-fn">git</span> <span class="c-kw">clone</span> <span class="c-flag">--depth=1</span> git@github.com:&lt;your-org&gt;/&lt;your-repo&gt;.git</code></pre>
+    </div>
+  </div>
+
+  <h4 id="quiz-07" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小林在自己刚 <code>rebase</code> 完的分支上执行 <code>git push --force-with-lease</code>，结果被远端拒绝了，这说明发生了什么？</span></summary>
+    <div class="drawer-body">
+      <p>说明在你上次 <code>fetch</code> 之后，远端这个分支上有新提交进来了（比如 CI 机器人自动补了一个提交，或者同事也往这个分支推了代码）。<code>--force-with-lease</code> 成功救了你一命——先 <code>git fetch</code> 看清楚远端多了什么再决定如何合并。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在公司 CI 构建脚本里只需要编译当前 <code>main</code> 最新代码，但项目已有 8 年历史导致每次 <code>git clone</code> 要花 3 分钟，怎么优化？</span></summary>
+    <div class="drawer-body">
+      <p>改用浅克隆 <code>git clone --depth=1 --single-branch ...</code>，只拉取目标分支最新 1 个快照的树与文件内容，不下载 8 年前的历史对象，通常能将克隆耗时压到秒级（注意：若 CI 需要用 <code>git describe</code> 算版本号或做增量 Diff，则需按需调整 <code>depth</code>）。</p>
+    </div>
+  </details>
+</div>

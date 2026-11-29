@@ -1,0 +1,127 @@
+<!-- ====================================================================
+     PART 04: 撤销、暂存与时光机 · Restore、Reset、Revert 与 Reflog 误删救回
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="undo-rescue">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">撤销、暂存与时光机：Restore、Reset、Revert 与 Reflog 误删救回</span>
+  <span class="plop-tag periwinkle">RESTORE · RESET 3 MODES · REVERT · STASH · REFLOG</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>根据代码当前所处的区域精准选出对应的撤销命令，分清 <code>reset</code> 三种模式与 <code>revert</code> 的安全边界，并学会用 <code>git reflog</code> 找回被 <code>reset --hard</code> 或误删分支丢掉的代码。
+</div>
+
+<!-- 04.1 · 按所处阶段一屏选对撤销命令 -->
+<div class="wb-card" id="undo-matrix" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 04.1 · 撤销决策矩阵：根据代码所处的四个阶段一秒选对命令</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 04.1 一张表看懂不同阶段的正确撤销方式</h3>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">你现在的处境</th>
+          <th style="width:28%">推荐命令</th>
+          <th>实际效果与安全提示</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 改乱了工作区，还没 <code>git add</code></strong></td>
+          <td><code>git restore &lt;文件&gt;</code><br><span style="font-size:11px;">（丢弃全部未暂存改动：<code>git restore .</code>）</span></td>
+          <td>用暂存区（或 <code>HEAD</code>）的内容覆盖工作区；<strong style="color:var(--plop-tomato);">注意：未提交的本地修改会直接丢失，不可从 Git 找回</strong></td>
+        </tr>
+        <tr>
+          <td><strong>2. 已经 <code>git add</code>，想退回工作区</strong></td>
+          <td><code>git restore --staged &lt;文件&gt;</code></td>
+          <td>只把文件移出暂存区，<strong>工作区里写好的代码原封不动保留</strong>（旧写法为 <code>git reset HEAD &lt;文件&gt;</code>）</td>
+        </tr>
+        <tr>
+          <td><strong>3. 已经 <code>git commit</code>，但还没 <code>push</code></strong></td>
+          <td><code>git reset --soft HEAD~1</code><br>或 <code>git reset --mixed HEAD~1</code></td>
+          <td>把分支指针往回退 1 步。<code>--soft</code> 保留改动在暂存区（最适合重新写提交）；<code>--mixed</code>（默认）保留在工作区；<code>--hard</code> 连工作区一起抹掉</td>
+        </tr>
+        <tr>
+          <td><strong>4. 已经 <code>git push</code> 到公共分支</strong></td>
+          <td><code>git revert &lt;commit-hash&gt;</code></td>
+          <td><strong>不回退指针、不改历史</strong>，而是新增一条“反向抵消改动”的新提交，安全推上远端不坑队友</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 04.2 · Stash 暂存现场与 Reflog 时光机 -->
+<div class="wb-card" id="undo-stash-reflog" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.2 · 现场保存与时光机：git stash 临时挂起与 git reflog 误操作急救</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.2 临时切分支用 <code>stash</code>，误删抢救靠 <code>reflog</code></h3>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> git stash · 临时把写到一半的现场存进抽屉</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-stash', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-stash"><code><span class="c-cm"># 1. 把当前工作区与暂存区的修改打包存起来（-u 连新建的未跟踪文件也一起存）</span>
+<span class="c-fn">git</span> <span class="c-kw">stash push</span> <span class="c-flag">-u -m</span> <span class="c-str">"wip: 订单分页未写完"</span>
+
+<span class="c-cm"># 2. 查看抽屉里存了几份现场</span>
+<span class="c-fn">git</span> <span class="c-kw">stash list</span>
+
+<span class="c-cm"># 3. 恢复最近一次现场并顺便从抽屉里删掉该记录</span>
+<span class="c-fn">git</span> <span class="c-kw">stash pop</span>
+
+<span class="c-cm"># 4. 只恢复某一条但不删除抽屉里的备份（适合多个分支都想试用）</span>
+<span class="c-fn">git</span> <span class="c-kw">stash apply</span> stash@{1}</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> git reflog · 找回被 reset --hard 或误删的提交</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-reflog', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-reflog"><code><span class="c-cm"># 场景：不小心敲了 git reset --hard HEAD~3 或强删了还没合并的分支</span>
+
+<span class="c-cm"># 1. 查看本地 HEAD 指针近期的每一次移动轨迹（默认保留 30~90 天）</span>
+<span class="c-fn">git</span> <span class="c-kw">reflog</span>
+<span class="c-cm"># 输出示例：</span>
+<span class="c-cm"># 7a8b9c0 HEAD@{0}: reset: moving to HEAD~3</span>
+<span class="c-cm"># f1e2d3c HEAD@{1}: commit: feat: 完成核心支付回调</span>
+
+<span class="c-cm"># 2. 直接用误操作前的哈希 f1e2d3c 恢复（或在此处新建一个抢救分支）</span>
+<span class="c-fn">git</span> <span class="c-kw">switch</span> <span class="c-flag">-c</span> rescue/pay f1e2d3c
+<span class="c-cm"># 或者直接把当前分支指针指回去：</span>
+<span class="c-fn">git</span> <span class="c-kw">reset</span> <span class="c-flag">--hard</span> f1e2d3c</code></pre>
+    </div>
+  </div>
+
+  <div class="plop-callout warn" style="margin-top:14px; margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> Reflog 的恢复边界：</strong>只要代码<strong>曾经 <code>git commit</code> 过</strong>（或者至少 <code>git stash</code> 过），且相关的 <code>reflog</code> 记录与对象<strong>尚未过期被 <code>gc</code> 清理</strong>，通常可以找回。默认 <code>reflog</code> 保留配置一般为 30～90 天，但这并不是绝对的恢复保证；如果是写了一整天但从来没 <code>add / commit</code> 过的文件，被 <code>git restore .</code> 或 <code>reset --hard</code> 清空后，Git 无法恢复，只能依赖编辑器本地历史（如 VS Code Timeline）。
+  </div>
+</div>
+
+<!-- 04.3 · 章末即时场景题 -->
+<div class="wb-card" id="undo-quiz" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <h4 id="quiz-04" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小周想撤销本地最新一次 <code>commit</code>，但希望刚刚写好的代码还完好留在工作区里让他继续修改，该加哪个参数？</span></summary>
+    <div class="drawer-body">
+      <p>使用 <code>git reset --soft HEAD~1</code>（保留修改在暂存区）或 <code>git reset HEAD~1</code>（即默认的 <code>--mixed</code>，保留修改在工作区）。千万别加 <code>--hard</code>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 新建了一个工具类文件 <code>utils/date.ts</code>，还没来得及 <code>git add</code>，执行 <code>git stash</code> 后切到别的分支，为什么发现 <code>utils/date.ts</code> 还裸露在工作区里？</span></summary>
+    <div class="drawer-body">
+      <p>默认的 <code>git stash</code> 只会暂存<strong>已被 Git 跟踪（Tracked）</strong>的文件修改，忽略新建的未跟踪（Untracked）文件。加上 <code>-u</code>（<code>--include-untracked</code>）参数，写成 <code>git stash push -u -m "..."</code> 即可把新建文件一并暂存。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 已经 <code>push</code> 到 <code>main</code> 的提交 <code>a1b2c3</code> 引入了一个线上问题，用 <code>git reset --hard a1b2c3~1</code> 再强推好，还是用 <code>git revert a1b2c3</code> 好？</span></summary>
+    <div class="drawer-body">
+      <p><strong>必须用 <code>git revert a1b2c3</code>。</strong><code>revert</code> 会生成一条新提交来精准抵消 <code>a1b2c3</code> 的改动，历史只增不减，所有人正常 <code>git pull</code> 即可同步，不会触发任何历史分叉或分支保护拦截。</p>
+    </div>
+  </details>
+</div>

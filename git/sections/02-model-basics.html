@@ -1,0 +1,208 @@
+<!-- ====================================================================
+     PART 02: 底层心智模型与基本功 · 三棵树、四类对象、HEAD 指针与精准提交
+     ==================================================================== -->
+<div class="wb-sec-header" id="model-basics" style="background:var(--plop-mint);">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">底层心智模型与基本功：三棵树、四类对象、HEAD 指针与精准提交</span>
+  <span class="plop-tag periwinkle">3 TREES · 4 OBJECTS · HEAD POINTER · GIT ADD -P · AMEND</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>建立代替死记硬背的「快照 + 指针」底层心智模型，搞懂为什么建分支只需一瞬间、<code>HEAD</code> 指向谁，以及如何用 <code>git diff</code>、<code>git add -p</code> 和 <code>--amend</code> 写出干净克制的提交。
+</div>
+
+<!-- 02.1 · 轻量原理：四类对象与分支/HEAD指针 -->
+<div class="wb-card" id="model-objects" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 02.1 · 轻量底层原理：为什么 Git 不需要单独背原理也能懂——四类对象与指针图解</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 02.1 一次讲透 Git 的“快照 + 指针”本质</h3>
+
+  <p>
+    很多传统版本工具按“每次改动了哪几行差异（Diff）”存历史，而 Git 每次 <code>git commit</code> 存的是一张<strong>完整的目录快照</strong>（没改动的文件直接复用旧引用，并不重复占空间）。整套 `.git/objects/` 数据库其实只有 <strong>4 种不可变对象</strong>，靠 40 位十六进制 <strong>SHA-1（Secure Hash Algorithm 1，安全散列算法）</strong> 哈希值唯一寻址：
+  </p>
+
+  <ul>
+    <li><strong><code>blob</code>（二进制大对象）</strong>：只存单个文件的内容本身，连文件名都不存（所以两个内容完全相同的文件哪怕名字不同，在 Git 里也只存一份 <code>blob</code>）。</li>
+    <li><strong><code>tree</code>（目录树对象）</strong>：记录一层文件夹里的“文件名 + 权限 + 指向 <code>blob</code> 或子 <code>tree</code> 的哈希”。</li>
+    <li><strong><code>commit</code>（提交对象）</strong>：指向顶层根 <code>tree</code> 的快照、指向上一个父提交（<code>parent</code>）的哈希、外加作者、时间戳和提交说明。</li>
+    <li><strong><code>tag</code>（附注标签对象）</strong>：给某个重要里程碑提交（如 <code>v1.0.0</code>）贴上带说明与签名的永久标签。</li>
+  </ul>
+
+  <p>
+    理解了这层结构，分支的秘密就彻底透明了：<strong>一个分支（如 <code>main</code>、<code>feat/pay</code>）不是项目文件夹拷贝，而是一个轻量引用</strong>（在 SHA-1 仓库的松散引用里通常是一个写着 40 位提交哈希的 41 字节文本文件，或被打包进 <code>.git/packed-refs</code>）。创建新分支只需新增一条引用；而切换分支（<code>git switch</code>）除了移动 <code>HEAD</code> 指针外，还要更新暂存区并将工作区检出成目标分支的快照，开销取决于两个分支间变化的文件数量。<strong><code>HEAD</code></strong> 通常是指向“当前所在分支名”的二级指针；如果让 <code>HEAD</code> 直接指向某个孤立的 <code>commit</code> 哈希，就进入常说的 <strong>游离头指针（<code>detached HEAD</code>）</strong> 状态。
+  </p>
+
+  <!-- Editorial SVG: Git Object Graph & Pointers -->
+  <figure style="margin:14px 0;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 860 278" style="width:100%; min-width:800px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="git-obj-title git-obj-desc">
+        <title id="git-obj-title">Git 提交对象链、Tree/Blob 快照与分支/HEAD 指针结构图</title>
+        <desc id="git-obj-desc">HEAD 指针指向 main 分支指针，main 和 feat/pay 分支指针分别指向各自最新的 commit 对象；commit 对象指向上一个父 commit，同时指向对应时刻的根 tree 对象和文件 blob 对象。</desc>
+        <defs>
+          <marker id="git-obj-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="git-obj-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="git-obj-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Connectors (drawn BEFORE boxes) -->
+        <!-- HEAD (116,52) -> main (240,52) -->
+        <line x1="116" y1="52" x2="240" y2="52" stroke="#bf4520" stroke-width="1.8" marker-end="url(#git-obj-arr-accent)"/>
+        <!-- main (304,72) -> Commit C2 (304,116) -->
+        <line x1="304" y1="72" x2="304" y2="116" stroke="#2e5aa8" stroke-width="1.5" marker-end="url(#git-obj-arr-link)"/>
+        <!-- feat/pay (524,72) -> Commit C3 (524,116) -->
+        <line x1="524" y1="72" x2="524" y2="116" stroke="#2e5aa8" stroke-width="1.5" marker-end="url(#git-obj-arr-link)"/>
+
+        <!-- Parent chain: C2 (244,142) -> C1 (160,142) -->
+        <line x1="244" y1="142" x2="160" y2="142" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#git-obj-arr-muted)"/>
+        <rect x="178" y="122" width="48" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="202" y="132" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#4f5d75">parent</text>
+
+        <!-- Parent chain: C3 (464,142) -> C2 (364,142) -->
+        <line x1="464" y1="142" x2="364" y2="142" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#git-obj-arr-muted)"/>
+        <rect x="390" y="122" width="48" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="414" y="132" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#4f5d75">parent</text>
+
+        <!-- Commit C2 (304,168) -> Tree T2 (304,204) -->
+        <line x1="304" y1="168" x2="304" y2="204" stroke="#4f5d75" stroke-width="1.3" marker-end="url(#git-obj-arr-muted)"/>
+        <!-- Tree T2 (374,228) -> Blob 1 (440,228) -->
+        <line x1="374" y1="228" x2="440" y2="228" stroke="#4f5d75" stroke-width="1.3" marker-end="url(#git-obj-arr-muted)"/>
+        <!-- Tree T2 bottom-right or side -> Blob 2 (620,228) routed along y=258 -->
+        <path d="M 350,252 V 262 Q 350,266 358,266 H 682 Q 690,266 690,258 V 252" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#git-obj-arr-muted)"/>
+        <rect x="466" y="258" width="116" height="14" rx="2" fill="#FFFDF7"/>
+        <text x="524" y="268" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="9.5" fill="#4f5d75">未改动文件直接复用旧 Blob</text>
+
+        <!-- Pointer: HEAD -->
+        <rect x="28" y="32" width="88" height="40" rx="6" fill="rgba(191,69,32,0.1)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="72" y="56" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="12" font-weight="700" fill="#bf4520">HEAD</text>
+
+        <!-- Pointer: main -->
+        <rect x="240" y="32" width="128" height="40" rx="6" fill="rgba(46,90,168,0.08)" stroke="#2e5aa8" stroke-width="1.5"/>
+        <text x="304" y="50" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="11.5" font-weight="700" fill="#2e5aa8">main</text>
+        <text x="304" y="65" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="9.5" fill="#4f5d75">轻量分支引用</text>
+
+        <!-- Pointer: feat/pay -->
+        <rect x="460" y="32" width="128" height="40" rx="6" fill="rgba(46,90,168,0.08)" stroke="#2e5aa8" stroke-width="1.5"/>
+        <text x="524" y="50" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="11.5" font-weight="700" fill="#2e5aa8">feat/pay</text>
+        <text x="524" y="65" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="9.5" fill="#4f5d75">轻量分支引用</text>
+
+        <!-- Commit C1 -->
+        <rect x="32" y="116" width="128" height="52" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="96" y="138" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="11" font-weight="700" fill="#2d3142">commit a1b2c3</text>
+        <text x="96" y="156" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#4f5d75">init repo</text>
+
+        <!-- Commit C2 (Focal) -->
+        <rect x="244" y="116" width="120" height="52" rx="6" fill="#FFFDF7"/>
+        <rect x="244" y="116" width="120" height="52" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.7"/>
+        <text x="304" y="138" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="11" font-weight="700" fill="#bf4520">commit d4e5f6</text>
+        <text x="304" y="156" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#2d3142">当前所在快照</text>
+
+        <!-- Commit C3 -->
+        <rect x="464" y="116" width="120" height="52" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="524" y="138" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="11" font-weight="700" fill="#2d3142">commit 7a8b9c</text>
+        <text x="524" y="156" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#4f5d75">feat: 支付接口</text>
+
+        <!-- Tree T2 -->
+        <rect x="234" y="204" width="140" height="48" rx="6" fill="#FFFFFF" stroke="#5a6580" stroke-width="1.3"/>
+        <text x="304" y="224" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="10.5" font-weight="700" fill="#2d3142">tree 90ab12</text>
+        <text x="304" y="242" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10" fill="#4f5d75">目录结构清单</text>
+
+        <!-- Blob 1 -->
+        <rect x="440" y="204" width="150" height="48" rx="6" fill="#FFFFFF" stroke="#5a6580" stroke-width="1.2"/>
+        <text x="515" y="224" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="10.5" font-weight="600" fill="#2d3142">blob 34cd56</text>
+        <text x="515" y="242" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" fill="#4f5d75">main.go (新内容)</text>
+
+        <!-- Blob 2 -->
+        <rect x="616" y="204" width="150" height="48" rx="6" fill="#FFFFFF" stroke="#5a6580" stroke-width="1.2"/>
+        <text x="691" y="224" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="10.5" font-weight="600" fill="#2d3142">blob 78ef90</text>
+        <text x="691" y="242" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" fill="#4f5d75">README.md (复用)</text>
+
+        <!-- Side Note Card -->
+        <rect x="628" y="32" width="208" height="136" rx="6" fill="rgba(45,49,66,0.04)" stroke="rgba(45,49,66,0.18)" stroke-width="1"/>
+        <text x="732" y="56" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2d3142">指针模型带来的 3 个直觉</text>
+        <text x="642" y="82" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11" fill="#4f5d75">1. 建分支只需新增引用，不拷贝源码</text>
+        <text x="642" y="106" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11" fill="#4f5d75">2. 历史 commit 只读不可改，</text>
+        <text x="642" y="122" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11" fill="#4f5d75">   amend/rebase 实为新建 commit</text>
+        <text x="642" y="148" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11" fill="#bf4520">3. 删分支只删指针，对象仍在库中</text>
+      </svg>
+    </div>
+  </figure>
+</div>
+
+<!-- 02.2 · diff、add -p 局部暂存与 amend -->
+<div class="wb-card" id="model-daily" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 02.2 · 日常高频基本功：git diff 三种视角、add -p 局部暂存与 amend 修正</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 02.2 精确控制“每次提交放进去什么”</h3>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> diff 视角与局部暂存常用命令</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-diff', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-diff"><code><span class="c-cm"># 1. 查看「工作区」与「暂存区」的差异（还没 add 的改动）</span>
+<span class="c-fn">git</span> <span class="c-kw">diff</span>
+
+<span class="c-cm"># 2. 查看「暂存区」与「最近一次提交 HEAD」的差异（即将 commit 的内容）</span>
+<span class="c-fn">git</span> <span class="c-kw">diff</span> <span class="c-flag">--staged</span>
+
+<span class="c-cm"># 3. 交互式按代码块（Hunk）局部暂存：</span>
+<span class="c-cm">#    同一个文件既改了 Bug 又加了临时调试日志，只把 Bug 修复放进暂存区</span>
+<span class="c-fn">git</span> <span class="c-kw">add</span> <span class="c-flag">-p</span>
+<span class="c-cm">#    提示交互按键：y=暂存此块, n=跳过此块, s=拆成更小块, q=退出</span>
+
+<span class="c-cm"># 4. 刚 commit 完发现漏了一个小文件，或提交信息写错别字（仅限未 push 前）：</span>
+<span class="c-fn">git</span> <span class="c-kw">add</span> forgotten.go
+<span class="c-fn">git</span> <span class="c-kw">commit</span> <span class="c-flag">--amend --no-edit</span>   <span class="c-cm"># 合并进上一次提交，沿用原提交说明</span>
+<span class="c-fn">git</span> <span class="c-kw">commit</span> <span class="c-flag">--amend</span> <span class="c-flag">-m</span> <span class="c-str">"fix: correct typo"</span></code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 高效查阅提交历史与单次改动明细</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-log', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-git-log"><code><span class="c-cm"># 1. 图形化单行查看最近 15 条分支演进</span>
+<span class="c-fn">git</span> <span class="c-kw">log</span> <span class="c-flag">--oneline --graph --decorate -n 15</span>
+
+<span class="c-cm"># 2. 查看某一个提交到底改了哪些文件及具体行</span>
+<span class="c-fn">git</span> <span class="c-kw">show</span> d4e5f6
+
+<span class="c-cm"># 3. 按提交说明关键词搜索历史记录</span>
+<span class="c-fn">git</span> <span class="c-kw">log</span> <span class="c-flag">--grep</span>=<span class="c-str">"timeout"</span> <span class="c-flag">--oneline</span>
+
+<span class="c-cm"># 4. 按代码内容变更搜历史（找出哪次提交加过/删过某段代码）</span>
+<span class="c-fn">git</span> <span class="c-kw">log</span> <span class="c-flag">-S</span> <span class="c-str">"MaxIdleConns"</span> <span class="c-flag">--oneline</span></code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 02.3 · 章末即时场景题 -->
+<div class="wb-card" id="model-quiz" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <h4 id="quiz-02" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小陈已经执行了 <code>git add app.js</code>，此时再敲 <code>git diff</code> 为什么屏幕一片空白，什么都看不到？</span></summary>
+    <div class="drawer-body">
+      <p>不带参数的 <code>git diff</code> 只比较<strong>工作区与暂存区</strong>的差异。执行完 <code>git add</code> 后，工作区和暂存区内容已经完全一致，因此输出为空。要查看暂存区准备提交的内容与 <code>HEAD</code> 的差异，应敲 <code>git diff --staged</code>（或 <code>--cached</code>）。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 已经把上一次提交 <code>git push</code> 推到团队共享分支后，还能顺手用 <code>git commit --amend</code> 改提交信息吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不建议。</strong><code>--amend</code> 的本质不是“原地修改”，而是生成了一个<strong>全新哈希值的新 commit</strong> 替换掉旧 commit。一旦推送到远端共享分支，改写历史会导致其他已经拉取过旧提交的同事下次推送或拉取时出现历史分叉冲突。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 一个文件里同时包含“修复登录超时”的正式代码和 5 行临时 <code>console.log</code>，如何只提交正式代码而保留调试日志在本地？</span></summary>
+    <div class="drawer-body">
+      <p>使用 <code>git add -p 文件名</code> 进入交互式分块暂存：对正式修复代码块按 <code>y</code> 放入暂存区，对调试日志代码块按 <code>n</code> 跳过（若混在同一块，先按 <code>s</code> 拆细），然后直接 <code>git commit</code> 即可。</p>
+    </div>
+  </details>
+</div>

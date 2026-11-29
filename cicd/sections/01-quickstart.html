@@ -1,0 +1,212 @@
+<!-- ====================================================================
+     PART 01: 快速跑起来 · 5 分钟跑通 GitHub Actions 门禁闭环与本地调试附录
+     ==================================================================== -->
+<div class="wb-sec-header" id="quickstart" style="background:var(--plop-periwinkle);">
+  <span class="wb-sec-num">01</span>
+  <span class="wb-sec-title">快速跑起来：5 分钟跑通 GitHub Actions 门禁闭环与本地调试附录</span>
+  <span class="plop-tag mint">FIRST WORKFLOW · YAML ANATOMY · BRANCH PROTECTION · ACT CLI</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>在项目根目录创建符合规范的 <code>.github/workflows/ci.yml</code>，读懂每一行配置的作用，5 分钟跑通后端（Go / Node.js）自动化单测与代码检查闭环，并把它绑定为 PR 强制合并门禁。
+</div>
+
+<!-- 01.1 · 5 分钟跑通首个自动化门禁 -->
+<div class="wb-card" id="qs-first-ci" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 01.1 · 最小可运行闭环：目录位置约定与 Go / Node.js 首份 CI 配置文件拆解</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 01.1 放对一个 YAML 文件，推送代码即刻自动触发验证</h3>
+
+  <p>
+    GitHub Actions 不需要额外部署服务器。只要在 Git 仓库根目录下新建固定路径 <strong><code>.github/workflows/ci.yml</code></strong>（采用 <strong>YAML，YAML Ain't Markup Language，以缩进表示层级的配置格式</strong>，注意严禁混用 Tab 制表符，统一使用 2 个空格缩进），推送到 GitHub 后就会自动在云端虚拟机里运行。下面分别给出 Go 与 Node.js 项目的基础门禁模板（任选一个；分别要求已有 <code>go.mod</code>，或 <code>package-lock.json</code> 以及可非交互执行的 <code>lint/test</code> 脚本）：
+  </p>
+
+  <p style="font-size:13px;">后续仅含 <code>jobs:</code>、<code>steps:</code> 或单个步骤的配置均为可合并片段，需要放入已有 Workflow 并配置受控触发事件；带完整 <code>on:</code> 的示例才是独立工作流。业务目录、镜像名、域名及脚本路径需替换成项目真实值。文中保留示例工具版本用于复现，实际采用时核对项目支持版本与 Action 运行环境要求。</p>
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> .github/workflows/ci.yml · Go 服务最小门禁</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-go-min', this)">复制配置</button>
+      </div>
+      <pre class="plop-code-pre" id="code-ci-go-min"><code><span class="c-kw">name</span>: Go CI
+
+<span class="c-cm"># 1. 触发时机：向 main 推送或向 main 发起 PR 时自动运行</span>
+<span class="c-kw">on</span>:
+  <span class="c-kw">push</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+  <span class="c-kw">pull_request</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+
+<span class="c-cm"># 2. 最小权限基线：默认仅授予仓库代码只读权限</span>
+<span class="c-kw">permissions</span>:
+  <span class="c-kw">contents</span>: read
+
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">test</span>:
+    <span class="c-cm"># 3. 运行环境：申请一台全新的托管 Ubuntu Linux 虚拟机</span>
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">timeout-minutes</span>: 10
+
+    <span class="c-kw">steps</span>:
+      <span class="c-cm"># 第 1 步：把当前仓库代码检出到虚拟机工作目录（默认浅克隆 depth=1）</span>
+      - <span class="c-kw">name</span>: Checkout repository
+        <span class="c-kw">uses</span>: actions/checkout@v4
+
+      <span class="c-cm"># 第 2 步：安装指定版本的 Go 工具链（自带基于 go.sum 的模块缓存）</span>
+      - <span class="c-kw">name</span>: Set up Go
+        <span class="c-kw">uses</span>: actions/setup-go@v5
+        <span class="c-kw">with</span>:
+          <span class="c-kw">go-version</span>: <span class="c-str">"1.23"</span>
+
+      <span class="c-cm"># 第 3 步：执行静态检查与并发竞态单元测试（任一命令非 0 退出即判红灯）</span>
+      - <span class="c-kw">name</span>: Vet and run unit tests
+        <span class="c-kw">run</span>: |
+          go vet ./...
+          go test -race -v ./...</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> .github/workflows/ci.yml · Node.js / TS 最小门禁</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-node-min', this)">复制配置</button>
+      </div>
+      <pre class="plop-code-pre" id="code-ci-node-min"><code><span class="c-kw">name</span>: Node CI
+
+<span class="c-kw">on</span>:
+  <span class="c-kw">push</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+  <span class="c-kw">pull_request</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+
+<span class="c-kw">permissions</span>:
+  <span class="c-kw">contents</span>: read
+
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">lint-and-test</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">timeout-minutes</span>: 10
+
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">name</span>: Checkout repository
+        <span class="c-kw">uses</span>: actions/checkout@v4
+
+      <span class="c-cm"># 安装 Node 22 LTS，并按 package-lock.json 自动缓存 npm 全局包缓存目录</span>
+      - <span class="c-kw">name</span>: Set up Node.js
+        <span class="c-kw">uses</span>: actions/setup-node@v4
+        <span class="c-kw">with</span>:
+          <span class="c-kw">node-version</span>: <span class="c-str">"22"</span>
+          <span class="c-kw">cache</span>: <span class="c-str">"npm"</span>
+
+      <span class="c-cm"># CI 环境务必用 npm ci 替代 npm install：严格锁定版本且不篡改 lock 文件</span>
+      - <span class="c-kw">name</span>: Install, lint and test
+        <span class="c-kw">run</span>: |
+          npm ci
+          npm run lint
+          npm test</code></pre>
+    </div>
+  </div>
+
+  <div class="plop-callout warn" style="margin-top:14px; margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 关键细节拆解：<code>uses:</code> 与 <code>run:</code> 有什么区别？为什么 Node 项目在 CI 里要用 <code>npm ci</code>？</strong><br>
+    • <strong><code>uses: owner/repo@ref</code></strong> 表示调用社区或官方封装好的复用插件（例如 <code>actions/checkout@v4</code> 帮你处理令牌拉代码与网络重试，子模块需显式开启 <code>submodules</code>，否则全新虚拟机里连你的代码都没有）；而 <strong><code>run:</code></strong> 直接在当前虚拟机的默认 Shell（Linux/macOS 未指定时通常为 <code>bash -e</code>，显式设 <code>shell: bash</code> 时还启用 <code>pipefail</code>）里执行终端命令。<br>
+    • <strong><code>npm ci</code>（Clean Install，洁净安装）</strong> 要求仓库必须存在 <code>package-lock.json</code>，一旦 <code>package.json</code> 与锁文件不一致会直接报错退出，避免在流水线里静默拉取未经测试的新版次级依赖（pnpm 对应写 <code>pnpm install --frozen-lockfile</code>，Yarn 对应写 <code>yarn install --frozen-lockfile</code>）。
+  </div>
+</div>
+
+<!-- 01.2 · 绑定 Git 分支保护闭环 -->
+<div class="wb-card" id="qs-branch-gate" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 01.2 · 门禁生效闭环：将流水线状态检查绑定到 Git 主干保护规则</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 01.2 让红灯真正拦住合并按钮：开启 Required Status Checks</h3>
+
+  <p>
+    光把 <code>ci.yml</code> 推上去还只算完成了“提示”——就算测试挂成红叉，拥有写权限的成员默认依然能强行点击 Merge 按钮合入代码。要让 CI 成为真正的硬性门禁，需配合 <a href="../git/index.html#ts-protect">Git 篇 07.1 分支保护</a> 完成以下三步：
+  </p>
+
+  <ol style="font-size:13.5px; line-height:1.78;">
+    <li>先把包含 <code>.github/workflows/ci.yml</code> 的提交推送到远端并<strong>成功跑完至少一次</strong>（代码平台只有见过该 Job 的上报名称，才会在后台下拉框里列出它）。</li>
+    <li>进入仓库 <strong>Settings → Rules → Rulesets（或 Branches → Branch protection rules）</strong>，针对 <code>main</code> 分支勾选 <strong>Require status checks to pass before merging（合并前必须通过状态检查）</strong>。</li>
+    <li>在搜索框中输入 YAML 里定义的 <strong>Job 名称</strong>（如上例中的 <code>test</code> 或 <code>lint-and-test</code>）添加为必过项，保存后任何单测报错的 PR 都无法合入主干。</li>
+  </ol>
+
+  <!-- 折叠附录：本地调试与多平台映射 -->
+  <details class="plop-drawer" style="margin-top:14px;">
+    <summary><span class="plop-drawer-title"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 折叠附录：不想每次改 YAML 都凑一堆测试提交？用 <code>act</code> 本地容器调试 &amp; 主流 CI 平台配置路径对照表</span></summary>
+    <div class="drawer-body">
+      <p style="margin-top:0;">
+        调试复杂流水线时，可以用开源工具 <strong><code>act</code></strong> 在本机 Docker 容器内直接模拟运行 <code>.github/workflows/*.yml</code>，确认语法与脚本跑通后再提交推送：
+      </p>
+      <div class="plop-code-box" style="margin-bottom:12px;">
+        <div class="plop-code-head">
+          <span>act_local_debug.sh · 本地利用 Docker 预演 GitHub Actions</span>
+          <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-act', this)">复制命令</button>
+        </div>
+        <pre class="plop-code-pre" id="code-ci-act"><code><span class="c-cm"># macOS 通过 Homebrew 安装（Linux/Windows 可下载二进制或用 GitHub CLI 扩展）</span>
+<span class="c-fn">brew</span> <span class="c-kw">install</span> act
+
+<span class="c-cm"># 1. 列出当前仓库所有 workflow 及依赖图（不实际运行）</span>
+<span class="c-fn">act</span> <span class="c-flag">-l</span>
+
+<span class="c-cm"># 2. 模拟 pull_request 事件在本地容器中试跑 test 任务（Apple Silicon Mac 建议加上架构参数）</span>
+<span class="c-fn">act</span> pull_request <span class="c-flag">-j</span> test <span class="c-flag">--container-architecture</span> linux/amd64</code></pre>
+      </div>
+
+      <div class="table-wrap">
+        <table class="plop-table">
+          <thead>
+            <tr>
+              <th>平台名称</th>
+              <th>仓库内流水线配置文件固定路径</th>
+              <th>官方 CLI 命令行排障工具</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>GitHub Actions</strong></td>
+              <td><code>.github/workflows/*.yml</code> 或 <code>*.yaml</code>（支持多个独立文件）</td>
+              <td><code>gh run list</code> / <code>gh run view --log-failed</code>（GitHub CLI）</td>
+            </tr>
+            <tr>
+              <td><strong>GitLab CI/CD</strong></td>
+              <td>仓库根目录 <code>.gitlab-ci.yml</code>（可通过 <code>include:</code> 拆分多文件）</td>
+              <td><code>glab ci status</code> / <code>glab ci trace</code>（GitLab CLI）</td>
+            </tr>
+            <tr>
+              <td><strong>Jenkins</strong></td>
+              <td>仓库根目录 <code>Jenkinsfile</code>（Declarative 或 Scripted Pipeline）</td>
+              <td>Jenkins Blue Ocean 面板 / REST API</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
+
+  <h4 id="quiz-01" style="margin:16px 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小林在仓库里新建了 <code>.github/workflow/ci.yml</code> 并推送到 <code>main</code>，打开 GitHub Actions 页面却一片空白、完全没有触发，最常见的原因是什么？</span></summary>
+    <div class="drawer-body">
+      <p><strong>目录名少写了一个字母 <code>s</code>。</strong>GitHub Actions 严格扫描复数目录名 <strong><code>.github/workflows/</code></strong>（注意末尾有 <code>s</code>），写成单数 <code>workflow</code> 会被当作普通业务文件完全忽略。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在一个 <code>run: |</code> 多行脚本块里写了三行命令，第一行测试命令其实报错了，如果想让第二行清理命令照常跑而不提前终止，为什么默认做不到？</span></summary>
+    <div class="drawer-body">
+      <p>Linux/macOS 未指定 Shell 时通常使用 <code>bash -e {0}</code>；显式设置 <code>shell: bash</code> 才使用 <code>bash --noprofile --norc -eo pipefail {0}</code>。普通命令失败通常会使脚本退出；但 <code>if</code> 条件、<code>&amp;&amp;</code> / <code>||</code> 等上下文有例外，不能把 <code>-e</code> 理解为任意非零退出都必然中止。需要无论成败都执行的收尾清理逻辑，应当拆成下一个独立 Step 并加上 <code>if: always()</code>（详见下一章 <a href="#em-dag">02.2</a>）。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 为什么要显式在每个 Job 上加上 <code>timeout-minutes: 10</code>，不写默认会跑多久才停？</span></summary>
+    <div class="drawer-body">
+      <p>如果不写 <code>timeout-minutes</code>，GitHub Actions 单个 Job 的默认超时上限长达 <strong>360 分钟（6 小时）</strong>。一旦单测里写出死锁、忘记关闭连接池或卡在交互式确认提示上，一次挂起就会白白烧掉 360 分钟免费并发额度并堵死后续排队任务，因此养成给常规 CI Job 设 <code>10 ~ 20</code> 分钟超时的习惯非常划算。</p>
+    </div>
+  </details>
+</div>

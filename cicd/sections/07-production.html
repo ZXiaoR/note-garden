@@ -1,0 +1,143 @@
+<!-- ====================================================================
+     PART 07: 上线前必须知道 · 自托管 Runner 安全、Action SHA 锁定、幂等与演进阶梯
+     ==================================================================== -->
+<div class="wb-sec-header" id="production" style="background:var(--plop-mint);">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">上线前必须知道：自托管 Runner 安全、Action SHA 锁定、幂等与演进阶梯</span>
+  <span class="plop-tag periwinkle">SELF-HOSTED RUNNER · DOCKER SOCKET · SHA PINNING · IDEMPOTENCY · GITOPS LADDER</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>规避自托管构建机的内网穿透、跨构建残留与容器逃逸风险，用完整提交哈希锁住第三方插件防供应链投毒，并看清团队从 1 人脚本到百人 Kubernetes + GitOps 的合理演进阶段与真实运维代价。
+</div>
+
+<!-- 07.1 · 自托管 Runner 的安全边界与清理运维 -->
+<div class="wb-card" id="prod-runner" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 07.1 · 构建机安全与运维：托管 vs 自托管 Runner 边界、Docker Socket 逃逸与磁盘防爆满</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 07.1 内网自建 Runner 必守的三道边界：禁挂公开仓、慎挂宿主机 Socket、定期清盘</h3>
+
+  <p>
+    当团队需要访问公司内网私有数据库/制品库、需要 32 核大内存机器编译 C++/Rust，或希望节省云端构建时长账单时，常会在内网服务器部署<strong>自托管执行器（Self-hosted Runner / GitLab Runner）</strong>。与云端“每次跑完直接销毁整台虚拟机”不同，常驻自托管机器必须防范三类生产隐患：
+  </p>
+
+  <ul>
+    <li><strong>公开仓库严禁直接挂载常规自托管 Runner</strong>：任何人都可以 Fork 你的公开仓库，改一行 <code>ci.yml</code> 提个 PR，命令就会直接跑在你内网的服务器里，顺手扫穿整个公司内网并植入持久化木马。</li>
+    <li><strong>常驻机器存在跨任务脏文件残留与环境变量污染</strong>：上一轮构建留在 <code>/tmp</code> 或全局 Docker 镜像缓存里的临时文件，下一轮还会留在同一台宿主机上。高安全要求场景推荐使用 <strong>ARC（Actions Runner Controller，基于 Kubernetes 的一次性临时 Pod 执行器，加上 <code>--ephemeral</code> 跑完单次 Job 即刻销毁）</strong>。</li>
+    <li><strong>容器内构建镜像时的 Docker Socket 逃逸风险</strong>：为了让容器化 Runner 能执行 <code>docker build</code>，很多教程直接把宿主机的 <code>-v /var/run/docker.sock:/var/run/docker.sock</code> 挂进构建容器——这等同于<strong>把宿主机的 <code>root</code> 最高控制权直接交给了流水线里的任意测试脚本</strong>（一行 <code>docker run -v /:/host --privileged alpine chroot /host</code> 即可接管整台物理机）。更稳妥的替代方案是使用隔离运行的 <strong>BuildKit Rootless 模式</strong>，或在独立临时虚拟机内运行 <strong>DinD（Docker-in-Docker，容器内运行独立 Docker 守护进程）</strong>。Rootless BuildKit 仍有后台服务；DinD 也可能需要特权，不能仅凭“套一层容器”保证隔离。原 <strong>GoogleContainerTools/kaniko</strong> 已于 2025-06-03 归档，不再作为新项目默认推荐。</li>
+    <li><strong>构建机磁盘爆满（<code>No space left on device</code>）</strong>：每天几十次构建留下的悬空镜像层与构建缓存很快会塞满几百 GB 硬盘。务必在自托管构建机上配置 <code>systemd</code> 定时任务（每日低峰期执行 <code>docker system prune -af --filter "until=72h"</code> 与 <code>docker builder prune -af --filter "until=72h"</code>）。</li>
+  </ul>
+</div>
+
+<!-- 07.2 · 第三方插件供应链防线与流水线幂等性 -->
+<div class="wb-card" id="prod-supply-chain" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.2 · 供应链防投毒与可靠性：第三方 Action 40 位 SHA 锁定、Dependabot 自动更新与幂等重试</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.2 为什么浮动版本标签 <code>@v3</code> 可能被篡改，以及如何写出支持随时点击 Re-run 的幂等流水线</h3>
+
+  <p>
+    Git 的标签（Tag，如 <code>@v3</code>）本质上是一个<strong>可变指针</strong>。现实开源界曾发生过知名第三方 Action 维护者账号被盗、攻击者将原有的 <code>v3</code> 标签强行移动到恶意窃密提交上的真实供应链攻击——所有写了 <code>uses: some-org/some-action@v3</code> 的下游项目在下一次运行 CI 时就会在不知情中把内存里的 Secrets 传给攻击者。
+  </p>
+
+  <div class="wb-grid-2">
+    <div>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 锁定完整 40 位 Commit SHA + Dependabot 自动保鲜</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-pin', this)">复制配置</button>
+      </div>
+      <pre class="plop-code-pre" id="code-prod-pin"><code><span class="c-cm"># 1. 在 workflows/*.yml 中对非官方第三方 Action 绑定不可变 40 位哈希（注释保留可读版本号）</span>
+- <span class="c-kw">name</span>: Detect changed paths
+  <span class="c-kw">uses</span>: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 <span class="c-cm"># v3.0.2</span>
+
+</code></pre>
+    </div>
+    <div class="plop-code-box" style="margin-top:12px;">
+      <div class="plop-code-head"><span>.github/dependabot.yml · 每周检查 Action 更新</span><button type="button" class="sticker-btn" onclick="copyText('code-prod-dependabot', this)">复制配置</button></div>
+      <pre class="plop-code-pre" id="code-prod-dependabot"><code><span class="c-cm"># 独立文件，不要粘进 workflow 的 steps 中</span>
+<span class="c-kw">version</span>: 2
+<span class="c-kw">updates</span>:
+  - <span class="c-kw">package-ecosystem</span>: <span class="c-str">"github-actions"</span>
+    <span class="c-kw">directory</span>: <span class="c-str">"/"</span>
+    <span class="c-kw">schedule</span>:
+      <span class="c-kw">interval</span>: <span class="c-str">"weekly"</span></code></pre>
+    </div>
+
+    </div>
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 流水线脚本「幂等可重跑」4 条自检准则</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.74; color:var(--plop-ink-text);">
+        <li><strong>网络抖动随时会点击「Re-run failed jobs」</strong>：所有部署脚本必须保证对同一个 Commit 重跑 3 次结果完全一致，不会因为第二次跑时报 <code>directory already exists</code>（用 <code>mkdir -p</code>）或 <code>container name conflict</code> 而挂掉。</li>
+        <li><strong>区分构建期与发布期职责</strong>：不要在每次重跑部署 Job 时重新按当前时间生成新版本号，应复用上游构建好的固定镜像 digest 制品。</li>
+        <li><strong>治理偶发抖动测试（Flaky Tests）</strong>：依赖当前秒级时间戳、固定本地端口或外部公网接口的单测会导致流水线“有时绿有时红”，拖垮团队对红灯门禁的敬畏心（一旦大家习惯闭眼狂点 Re-run，真 Bug 就会漏网）。</li>
+        <li><strong>设置构建产物与日志保留周期</strong>：按需调低非关键 Artifacts 的保留天数，避免堆积撑爆组织免费存储配额导致所有流水线停摆。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 07.3 · 团队规模演进阶梯与 GitOps 拆分代价 -->
+<div class="wb-card" id="prod-evolution" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 07.3 · 架构演进阶梯：从 1 人项目到百人多集群交付的四级演进路径与真实复杂度代价</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 07.3 交付体系按什么阶梯演进，过早上重型 GitOps 有什么真实代价</h3>
+
+  <div class="table-wrap" style="margin-bottom:16px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">演进阶段与规模</th>
+          <th style="width:28%">推荐交付组合</th>
+          <th style="width:26%">解决的核心痛点</th>
+          <th>何时升级 / 过早引入的真实代价</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>阶段 1：个人 / 原型验证</strong><br><span style="font-size:11px;">(1～2 人，单机)</span></td>
+          <td>GitHub Actions 跑 Lint + 单测 + Pages / 平台托管一键部署（Vercel / Railway）</td>
+          <td>零运维负担，10 分钟搭好质量护栏，专注验证业务功能</td>
+          <td>有自建有状态中间件与内网定制拓扑诉求时进入阶段 2</td>
+        </tr>
+        <tr>
+          <td><strong>阶段 2：初创与中小团队</strong><br><span style="font-size:11px;">(3～15 人，1～5 台云主机)</span></td>
+          <td><strong>托管 CI 编多阶段镜像推 GHCR/ACR + SSH 触发 Compose 容器重建与探活恢复（可能短暂中断）</strong>（场景 06.2 + 06.3）</td>
+          <td>消除本机打包差异，保留极简宿主机排障体验，几分钟内即可完成部署或回退</td>
+          <td>机器突破 10 台、SSH 逐台滚动耗时过长且需要自动扩缩容时进入阶段 3</td>
+        </tr>
+        <tr>
+          <td><strong>阶段 3：成长期微服务</strong><br><span style="font-size:11px;">(15～50 人，托管 K8s)</span></td>
+          <td>CI 产不可变镜像 + Environment 审批门禁 + OIDC 调托管 K8s Rolling / Canary 发布</td>
+          <td>标准化健康探针、多副本高可用、按环境严格隔离密钥与发版审计记录</td>
+          <td>多地域集群同步、合规要求禁止外部 CI 持有集群写凭证时进入阶段 4</td>
+        </tr>
+        <tr>
+          <td><strong>阶段 4：中大型云原生</strong><br><span style="font-size:11px;">(50+ 人，多集群 GitOps)</span></td>
+          <td><strong>应用源码仓（CI 编镜像）+ 独立基础设施配置仓（Helm/Kustomize）+ ArgoCD 集群内拉取同步</strong></td>
+          <td>配置仓每一次 Commit 就是线上集群的完整变更账本，回滚即 <code>git revert</code> 配置仓，外部零生产集群凭证</td>
+          <td><strong>真实拆分代价</strong>：双仓库联动提升新人理解门槛，每次发版需跨仓自动提 PR 改镜像号，排查“为什么还没生效”要同时看 CI 与 ArgoCD 两套面板——<strong>10 人以下团队切忌盲目照搬</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4 id="quiz-07" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 公司开源了一个工具库放到 GitHub Public 仓库，为了编译快一点，小陈把公司办公网机房里的一台自托管 Linux Runner 挂到了这个公开仓库上，这会引发什么严重后果？</span></summary>
+    <div class="drawer-body">
+      <p><strong>相当于向全互联网敞开了公司内网的远程代码执行（RCE）大门。</strong>任何陌生人只需 Fork 该公开仓、把 <code>.github/workflows/ci.yml</code> 改成反向 Shell 脚本并提一个 PR，内网 Runner 拉下来一执行，攻击者就立刻进到了公司办公内网。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 把第三方 Action 锁死成 40 位 SHA（如 <code>uses: foo/bar@de90cc6f...</code>）后，不会导致永远收不到安全漏洞修复更新吗？</span></summary>
+    <div class="drawer-body">
+      <p>配合仓库里的 <strong><code>.github/dependabot.yml</code>（或 Renovate）</strong> 即可两全其美：日常运行时完全免疫上游可变标签被恶意劫持，而每周 Dependabot 会自动扫描新版 Release 并向你的仓库提一个把旧 40 位 SHA 替换为新 40 位 SHA 的可见 PR，经团队审查合并后再安全升级。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 在阶段 4 的 GitOps（ArgoCD）模式下，运维同学登录线上 K8s 紧急敲了一条 <code>kubectl scale deployment shop-api --replicas=8</code> 临时扩容，如果配置仓里写的还是 <code>replicas: 3</code> 且开启了 Auto-Sync Self-Heal，会发生什么？</span></summary>
+    <div class="drawer-body">
+      <p><strong>ArgoCD 会检测到线上实际状态偏离了 Git 配置仓真值（OutOfSync），并在几秒内自动把副本数强行缩回 <code>3</code>。</strong>在 GitOps 体系下，Git 配置仓是唯一事实来源，除极端断网逃生需先挂起自动同步外，所有扩缩容与回滚变更都应通过提交 Git 配置仓完成。</p>
+    </div>
+  </details>
+</div>

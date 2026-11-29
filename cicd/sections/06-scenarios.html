@@ -1,0 +1,702 @@
+<!-- ====================================================================
+     PART 06: 常见业务场景实战 · 8 大真实测试、镜像推送、静态站与生产发布闭环
+     ==================================================================== -->
+<div class="wb-sec-header" id="scenarios" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">常见业务场景实战：8 大真实测试、镜像推送、静态站与生产发布闭环</span>
+  <span class="plop-tag tomato">SERVICE CONTAINERS · GHCR · COMPOSE DEPLOY · PAGES · RELEASE · MONOREPO · DB MIGRATE</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>拿来即用落地后端临时 MySQL+Redis 真实集成测试、Docker 多架构镜像推仓、云服务器 Compose 自动升级与探活回滚、GitHub Pages 自动部署、打 Tag 自动发 Release、Monorepo 增量触发与生产数据库安全迁移等 8 个核心交付场景。
+</div>
+
+<!-- 场景 1 & 2 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-service-db" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.1 · 真实数据库集成测试：拉起临时 MySQL 8.0 + Redis 7 容器跑 SQL 与缓存单测</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.1 用 <code>services:</code> 伴生容器告别纯 Mock 假绿灯</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与痛点</strong>：只用内存 Mock 跑单测测不出 MySQL 唯一索引冲突、SQL 语法方言或 Redis 过期脚本问题。<br>
+      <strong>设计方案</strong>：利用 Job 级 <code>services:</code> 声明临时伴生容器并配好健康检查（<code>--health-cmd</code>），Runner 会等 MySQL 真正可连接后再执行测试代码，跑完自动销毁。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:8px;">
+      <div class="plop-code-head">
+        <span>integration-test.yml · 伴生 MySQL + Redis</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-svc', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-svc"><code><span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">integration</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">services</span>:
+      <span class="c-kw">mysql</span>:
+        <span class="c-kw">image</span>: mysql:8.0
+        <span class="c-kw">env</span>:
+          <span class="c-kw">MYSQL_ROOT_PASSWORD</span>: testpass
+          <span class="c-kw">MYSQL_DATABASE</span>: shop_test
+        <span class="c-kw">ports</span>: [<span class="c-str">"3306:3306"</span>]
+        <span class="c-kw">options</span>: &gt;-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -ptestpass"
+          --health-interval=5s --health-timeout=3s --health-retries=10
+      <span class="c-kw">redis</span>:
+        <span class="c-kw">image</span>: redis:7-alpine
+        <span class="c-kw">ports</span>: [<span class="c-str">"6379:6379"</span>]
+        <span class="c-kw">options</span>: &gt;-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-retries=5
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v4
+      - <span class="c-kw">uses</span>: actions/setup-go@v5
+        <span class="c-kw">with</span>: { <span class="c-kw">go-version</span>: <span class="c-str">"1.23"</span> }
+      - <span class="c-kw">env</span>:
+          <span class="c-kw">TEST_DB_DSN</span>: <span class="c-str">"root:testpass@tcp(127.0.0.1:3306)/shop_test?parseTime=true"</span>
+          <span class="c-kw">TEST_REDIS_ADDR</span>: <span class="c-str">"127.0.0.1:6379"</span>
+        <span class="c-kw">run</span>: go test -race ./internal/repo/...</code></pre>
+    </div>
+    <p style="font-size:12.3px; color:var(--plop-ink-soft); margin:0;">
+      <strong>常见误区</strong>：漏写 <code>ports: ["3306:3306"]</code> 导致宿主机 Runner 上的测试进程连不上 <code>127.0.0.1:3306</code>；或漏写 <code>--health-cmd</code> 导致 MySQL 还在初始化数据字典时测试就抢跑报 <code>Connection refused</code>。
+    </p>
+  </div>
+
+  <div class="wb-card" id="sc-docker-ghcr" style="background:var(--plop-paper);">
+    <div class="washi-tape mint"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 06.2 · 容器镜像构建与推送：自动打 SHA 追溯标签并记录 digest，推入 GHCR / 私有仓库</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 06.2 多架构构建 + 自动元数据标签 + 零额外密码推 GHCR</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与设计</strong>：代码合入 <code>main</code> 后自动编译 <code>linux/amd64</code> 与 <code>linux/arm64</code> 双架构镜像，利用内置临时 <code>GITHUB_TOKEN</code> 直接推入仓库自带的 GHCR，无需手工创建个人 Token。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:8px;">
+      <div class="plop-code-head">
+        <span>docker-publish.yml · Buildx 缓存构建推仓</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-ghcr', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-ghcr"><code><span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">push-image</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">outputs</span>:
+      <span class="c-kw">image_ref</span>: ${{ steps.build.outputs.digest &amp;&amp; format('{0}@{1}', steps.image.outputs.name, steps.build.outputs.digest) || '' }}
+    <span class="c-kw">permissions</span>:
+      <span class="c-kw">contents</span>: read
+      <span class="c-kw">packages</span>: write  <span class="c-cm"># 允许内置 GITHUB_TOKEN 写入 GHCR</span>
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v4
+      - <span class="c-kw">uses</span>: docker/setup-qemu-action@v3
+      - <span class="c-kw">uses</span>: docker/setup-buildx-action@v3
+      - <span class="c-kw">uses</span>: docker/login-action@v3
+        <span class="c-kw">if</span>: github.event_name != 'pull_request'
+        <span class="c-kw">with</span>:
+          <span class="c-kw">registry</span>: ghcr.io
+          <span class="c-kw">username</span>: ${{ github.actor }}
+          <span class="c-kw">password</span>: ${{ secrets.GITHUB_TOKEN }}
+      - <span class="c-kw">id</span>: image
+        <span class="c-kw">env</span>:
+          <span class="c-kw">SOURCE_REPOSITORY</span>: ${{ github.repository }}
+        <span class="c-kw">run</span>: |
+          name="ghcr.io/$(printf '%s' "$SOURCE_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "name=$name" &gt;&gt; "$GITHUB_OUTPUT"
+      <span class="c-cm"># 自动生成 ghcr.io/org/repo:sha-xxxxxxx 与语义化标签</span>
+      - <span class="c-kw">id</span>: meta
+        <span class="c-kw">uses</span>: docker/metadata-action@v5
+        <span class="c-kw">with</span>:
+          <span class="c-kw">images</span>: ${{ steps.image.outputs.name }}
+          <span class="c-kw">tags</span>: |
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+      - <span class="c-kw">id</span>: build
+        <span class="c-kw">uses</span>: docker/build-push-action@v6
+        <span class="c-kw">with</span>:
+          <span class="c-kw">context</span>: .
+          <span class="c-kw">platforms</span>: linux/amd64,linux/arm64
+          <span class="c-kw">push</span>: ${{ github.event_name != 'pull_request' }}
+          <span class="c-kw">tags</span>: ${{ steps.meta.outputs.tags }}
+          <span class="c-kw">cache-from</span>: type=gha
+          <span class="c-kw">cache-to</span>: type=gha,mode=max</code></pre>
+    </div>
+    <p style="font-size:12.3px; color:var(--plop-ink-soft); margin:0;">
+      <strong>制品传递</strong>：该片段需放入受控触发的 Workflow；该 Job 已通过 <code>outputs.image_ref</code> 输出小写镜像名与构建 digest 组成的完整引用；下游用 <code>${{ needs.push-image.outputs.image_ref }}</code> 取得它，验收通过后将同一值传为下文的 <code>NEW_IMAGE_REF</code>，PR 验证不触发部署。跨服务器私有 GHCR 拉取认证须在部署机单独配置。<br>
+      <strong>关键配置</strong>：<code>push: ${{ github.event_name != 'pull_request' }}</code> 让 PR 阶段只验证 Dockerfile 能否编过而不污染远端镜像库；镜像名须全小写（若组织名含大写字母，<code>metadata-action</code> 会自动帮你转小写）。
+    </p>
+  </div>
+</div>
+
+<!-- 场景 3 & 4 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-compose-deploy" style="background:var(--plop-paper);">
+    <div class="washi-tape periwinkle"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.3 · 云服务器 Compose 自动部署：SSH 传递镜像 digest、健康探活与失败恢复</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.3 中小团队不上 K8s 也能做到的稳妥自动发布与一键回退</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与设计</strong>：对于 1～3 台云服务器的中小项目，没必要为了自动部署硬上 Kubernetes。在宿主机 <code>compose.yaml</code> 中为 <code>app</code> 配置 <code>image: ${IMAGE_REF}</code>，<code>.env</code> 保存当前已验收的完整 digest 引用。脚本备份配置后更新镜像，拉取、重建或探活失败时恢复旧配置并再次验证健康。单实例 Compose 重建会短暂中断服务，不提供原子切换或自动滚动发布。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:8px;">
+      <div class="plop-code-head">
+        <span>deploy_with_rollback.sh · Linux 宿主机更新与失败恢复（非原子切换）</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-compose', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-compose"><code>#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+# 前提：Linux + Bash + util-linux flock + Compose v2 + curl；部署账号已能拉取镜像。
+# app 使用 image: ${IMAGE_REF}，.env 恰有一行 IMAGE_REF=仓库@sha256:64位摘要。
+# 示例入口：NEW_IMAGE_REF='真实仓库@sha256:真实64位摘要' bash deploy_with_rollback.sh
+cd /opt/acme-shop
+: "${NEW_IMAGE_REF:?请传入上游构建且验收通过的完整镜像 digest 引用}"
+[[ "$NEW_IMAGE_REF" =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$ ]] || exit 1
+# 同一台机器上的人工与 CI 部署共用锁，避免配置备份互相覆盖。
+exec 9&gt;.deploy.lock
+flock -n 9 || { echo "已有部署运行，请稍后重试" &gt;&amp;2; exit 1; }
+# 在锁内校验并读取旧配置；.env 的 IMAGE_REF 必须与实际已部署版本一致。
+[[ -f .env &amp;&amp; $(grep -c '^IMAGE_REF=' .env) == 1 ]] || exit 1
+PREV_IMAGE_REF=$(sed -n 's/^IMAGE_REF=//p' .env)
+[[ "$PREV_IMAGE_REF" =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$ ]] || exit 1
+BACKUP=""
+CHANGED=0
+compose() { env -u IMAGE_REF docker compose --env-file .env "$@"; }
+healthy() {
+  for i in $(seq 1 15); do
+    if curl -fsS --connect-timeout 1 --max-time 2 http://127.0.0.1:8080/healthz &gt;/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+finish() {
+  local status=$?
+  trap - EXIT INT TERM
+  if (( status != 0 &amp;&amp; CHANGED == 1 )); then
+    echo "发布失败，恢复上一份配置并检查旧版健康" &gt;&amp;2
+    if cp -p "$BACKUP" .env &amp;&amp; compose up -d --no-deps app &amp;&amp; healthy; then
+      echo "旧版已恢复；本次发布仍记为失败" &gt;&amp;2
+    else
+      echo "[CRITICAL] 恢复失败，需要人工处理；保留备份 $BACKUP" &gt;&amp;2
+      exit 1
+    fi
+  fi
+  [[ -z "$BACKUP" ]] || rm -f "$BACKUP"
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+BACKUP=$(mktemp .env.rollback.XXXXXX)
+cp -p .env "$BACKUP"
+CHANGED=1
+sed -i "s|^IMAGE_REF=.*|IMAGE_REF=${NEW_IMAGE_REF}|" .env
+compose pull app
+compose up -d --no-deps app
+healthy
+# 正常结束由 EXIT 清理备份；任何上述非零退出都会进入失败恢复。
+echo "发布探活通过"</code></pre>
+    </div>
+    <p style="font-size:12.3px; color:var(--plop-ink-soft); margin:0;">
+      <strong>执行边界</strong>：本例需要已有健康版本，首次部署另行初始化。SIGKILL、断电或宿主机故障无法靠 Shell trap 恢复；同名业务探针还应校验版本，避免网关缓存或旧实例造成假通过。健康恢复不代表数据库与外部副作用被撤销。<br>
+      <strong>安全要点</strong>：使用专用部署账号并明确其实际权限：加入 <code>docker</code> 组或能任意访问 rootful Docker socket，仍等价于宿主机 root 级能力，不能只因账号名不是 root 就称为低权限。本章完整闭环采用 <strong>Rootless Docker + SSH 固定命令入口</strong>，限定可部署镜像仓库；运行时配置与脚本由管理员维护。Rootless 限制的是宿主机 root 权限，账号自身的数据与容器控制权仍需保护。详见 <a href="https://docs.docker.com/engine/install/linux-postinstall/" target="_blank" rel="noopener">Docker 权限说明</a>。SSH 使用 <code>StrictHostKeyChecking=yes</code> 并预置经独立渠道核验的主机公钥。
+    </p>
+    <p style="font-size:13px;"><a href="#sc-delivery-loop">继续看完整接线示例：预发验证、生产审批与 SSH 部署同一 digest。</a></p>
+  </div>
+
+  <div class="wb-card" id="sc-pages" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.4 · 前端静态站与文档库自动上线：零 Token 构建发布 GitHub Pages</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.4 不用维护 <code>gh-pages</code> 脏分支，官方 OIDC Action 直接托管静态产物</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与设计</strong>：无论是 Vite / Vue / React 打包出的前端静态站，还是像本知识库这样的纯静态手账站，以前都要靠脚本往 <code>gh-pages</code> 分支强推构建产物。现在在仓库 Settings → Pages 把 Source 切为 <strong>GitHub Actions</strong>，即可用官方无密钥流水线直接部署。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:8px;">
+      <div class="plop-code-head">
+        <span>deploy-pages.yml · 前端构建并安全发布 Pages</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-pages', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-pages"><code><span class="c-kw">on</span>:
+  <span class="c-kw">push</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+
+<span class="c-kw">permissions</span>:
+  <span class="c-kw">contents</span>: read
+  <span class="c-kw">pages</span>: write      <span class="c-cm"># 授予发布 Pages 权限</span>
+  <span class="c-kw">id-token</span>: write   <span class="c-cm"># 用于 Pages 部署来源身份核验</span>
+
+<span class="c-kw">concurrency</span>:
+  <span class="c-kw">group</span>: <span class="c-str">"pages"</span>
+  <span class="c-kw">cancel-in-progress</span>: false
+
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">build-and-deploy</span>:
+    <span class="c-kw">environment</span>:
+      <span class="c-kw">name</span>: github-pages
+      <span class="c-kw">url</span>: ${{ steps.deployment.outputs.page_url }}
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v4
+      - <span class="c-kw">uses</span>: actions/setup-node@v4
+        <span class="c-kw">with</span>: { <span class="c-kw">node-version</span>: <span class="c-str">"22"</span>, <span class="c-kw">cache</span>: <span class="c-str">"npm"</span> }
+      - <span class="c-kw">run</span>: npm ci &amp;&amp; npm run build
+      - <span class="c-kw">uses</span>: actions/configure-pages@v5
+      - <span class="c-kw">uses</span>: actions/upload-pages-artifact@v3
+        <span class="c-kw">with</span>: { <span class="c-kw">path</span>: <span class="c-str">"./dist"</span> }
+      - <span class="c-kw">id</span>: deployment
+        <span class="c-kw">uses</span>: actions/deploy-pages@v4</code></pre>
+    </div>
+    <p style="font-size:12.3px; color:var(--plop-ink-soft); margin:0;">
+      <strong>前端避坑</strong>：若站点挂载在子路径（如 <code>https://user.github.io/shop-admin/</code>），Vite 配置务必设好 <code>base: '/shop-admin/'</code>，否则首屏静态资源会请求根路径报 404（回顾 <a href="../browser/index.html">《浏览器篇》发版白屏</a>）。
+    </p>
+  </div>
+</div>
+
+
+<!-- 06.3 补全：把构建、环境验收、审批与 SSH 更新接成一条工作流 -->
+<div class="wb-card" id="sc-delivery-loop" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <h3>06.3 补全：构建一次 → 预发探活 → 生产审批 → 同一 digest 部署</h3>
+  <p>下面是一套 Go 服务的完整交付接线示例：<code>verify → push-image → deploy-staging → deploy-production</code>。根目录需已有 <code>go.mod</code>、<code>go.sum</code> 与可构建双架构镜像的 <code>Dockerfile</code>；应用监听容器内 <code>0.0.0.0:8080</code>，<code>/healthz</code> 就绪时返回 HTTP 200。仓库主干应保护工作流与部署脚本的修改。两套环境使用不同服务器与密钥，生产 Job 依赖预发成功，并始终消费 <code>push-image.outputs.image_ref</code>，不重新构建。不要同时启用前文独立推仓示例和本节主工作流，以免重复构建。</p>
+  <h4>先配好两套环境与服务器，再提交工作流</h4>
+  <ol style="font-size:13.2px; line-height:1.8;">
+    <li>在仓库 Settings → Environments <strong>提前创建</strong> <code>staging</code> 与 <code>production</code>，限制部署分支为 <code>main</code>。为 production 配 Required reviewers，启用禁止自我审批并按团队策略关闭管理员绕过。仅在 YAML 写 <code>environment</code> 不会自动创建审批规则；先确认当前仓库可见性和 GitHub 套餐支持必审人功能，不支持时需另接审批机制，不能声称本例已有人审门禁。</li>
+    <li>两套 Environment 各自配置 Variables：<code>DEPLOY_HOST</code>（DNS 名或 IPv4）、<code>DEPLOY_PORT</code>、<code>DEPLOY_USER</code>、<code>SMOKE_URL</code>（本环境 HTTPS 健康地址）；Secrets：<code>DEPLOY_SSH_KEY</code>、<code>DEPLOY_KNOWN_HOSTS</code>。私钥必须是本环境专用的非交互密钥；known_hosts 内容通过云控制台等独立渠道核验，非 22 端口使用 <code>[主机]:端口</code> 条目。不要在 CI 临时 ssh-keyscan 后直接信任。</li>
+    <li>管理员在两台 Linux 服务器配置 deployer 的 <strong>Rootless Docker</strong>、Compose v2、curl、flock；按 Rootless 官方说明配置用户服务及 linger，确保退出 SSH 后 daemon 仍可运行，socket 为 <code>/run/user/用户UID/docker.sock</code>。服务器必须能被托管 Runner 通过 SSH 访问；仅内网可达时另配受控网络或可信部署 Runner，不能把 SSH 暴露范围当作已配置。</li>
+    <li>为 deployer 预置本环境所需的私有 GHCR 拉取认证（例如仅有 <code>read:packages</code> 的专用凭据，并满足组织 SSO/包访问规则），由该 rootless 账号执行 docker login。CI 构建用的短期 <code>GITHUB_TOKEN</code> 不上传服务器。管理员安装下方固定入口与 <a href="#code-sc-compose">前文失败恢复脚本</a>，后者路径为 <code>/usr/local/libexec/acme-deploy-with-rollback.sh</code>；脚本由管理员持有，部署账号不可改，镜像不可挂载这些脚本或 Docker socket。</li>
+    <li>管理员准备 <code>/opt/acme-shop/compose.yaml</code>、仅本环境可读的 <code>app.env</code> 与 <code>.env</code>。<code>.env</code> 恰有一行 <code>IMAGE_REF=ghcr.io/真实仓库@sha256:真实64位摘要</code>，先完成一次已知健康版本的初始化；部署账号需要更新该文件并创建锁与备份的权限。配置 HTTPS 入口代理到本机 8080。管理员以可执行权限（如 <code>0755</code>）安装两个部署脚本，SSH 目录和 authorized_keys 分别设为 <code>0700</code> 与 <code>0600</code>。最后为 CI 公钥配置下方 forced-command（SSH 强制命令），禁止将它用作通用 Shell 登录。</li>
+  </ol>
+<div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 compose.yaml · 两套环境各维护一份</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-compose', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-compose"><code># /opt/acme-shop/compose.yaml；由管理员维护，不从 CI 上传覆盖。
+services:
+  app:
+    image: ${IMAGE_REF:?先初始化 .env 中的已知健康镜像 digest}
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:8080:8080'
+    env_file:
+      - app.env</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 acme-deploy-entry · 只接受指定仓库的 digest</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-entry', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-entry"><code>#!/usr/bin/env bash
+set -euo pipefail
+# 管理员安装为 /usr/local/libexec/acme-deploy-entry，禁止部署镜像修改此文件。
+# 把 acme/shop 换成真实仓库的小写路径；只接受一个精确 digest，不接受其他命令。
+ref=${SSH_ORIGINAL_COMMAND:-}
+[[ "$ref" =~ ^ghcr\.io/acme/shop@sha256:[a-f0-9]{64}$ ]] || exit 1
+export NEW_IMAGE_REF="$ref"
+# 显式连接当前账号的 rootless daemon；不连接宿主机 rootful socket。
+unset DOCKER_CONTEXT
+export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
+exec /usr/local/libexec/acme-deploy-with-rollback.sh</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 authorized_keys · 本环境 CI 公钥绑定固定入口</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-authorized-key', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-authorized-key"><code># 管理员写入 deployer 的 ~/.ssh/authorized_keys（整行，替换为本环境真实公钥）。
+restrict,command="/usr/local/libexec/acme-deploy-entry" ssh-ed25519 &lt;本环境CI公钥&gt; ci-deploy</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>.github/workflows/delivery.yml · 测试、构建、预发与生产晋升</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-main', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-main"><code>name: Shop delivery
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# 锁住整次交付，包含预发与生产审批等待；默认只保留一个最新等待项。
+# 其他修改同一生产环境的 Workflow 也必须使用同一个并发组。
+concurrency:
+  group: production
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: go vet ./... &amp;&amp; go test -race ./...
+  push-image:
+    needs: verify
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.build.outputs.digest &amp;&amp; format('{0}@{1}', steps.image.outputs.name, steps.build.outputs.digest) || '' }}
+    permissions:
+      contents: read
+      packages: write  # 允许内置 GITHUB_TOKEN 写入 GHCR
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push' &amp;&amp; github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        env:
+          SOURCE_REPOSITORY: ${{ github.repository }}
+        run: |
+          name="ghcr.io/$(printf '%s' "$SOURCE_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "name=$name" &gt;&gt; "$GITHUB_OUTPUT"
+      # 自动生成 ghcr.io/org/repo:sha-xxxxxxx 与语义化标签
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+  deploy-staging:
+    needs: push-image
+    uses: ./.github/workflows/deploy-compose.yml
+    with:
+      target: staging
+      image_ref: ${{ needs.push-image.outputs.image_ref }}
+  deploy-production:
+    needs: [push-image, deploy-staging]
+    uses: ./.github/workflows/deploy-compose.yml
+    with:
+      target: production
+      image_ref: ${{ needs.push-image.outputs.image_ref }}</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>.github/workflows/deploy-compose.yml · 共用部署步骤，环境凭据各自读取</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-reusable', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-reusable"><code>name: Deploy a tested Compose image
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      image_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: &gt;-
+      github.event_name == 'push' &amp;&amp; github.ref == 'refs/heads/main' &amp;&amp;
+      (inputs.target == 'staging' || inputs.target == 'production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Deploy exact digest using the environment's SSH credentials
+        shell: bash
+        env:
+          IMAGE_REF: ${{ inputs.image_ref }}
+          SSH_HOST: ${{ vars.DEPLOY_HOST }}
+          SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          SSH_USER: ${{ vars.DEPLOY_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash scripts/deploy-via-ssh.sh
+      - name: Smoke test the environment entry point
+        shell: bash
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+        run: |
+          : "${SMOKE_URL:?请为该 Environment 配置 HTTPS 健康检查地址}"
+          [[ "$SMOKE_URL" == https://* ]] || exit 1
+          curl -fsS --connect-timeout 3 --max-time 10 --retry 2 "$SMOKE_URL" &gt;/dev/null</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>scripts/deploy-via-ssh.sh · 主机认证、镜像校验与远端退出码</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-ssh', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-ssh"><code>#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+: "${IMAGE_REF:?缺少构建输出的镜像引用}"
+: "${SSH_HOST:?缺少目标主机}"
+: "${SSH_USER:?缺少部署账号}"
+: "${SSH_PRIVATE_KEY:?缺少本环境 SSH 私钥}"
+: "${SSH_KNOWN_HOSTS:?缺少已核验的主机公钥}"
+: "${RUNNER_TEMP:?此脚本用于 GitHub Actions Runner}"
+SSH_PORT=${SSH_PORT:-22}
+[[ "$IMAGE_REF" =~ ^ghcr\.io/[a-z0-9][a-z0-9./_-]*@sha256:[a-f0-9]{64}$ ]] || exit 1
+[[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
+[[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || exit 1
+[[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || exit 1
+(( 10#$SSH_PORT &gt;= 1 &amp;&amp; 10#$SSH_PORT &lt;= 65535 )) || exit 1
+SSH_PORT=$((10#$SSH_PORT))
+work=$(mktemp -d "$RUNNER_TEMP/deploy-ssh.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' "$SSH_PRIVATE_KEY" &gt; "$work/key"
+printf '%s\n' "$SSH_KNOWN_HOSTS" &gt; "$work/known_hosts"
+chmod 600 "$work/key" "$work/known_hosts"
+# CI 专用密钥需能非交互使用；不启用 ssh-agent 或转发。
+ssh-keygen -y -P '' -f "$work/key" &gt;/dev/null
+lookup=$SSH_HOST
+if [[ "$SSH_PORT" != 22 ]]; then lookup="[$SSH_HOST]:$SSH_PORT"; fi
+ssh-keygen -F "$lookup" -f "$work/known_hosts" &gt;/dev/null
+# SSH 远端命令只有已校验的镜像引用，服务器 forced-command 负责解释它。
+# 不传 shell 脚本、仓库写令牌或生产环境变量；远端失败码保留为 Step 失败。
+ssh -F /dev/null -T -i "$work/key" -p "$SSH_PORT" \
+  -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+  -o PasswordAuthentication=no -o StrictHostKeyChecking=yes \
+  -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+  -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  "$SSH_USER@$SSH_HOST" "$IMAGE_REF"</code></pre></div>
+  <p><strong>验收与失败处理：</strong>向 main 合入后应看到测试通过、镜像摘要输出、预发部署及 HTTPS 探活成功，随后 production 等待审批；未批准时生产 SSH Step 不启动，也拿不到该环境的 Secrets。批准后两套环境的 <code>.env</code> 应记录同一个 <code>image@sha256:…</code>，可由管理员结合容器实际镜像与 Registry manifest 核对。远端拉取、重建或本机探活失败时，前文脚本尝试恢复旧版并返回非零，流水线保持失败，不会继续晋升。</p>
+  <p><strong>范围与边界：</strong>HTTPS 冒烟失败会阻断生产晋升或使生产 Job 失败，但本例不会因此自动撤销已成功的远端更新；须先分辨入口、网络与应用故障，再用受控入口部署上个已验收 digest。健康探活不能代替业务端到端测试，项目应将必要的验收测试加在预发 Job 的 SSH 部署之后。取消或 SSH 中断不保证远端已经停止，重试前先核对服务器状态；本例不处理数据库迁移或跨服务器事务。整条工作流占用同一个 production 并发组，审批期间后续发布也会等待，默认仅保留最新等待项；历史工作流重跑也可能重新部署旧版，生产审批必须核对提交与摘要。</p>
+  <p style="font-size:12.5px;">依据：<a href="https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows" target="_blank" rel="noopener">可复用工作流与环境级 Secrets</a> · <a href="https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments" target="_blank" rel="noopener">Environment 审批与套餐范围</a> · <a href="https://docs.docker.com/engine/security/rootless/" target="_blank" rel="noopener">Rootless Docker 配置</a>。</p>
+</div>
+
+<!-- 场景 5 & 6 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-tag-release" style="background:var(--plop-paper);">
+    <div class="washi-tape mint"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 06.5 · 语义化标签自动发版：推送 v1.2.0 自动交叉编译三端二进制并生成 Release</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 06.5 打个 Git Tag 自动编出 Linux / macOS / Windows 安装包并附更新日志</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与避坑</strong>：开发 CLI 命令行工具或桌面端时，推送 <code>git tag v1.2.0 &amp;&amp; git push origin v1.2.0</code> 即自动打包多平台二进制与 SHA256 校验和。<br>
+      <strong>浅克隆注意事项</strong>：<code>actions/checkout@v4</code> 默认只拉最近 1 条提交（<code>fetch-depth: 1</code>），而生成与上一个版本之间的 Changelog 需要完整历史标签对比，因此<strong>必须显式设置 <code>fetch-depth: 0</code></strong>。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>release.yml · 监听 v* 标签自动交叉编译并发版</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-release', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-release"><code><span class="c-kw">on</span>:
+  <span class="c-kw">push</span>:
+    <span class="c-kw">tags</span>: [<span class="c-str">"v[0-9]+.[0-9]+.[0-9]+"</span>]
+
+<span class="c-kw">permissions</span>:
+  <span class="c-kw">contents</span>: write   <span class="c-cm"># 允许创建 GitHub Release 并上传附件</span>
+
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">release</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v4
+        <span class="c-kw">with</span>:
+          <span class="c-kw">fetch-depth</span>: 0  <span class="c-cm"># 拉取完整提交与历史 Tag，供计算变更日志</span>
+      - <span class="c-kw">uses</span>: actions/setup-go@v5
+        <span class="c-kw">with</span>: { <span class="c-kw">go-version</span>: <span class="c-str">"1.23"</span> }
+      - <span class="c-kw">name</span>: Build multi-platform binaries &amp; checksums
+        <span class="c-kw">run</span>: |
+          mkdir -p dist
+          GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o dist/cli-linux-amd64 ./cmd/cli
+          GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o dist/cli-darwin-arm64 ./cmd/cli
+          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o dist/cli-windows-amd64.exe ./cmd/cli
+          (cd dist &amp;&amp; sha256sum * &gt; checksums.txt)
+      - <span class="c-kw">name</span>: Publish GitHub Release
+        <span class="c-kw">env</span>:
+          <span class="c-kw">GH_TOKEN</span>: ${{ secrets.GITHUB_TOKEN }}
+        <span class="c-kw">run</span>: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes</code></pre>
+    </div>
+  </div>
+
+  <div class="wb-card" id="sc-monorepo" style="background:var(--plop-paper);">
+    <div class="washi-tape periwinkle"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 06.6 · Monorepo 单仓多包增量触发：只跑本次改动子目录的测试且不卡死 PR 门禁</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 06.6 前后端同仓时按变更目录精准调度，兼顾速度与必过门禁</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与设计</strong>：仓库同时包含 <code>apps/web/</code> 与 <code>services/order/</code>。用前置轻量 Job 检测本次 PR 碰了哪个目录，按需放行对应重任务；最后放一个轻量汇总门禁 Job <code>ci-gate</code> 作为分支保护唯一必过项，仅在路径检测成功且所需测试通过时放行；公共依赖、锁文件与工作流本身的改动也要纳入过滤规则，按项目真实依赖关系调整（呼应 <a href="#tc-triggers">03.1</a>）。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>monorepo-ci.yml · 变更检测 + 统一汇聚门禁</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-mono', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-mono"><code># 完整 PR 工作流；分支保护只绑定 ci-gate。
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+
+defaults:
+  run:
+    shell: bash
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+      order: ${{ steps.filter.outputs.order }}
+    steps:
+      - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+        id: filter
+        with:
+          filters: |
+            web:
+              - 'apps/web/**'
+              - 'packages/**'
+              - 'package*.json'
+              - '.github/workflows/**'
+            order:
+              - 'services/order/**'
+              - 'libs/**'
+              - 'go.work*'
+              - '.github/workflows/**'
+  test-web:
+    needs: changes
+    if: ${{ needs.changes.outputs.web == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      # 假设 apps/web 是独立 npm 项目并包含自己的 package-lock.json。
+      - run: npm --prefix apps/web ci &amp;&amp; npm --prefix apps/web test
+  test-order:
+    needs: changes
+    if: ${{ needs.changes.outputs.order == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.23', cache-dependency-path: services/order/go.sum}
+      - run: cd services/order &amp;&amp; go test ./...
+  ci-gate:
+    if: always()
+    needs: [changes, test-web, test-order]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful detection and all expected tests
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          # 检测失败、输出缺失、应跑测试被跳过或取消，都拒绝放行。
+          jq -e '
+            .changes.result == "success" and
+            (if .changes.outputs.web == "true" then .["test-web"].result == "success"
+             elif .changes.outputs.web == "false" then .["test-web"].result == "skipped"
+             else false end) and
+            (if .changes.outputs.order == "true" then .["test-order"].result == "success"
+             elif .changes.outputs.order == "false" then .["test-order"].result == "skipped"
+             else false end)
+          ' &lt;&lt;&lt; "$NEEDS_JSON"</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 场景 7 & 8 -->
+<div class="wb-grid-2" style="margin-bottom:18px;">
+  <div class="wb-card" id="sc-db-migrate" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.7 · 含数据库表结构变更的发布流水线：独立前置 Migration Job 与向后兼容原则</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.7 别让 10 个业务副本启动时一起抢着跑 <code>AutoMigrate</code></h3>
+    <p style="font-size:13.1px;">
+      <strong>常见事故</strong>：把 ORM 的自动建表/改表写在业务服务 <code>main()</code> 启动入口，滚动发布时 10 个新 Pod 同时连上生产库抢锁跑 DDL，轻则锁超时启动失败，重则把核心业务表锁死。<br>
+      <strong>正确编排顺序</strong>：将数据库迁移拆成部署流水线里的<strong>单实例前置步骤（<code>migrate</code> Job → 成功后才启动 <code>rollout-app</code> Job）</strong>，且每次提交只做<strong>向后兼容的增量 DDL（如新增可空列、加索引）</strong>；旧列删除需等待旧代码全部下线、数据回填与读写切换验证完成，且确认不再需要回滚到依赖旧列的版本后再安排。迁移工具的全局迁移锁与数据库 DDL 锁等待是不同层次，新增列或索引也可能阻塞业务。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>db-safe-release.yml · 先单点跑迁移，成功后再滚动更新应用</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-migrate', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-migrate"><code><span class="c-cm"># 同一生产环境的迁移与发布共用并发组；其他发布工作流也使用同一组名。</span>
+<span class="c-kw">concurrency</span>:
+  <span class="c-kw">group</span>: production
+  <span class="c-kw">cancel-in-progress</span>: false
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">db-migrate</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">environment</span>: production
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v4
+      <span class="c-cm"># 前提：迁移文件已在 PR 审查并在预发验证；本例没有自动危险 SQL 检查器。</span>
+      <span class="c-cm"># -lock-timeout 仅限制获取迁移协调锁的等待，不限制 DDL 元数据锁或语句执行时间。</span>
+      <span class="c-cm"># 数据库侧另配锁等待/语句超时；同环境的迁移与应用发布须整体串行，避免版本交错。</span>
+      - <span class="c-kw">name</span>: Run versioned SQL migrations (golang-migrate / Atlas)
+        <span class="c-kw">env</span>:
+          <span class="c-kw">DB_URL</span>: ${{ secrets.PROD_MIGRATE_DB_URL }}
+        <span class="c-kw">run</span>: |
+          docker run --rm -v "$PWD/migrations:/migrations" migrate/migrate:v4.18.1 \
+            -path=/migrations -database "$DB_URL" -lock-timeout 15 up
+
+  <span class="c-cm"># 编排示意：此 Job 的 echo 需替换为已验证的实际发布脚本。</span>
+  <span class="c-kw">rollout-app</span>:
+    <span class="c-kw">needs</span>: db-migrate  <span class="c-cm"># 迁移失败则直接熔断中止，绝不把新版代码推上线</span>
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">run</span>: echo "Rolling out application pods after schema expansion..."</code></pre>
+    </div>
+  </div>
+
+  <div class="wb-card" id="sc-cron-alert" style="background:var(--plop-paper);">
+    <div class="washi-tape pink"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-horn"></use></svg> 06.8 · 定时线上冒烟巡检与失败告警：Cron 拨测核心接口并推送飞书/企微 Webhook</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-horn"></use></svg> 06.8 低成本搭建外部黑盒巡检与流水线红灯即时群通知</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与设计</strong>：每隔 30 分钟从外部网络拨测一次线上核心下单查询接口与证书有效期，或者在主干 CI 变红时第一时间往研发群推送带直达日志链接的告警卡片，避免流水线挂了一整天没人看邮件。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>smoke-alert.yml · 定时黑盒拨测 + 失败发送 Webhook 卡片</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-alert', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-alert"><code><span class="c-kw">on</span>:
+  <span class="c-kw">schedule</span>:
+    - <span class="c-kw">cron</span>: <span class="c-str">"*/30 * * * *"</span>
+  <span class="c-kw">workflow_dispatch</span>:
+
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">smoke-check</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">timeout-minutes</span>: 5
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">name</span>: Probe production health endpoint
+        <span class="c-kw">run</span>: |
+          curl -fsS --max-time 8 --retry 2 https://shop.example.com/healthz
+
+      - <span class="c-kw">name</span>: Notify team chat on failure
+        <span class="c-kw">if</span>: failure()
+        <span class="c-kw">env</span>:
+          <span class="c-kw">WEBHOOK_URL</span>: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          <span class="c-kw">RUN_URL</span>: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        <span class="c-kw">run</span>: |
+          jq -n --arg url "$RUN_URL" \
+            '{msg_type:"text", content:{text:("[告警] 生产冒烟巡检失败，请立即排查: " + $url)}}' \
+          | curl -fsS -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK_URL"</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 本章即时自测 -->
+<div class="wb-card" style="background:var(--plop-sheet);">
+  <h4 id="quiz-06" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 在场景 06.5 打 Tag 发版流水线里，如果忘了给 <code>actions/checkout@v4</code> 配 <code>fetch-depth: 0</code>，运行 <code>git describe --tags --abbrev=0 HEAD^</code> 找上一个版本号时会报什么错？</span></summary>
+    <div class="drawer-body">
+      <p>会报错 <code>fatal: No names found, cannot describe anything</code> 或提示 <code>HEAD^</code> 不存在。因为默认 <code>fetch-depth: 1</code> 只拉取了当前最新这 1 个提交的孤立快照，本地 <code>.git</code> 里根本没有父提交链和历史 Tag 记录。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在场景 06.8 发送 Webhook JSON 消息体时，为什么用 <code>jq -n --arg ...</code> 构造 JSON，而不是直接手拼 <code>curl -d '{"text": "${{ ... }}"}'</code>？</span></summary>
+    <div class="drawer-body">
+      <p>一是为了<strong>安全防注入</strong>，二是为了<strong>防止提交说明里的双引号、换行符把 JSON 语法截断导致发送告警本身报 400 失败</strong>。用 <code>jq -n --arg</code> 会自动完成所有特殊字符的标准 JSON 转义。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 场景 06.7 里，如果新上线的代码 <code>v1.2</code> 出了业务逻辑 Bug 需要紧急回滚回 <code>v1.1</code>，刚才 <code>db-migrate</code> 已经给订单表新增了一个可空字段 <code>coupon_code VARCHAR(32) NULL</code>，回滚应用代码时必须马上同时回滚数据库删掉这一列吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>不需要，也不应该在紧急止血时执行 <code>DROP COLUMN</code>。</strong>正因为新增的是向后兼容的可空列（或带默认值的列），旧版 <code>v1.1</code> 的 <code>SELECT id, status FROM orders</code> 与 <code>INSERT</code> 只要明确写了列名，多出一列可空字段对 <code>v1.1</code> 完全透明无感，直接秒切回 <code>v1.1</code> 镜像即可恢复业务，同时保住了灰度期间已写入的新字段数据不丢失。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">4. 预发已经部署成功，但 production 一直显示等待审批；能把生产私钥改存到仓库级 Secrets，再在构建 Job 里 SSH 发布来绕过吗？</span></summary>
+    <div class="drawer-body"><p><strong>不能绕过已设计的生产门禁。</strong>本例的生产 Environment 在审批完成前不会启动部署 Job 或提供该环境的 Secrets。应确认审查人批准的是本次预发验收过的镜像 digest；生产继续使用同一个 <code>push-image.outputs.image_ref</code>。如果生产 HTTPS 冒烟失败，Job 会报错，但不能据此声称远端已自动回退，需核对实际运行状态（见 <a href="#sc-delivery-loop">完整部署闭环</a>）。</p></div>
+  </details>
+</div>

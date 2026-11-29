@@ -1,0 +1,216 @@
+<!-- ====================================================================
+     PART 05: 制品流转与发布策略 · 一次构建多处部署、蓝绿发布与金丝雀灰度对比
+     ==================================================================== -->
+<div class="wb-sec-header" id="artifacts-release" style="background:var(--plop-periwinkle);">
+  <span class="wb-sec-num">05</span>
+  <span class="wb-sec-title">制品流转与发布策略：一次构建多处部署、蓝绿发布与金丝雀灰度对比</span>
+  <span class="plop-tag mint">ARTIFACTS · BUILD ONCE DEPLOY ANYWHERE · ROLLING · BLUE-GREEN · CANARY</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清流水线临时中转产物（Artifacts）与长期制品仓库（Registry）的用途，践行「一次构建、多处部署」消除预发与生产不一致，并根据业务容忍度选对滚动更新、蓝绿发布或金丝雀灰度策略。
+</div>
+
+<!-- 05.1 · Artifacts 临时中转 vs 不可变制品库晋升 -->
+<div class="wb-card" id="ar-immutable" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 05.1 · 不可变制品原则：upload-artifact 跨任务中转与 Build Once, Deploy Anywhere</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 05.1 严禁预发编译一次、上生产又重新编译一次：部署同一个镜像 digest 标识的制品</h3>
+
+  <p>
+    在流水线中传递构建产物有两类不同生命周期的载体：
+  </p>
+  <ul>
+    <li><strong>工作流临时制品（<code>actions/upload-artifact@v4</code> / <code>download-artifact@v4</code>）</strong>：用于<strong>同一次流水线运行内部跨 Job 传文件</strong>（例如 <code>build</code> 任务编出前端 <code>dist/</code> 静态包上传，下游 <code>deploy-pages</code> 任务下载发布），或保存单测覆盖率报告、端到端失败截图供人工下载排障（建议设置 <code>retention-days: 7</code> 自动过期省存储配额）。</li>
+    <li><strong>持久化制品仓库（Container / Package Registry）</strong>：如 <strong>GHCR（GitHub Container Registry，GitHub 容器镜像仓库）</strong>、<strong>ACR（Alibaba Cloud Container Registry，阿里云容器镜像服务）</strong> 或私有 Harbor。生产交付遵循<strong>「Build Once, Deploy Anywhere（一次构建，到处部署）」</strong>设计原则：代码合入时只打包一次镜像，打上用于追溯源码的 Git SHA 标签（如 <code>sha-a1b2c3d</code>），并记录构建输出的镜像 digest（内容摘要，如 <code>sha256:…</code>），先拉到预发环境注入预发环境变量验收，验收通过后生产环境<strong>按 <code>image@sha256:…</code> 拉取预发验收过的同一个镜像</strong>注入生产环境变量启动——彻底杜绝“二次编译时上游某个未锁死的小依赖悄悄变了”以及覆盖式 <code>:latest</code> 标签无法精准回滚的问题。</li>
+  </ul>
+
+  <p><strong>标签与摘要的边界：</strong>SHA 标签和版本号标签都可以被覆盖；只有启用仓库不可变标签策略，才能约束标签更新。生产晋升应使用构建步骤输出的 digest，并保留对应镜像，避免同一源码重建或标签覆盖后部署到不同内容。多架构构建记录镜像索引 digest，由运行平台选择对应架构的子镜像。</p>
+
+  <div class="plop-code-box" style="margin-bottom:0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 同一次流水线跨 Job 传递前端产物（upload-artifact &amp; download-artifact v4）</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-artifact', this)">复制配置</button>
+    </div>
+    <pre class="plop-code-pre" id="code-ci-artifact"><code><span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">build-web</span>:
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v4
+      - <span class="c-kw">uses</span>: actions/setup-node@v4
+        <span class="c-kw">with</span>: { <span class="c-kw">node-version</span>: <span class="c-str">"22"</span>, <span class="c-kw">cache</span>: <span class="c-str">"npm"</span> }
+      - <span class="c-kw">run</span>: npm ci &amp;&amp; npm run build
+      - <span class="c-kw">name</span>: Upload static bundle
+        <span class="c-kw">uses</span>: actions/upload-artifact@v4
+        <span class="c-kw">with</span>:
+          <span class="c-kw">name</span>: web-dist
+          <span class="c-kw">path</span>: dist/
+          <span class="c-kw">if-no-files-found</span>: error
+          <span class="c-kw">retention-days</span>: 7
+
+  <span class="c-kw">e2e-verify</span>:
+    <span class="c-kw">needs</span>: build-web
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">steps</span>:
+      <span class="c-cm"># 在另一台全新 Runner 上直接拉回刚才编好的 dist/ 目录，无需重复编译</span>
+      - <span class="c-kw">uses</span>: actions/download-artifact@v4
+        <span class="c-kw">with</span>:
+          <span class="c-kw">name</span>: web-dist
+          <span class="c-kw">path</span>: dist/
+      - <span class="c-kw">run</span>: ls -la dist/</code></pre>
+  </div>
+</div>
+
+<!-- 05.2 · 四种生产发布策略对比图解 -->
+<div class="wb-card" id="ar-strategies" style="background:var(--plop-paper);">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 05.2 · 生产发布策略选型：停机重建、滚动更新、蓝绿切换与金丝雀灰度的流量演进与代价</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 05.2 四种发布策略怎么选，以及为什么线上新旧版本并存时接口与表结构必须向后兼容</h3>
+
+  <p>
+    把新镜像推上生产环境并非只有“全停再全启”一种做法。理解<strong>蓝绿发布（Blue-Green Deployment）</strong>与<strong>金丝雀发布（Canary Release，源于矿工用对瓦斯敏感的金丝雀提前探知矿井风险，即先放极小比例真实流量试水）</strong>的网关切流差异，能帮我们在服务器成本、爆炸半径与回滚速度之间做出清晰权衡：
+  </p>
+
+  <!-- Editorial SVG: Blue-Green vs Canary Traffic Switching -->
+  <figure style="margin:14px 0;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 880 264" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="cicd-deploy-title cicd-deploy-desc">
+        <title id="cicd-deploy-title">蓝绿发布一刀切流与金丝雀灰度按比例渐进放量架构对比图</title>
+        <desc id="cicd-deploy-desc">左侧蓝绿发布同时准备完整的旧版蓝组与新版绿组集群，预热探活后网关将100%流量瞬间切向绿组，蓝组0%热备随时秒级切回；右侧金丝雀灰度由网关将95%流量留在稳定池，仅分流5%真实流量进入新版灰度池观察错误率与延迟，逐步放大至100%。</desc>
+        <defs>
+          <marker id="cicd-dp-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="cicd-dp-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="cicd-dp-arr-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+        </defs>
+
+        <!-- Zone 1: Blue-Green -->
+        <rect x="20" y="24" width="404" height="180" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.20)" stroke-width="1"/>
+        <rect x="36" y="16" width="236" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="154" y="28" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" font-weight="600" fill="#5a6580">蓝绿发布 · Blue-Green（双套全量切换）</text>
+
+        <!-- Zone 2: Canary -->
+        <rect x="456" y="24" width="404" height="180" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.20)" stroke-width="1"/>
+        <rect x="472" y="16" width="232" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="588" y="28" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" font-weight="600" fill="#5a6580">金丝雀灰度 · Canary（小流量渐进验证）</text>
+
+        <!-- Connectors (drawn BEFORE boxes; fanned attach points >=12px apart) -->
+        <path d="M 148,108 H 176 Q 184,108 184,100 V 84 Q 184,76 192,76 H 220" fill="none" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#cicd-dp-arr-muted)"/>
+        <path d="M 148,132 H 176 Q 184,132 184,140 V 152 Q 184,160 192,160 H 220" fill="none" stroke="#bf4520" stroke-width="1.6" marker-end="url(#cicd-dp-arr-accent)"/>
+
+        <path d="M 584,108 H 612 Q 620,108 620,100 V 84 Q 620,76 628,76 H 656" fill="none" stroke="#2e5aa8" stroke-width="1.6" marker-end="url(#cicd-dp-arr-link)"/>
+        <path d="M 584,132 H 612 Q 620,132 620,140 V 152 Q 620,160 628,160 H 656" fill="none" stroke="#bf4520" stroke-width="1.6" marker-end="url(#cicd-dp-arr-accent)"/>
+
+        <!-- Left Nodes -->
+        <rect x="40" y="92" width="108" height="56" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="94" y="116" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2d3142">入口网关</text>
+        <text x="94" y="136" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#4f5d75">LB / Upstream</text>
+
+        <rect x="220" y="48" width="184" height="56" rx="6" fill="#FFFFFF" stroke="#5a6580" stroke-width="1.2"/>
+        <text x="312" y="72" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2d3142">Blue 旧集群 v1.1</text>
+        <text x="312" y="92" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#5a6580">0% 热备待命 · 秒级切回</text>
+
+        <rect x="220" y="132" width="184" height="56" rx="6" fill="#FFFDF7"/>
+        <rect x="220" y="132" width="184" height="56" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="312" y="156" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#bf4520">Green 新集群 v1.2</text>
+        <text x="312" y="176" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#bf4520">承接 100% 生产流量</text>
+
+        <!-- Right Nodes -->
+        <rect x="476" y="92" width="108" height="56" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="530" y="116" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2d3142">灰度路由</text>
+        <text x="530" y="136" text-anchor="middle" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" fill="#4f5d75">Weight / Header</text>
+
+        <rect x="656" y="48" width="184" height="56" rx="6" fill="rgba(46,90,168,0.06)" stroke="#2e5aa8" stroke-width="1.4"/>
+        <text x="748" y="72" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#2e5aa8">Stable 稳定池 v1.1</text>
+        <text x="748" y="92" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#4f5d75">承接 95% 常规流量</text>
+
+        <rect x="656" y="132" width="184" height="56" rx="6" fill="#FFFDF7"/>
+        <rect x="656" y="132" width="184" height="56" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="748" y="156" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700" fill="#bf4520">Canary 灰度池 v1.2</text>
+        <text x="748" y="176" text-anchor="middle" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="10.5" fill="#bf4520">5% → 25% → 100% 放量</text>
+
+        <!-- Bottom Legend Strip -->
+        <line x1="20" y1="220" x2="860" y2="220" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+        <line x1="24" y1="242" x2="52" y2="242" stroke="#bf4520" stroke-width="1.6"/>
+        <text x="60" y="246" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#4f5d75">新版 v1.2 实接流量</text>
+        <line x1="208" y1="242" x2="236" y2="242" stroke="#2e5aa8" stroke-width="1.6"/>
+        <text x="244" y="246" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#4f5d75">存量稳定池大盘流量</text>
+        <line x1="396" y1="242" x2="424" y2="242" stroke="#4f5d75" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <text x="432" y="246" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="11.5" fill="#4f5d75">0% 待命旧集群（观察期无异常后再回收释放）</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="table-wrap" style="margin-bottom:16px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:16%">发布策略</th>
+          <th style="width:24%">执行过程与用户体验</th>
+          <th style="width:18%">额外机器开销与回滚速度</th>
+          <th style="width:20%">新旧版本是否同时在线</th>
+          <th>最适合的场景</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>停机重建</strong><br><span style="font-size:11px;">(Recreate)</span></td>
+          <td>先杀光全部旧实例，再启动新实例；<strong>发布期间服务短暂中断</strong></td>
+          <td>零额外机器开销；回滚慢（需重拉旧镜像冷启动）</td>
+          <td>否（任意时刻只有 1 个版本）</td>
+          <td>内部后台工具、测试环境，或存在独占单写锁无法双实例并存的任务</td>
+        </tr>
+        <tr>
+          <td><strong>滚动更新</strong><br><span style="font-size:11px;">(Rolling Update)</span></td>
+          <td>起 1 个新副本就绪后摘掉 1 个旧副本，逐批交替直至全部换完；<strong>全程不断流</strong></td>
+          <td>仅需多出 1～2 个缓冲副本（<code>maxSurge</code>）；回滚需反向再滚一轮</td>
+          <td><strong>是</strong>（滚动窗口期内 <code>v1.1</code> 与 <code>v1.2</code> 同时处理请求）</td>
+          <td><strong>绝大多数无状态后端服务的默认首选</strong>（K8s Deployment 默认模式）</td>
+        </tr>
+        <tr>
+          <td><strong>蓝绿发布</strong><br><span style="font-size:11px;">(Blue-Green)</span></td>
+          <td>并排拉起一整套 100% 规模的新版绿组，自测通过后在负载均衡层<strong>瞬间把 100% 流量切过去</strong></td>
+          <td>发版窗口需<strong>双倍（2x）计算资源</strong>；<strong>回滚最快（秒级切回蓝组）</strong></td>
+          <td>切流瞬间无长周期混跑（长连接排水除外），但共享底层 DB</td>
+          <td>核心支付/结算系统、大版本架构升级等对回滚速度要求极高的场景</td>
+        </tr>
+        <tr>
+          <td><strong>金丝雀灰度</strong><br><span style="font-size:11px;">(Canary)</span></td>
+          <td>先切 1%～5% 流量（或按白名单用户 ID / 地域 Header）进新实例，对比监控无异常再阶梯放量</td>
+          <td>开销极低（初期只需 1～2 个灰度实例）；发现异常摘掉灰度权重即恢复</td>
+          <td><strong>是</strong>（灰度观察期可能持续数十分钟甚至数天）</td>
+          <td>高并发核心 ToC 业务、改动风险难在测试环境完全模拟的核心链路</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4 id="quiz-05" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 团队把所有生产环境容器都固定配置为拉取 <code>registry.example.com/shop-api:latest</code>，每次发版覆盖推送 <code>:latest</code>，线上突发严重 Bug 时会遇到什么麻烦？</span></summary>
+    <div class="drawer-body">
+      <p><strong>既看不清当前每台机器到底跑的是哪次代码，也无法可靠回滚到“上一个正常版本”。</strong>因为旧版镜像的 <code>:latest</code> 标签已经被覆盖掉了，翻日志也对应不上 Git 提交。正确做法是用版本号或 SHA 标签追溯源码，并记录每次验收通过的镜像 digest；回滚时把编排文件中的 <code>image@sha256:…</code> 改回已知健康的摘要。标签本身可被覆盖，不能仅凭标签名称保证内容不变。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 采用滚动更新或金丝雀发布时，小林在一次发版里把数据库 <code>orders</code> 表的字段 <code>total_price</code> 直接 <code>ALTER TABLE RENAME COLUMN</code> 改名成了 <code>pay_amount</code>，为什么刚发到一半线上就大面积报 500 错误？</span></summary>
+    <div class="drawer-body">
+      <p>因为滚动和灰度期间<strong>旧版代码 <code>v1.1</code> 与新版代码 <code>v1.2</code> 同时连着同一个生产数据库</strong>。表字段一旦直接改名，还没来得及下线的 <code>v1.1</code> 实例执行旧 SQL 查 <code>total_price</code> 立刻报 <code>Unknown column</code>；万一 <code>v1.2</code> 有 Bug 想切回 <code>v1.1</code> 连回滚的路都断了。线上平滑变更必须遵循<strong>扩张-收缩（Expand-Contract）向后兼容分步迁移</strong>（详见下一章 <a href="#sc-db-migrate">06.7</a> 及 <a href="../backend/index.html">《服务端稳定性》</a>）。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 滚动更新把旧容器替换为新容器的瞬间，为什么配置了 <code>depends_on</code> 或直接启动进程还不够，有时网关仍会在发版那几秒闪现少量 <code>502 Bad Gateway</code>？</span></summary>
+    <div class="drawer-body">
+      <p>两个时序缺口：① <strong>新容器进程刚启动但尚未完成端口监听与连接池初始化</strong>，网关就过早把流量打进来了（需配 Readiness 就绪探针或健康检查通过后再挂流量）；② <strong>旧容器收到停止信号立刻强退</strong>，把正在处理的半截请求掐断了（需在应用层监听 <code>SIGTERM</code> 实现优雅停机排水，详见 <a href="../docker/index.html#production">Docker 篇 07 章</a> 与 <a href="../backend/index.html">服务端稳定性篇</a>）。</p>
+    </div>
+  </details>
+</div>

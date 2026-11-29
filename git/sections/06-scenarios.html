@@ -1,0 +1,232 @@
+<!-- ====================================================================
+     PART 06: 常见开发与救火场景实战 · 8 大高频协作难题与标准解法
+     ==================================================================== -->
+<div class="wb-sec-header" id="scenarios" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">常见开发与救火场景实战：8 大高频协作难题与标准解法</span>
+  <span class="plop-tag tomato">WORKTREE · CHERRY-PICK · REVERT · FILTER-REPO · DETACHED HEAD · BISECT</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>面对“写错分支”、“急修线上 Bug”、“误传密钥/大文件”、“游离 HEAD”、“多提交压缩”与“二分定位 Bug 提交”等 8 个最高频实战场景，直接拿出标准命令稳妥收场。
+</div>
+
+<!-- 场景 1 & 2 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-worktree" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 06.1 · 多任务并行：新需求写到一半，突然要切分支修线上紧急 Bug</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 06.1 用 <code>stash</code> 或 <code>git worktree</code> 并行处理</h3>
+    <p style="font-size:13.2px;">
+      小修小补用 <code>git stash</code> 足够；如果新功能刚装完依赖或正在跑编译不想打断现场，用 <strong><code>git worktree</code></strong> 直接在旁边多开一个共享 `.git` 历史的新工作目录，无需重新 <code>clone</code>，两个目录同时开两个编辑器窗口互不干扰。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>worktree.sh · 同仓库双目录并行</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-worktree', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-worktree"><code><span class="c-cm"># 在上级目录新建一个切好 hotfix 分支的独立工作区</span>
+<span class="c-fn">git</span> <span class="c-kw">worktree add</span> ../shop-hotfix <span class="c-flag">-b</span> hotfix/pay main
+
+<span class="c-cm"># 修完推送并合并后，移除临时工作区目录</span>
+<span class="c-fn">git</span> <span class="c-kw">worktree remove</span> ../shop-hotfix</code></pre>
+    </div>
+  </div>
+
+  <div class="wb-card" id="sc-cherry-pick" style="background:var(--plop-paper);">
+    <div class="washi-tape mint"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 06.2 · 精准摘取：只把某次 Bug 修复的单个提交搬到发布分支</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 06.2 用 <code>git cherry-pick</code> 跨分支移植单条提交</h3>
+    <p style="font-size:13.2px;">
+      开发分支 <code>develop</code> 上有 20 个新功能，但发布分支 <code>release/v1.2</code> 只需要其中某 1 个紧急修复提交 <code>9a8b7c</code>。切到目标分支直接摘取该提交即可。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>cherry_pick.sh · 单提交精准移植</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-cp', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-cp"><code><span class="c-fn">git</span> <span class="c-kw">switch</span> release/v1.2
+<span class="c-cm"># 把 9a8b7c 的改动复制应用到当前分支并生成新提交（-x 可附加来源哈希说明）</span>
+<span class="c-fn">git</span> <span class="c-kw">cherry-pick</span> <span class="c-flag">-x</span> 9a8b7c
+
+<span class="c-cm"># 若仅想把改动拿过来放进工作区而不立刻提交，加 -n（--no-commit）</span>
+<span class="c-fn">git</span> <span class="c-kw">cherry-pick</span> <span class="c-flag">-n</span> 9a8b7c</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 场景 3 & 4 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-wrong-branch" style="background:var(--plop-paper);">
+    <div class="washi-tape periwinkle"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.3 · 写错分支补救：直接在 main 分支写了代码甚至提交了 2 次</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.3 把错提交到 <code>main</code> 的代码无损搬到新分支</h3>
+    <p style="font-size:13.2px;">
+      <strong>情况 A（还没 commit）</strong>：直接 <code>git switch -c feat/new</code>，未提交的改动会直接带到新分支，<code>main</code> 保持干净。<br>
+      <strong>情况 B（已经在本地 <code>main</code> 提交了 2 次，尚未 push）</strong>：<strong>先确保工作区和暂存区干净</strong>（新建分支只保存已提交内容，<code>reset --hard</code> 会清掉最后一次提交后未提交的新改动），确认回退目标无误后再把 <code>main</code> 退回原位。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>move_commits.sh · 搬移本地误提交</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-wrong', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-wrong"><code><span class="c-cm"># 0. 先检查状态：若有未提交的新改动，先 git stash push -u 或提交后再操作</span>
+<span class="c-fn">git</span> <span class="c-kw">status</span>
+<span class="c-fn">git</span> <span class="c-kw">log</span> <span class="c-flag">--oneline -n 5</span>  <span class="c-cm"># 核对 origin/main 确实是要恢复的基准位置</span>
+
+<span class="c-cm"># 1. 在当前位置（含 2 个新提交）先建好功能分支保住已提交内容</span>
+<span class="c-fn">git</span> <span class="c-kw">branch</span> feat/new
+
+<span class="c-cm"># 2. 把 main 指针退回到远端 origin/main 的位置（或 HEAD~2）</span>
+<span class="c-fn">git</span> <span class="c-kw">reset</span> <span class="c-flag">--hard</span> origin/main
+
+<span class="c-cm"># 3. 切到新分支继续安心开发（若第 0 步 stash 过，切过来后 git stash pop）</span>
+<span class="c-fn">git</span> <span class="c-kw">switch</span> feat/new</code></pre>
+    </div>
+  </div>
+
+  <div class="wb-card" id="sc-revert-public" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.4 · 线上回滚：已推送公共分支发现严重 Bug 的安全撤回</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.4 用 <code>git revert</code> 安全撤回普通提交与合并提交</h3>
+    <p style="font-size:13.2px;">
+      已合入 <code>main</code> 并推上远端的提交，绝不能 <code>reset</code> 强推，必须用 <code>git revert</code> 新增反向提交。注意：如果要撤回的是一个 <strong>Merge commit</strong>，必须用 <code>-m &lt;父提交序号&gt;</code> 指定作为比较基准的父提交；在 <code>main</code> 上合入功能分支的常见情况下通常选 <code>1</code>，但操作前应先确认父提交顺序。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>revert_safe.sh · 公共分支安全回滚</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-revert', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-revert"><code><span class="c-cm"># 1. 撤回单个普通提交</span>
+<span class="c-fn">git</span> <span class="c-kw">revert</span> d4e5f6
+
+<span class="c-cm"># 2. 撤回连续多个提交（左开右闭，或用 --no-commit 合并成一条回滚提交）</span>
+<span class="c-fn">git</span> <span class="c-kw">revert</span> <span class="c-flag">--no-commit</span> HEAD~3..HEAD &amp;&amp; <span class="c-fn">git</span> <span class="c-kw">commit</span> <span class="c-flag">-m</span> <span class="c-str">"revert: rollback broken batch"</span>
+
+<span class="c-cm"># 3. 撤回 Merge 提交：先用 git show 核对 Merge: 行里的父提交顺序，再传 -m &lt;序号&gt;</span>
+<span class="c-fn">git</span> <span class="c-kw">show</span> &lt;merge-commit-hash&gt; <span class="c-flag">--stat</span>
+<span class="c-fn">git</span> <span class="c-kw">revert</span> <span class="c-flag">-m</span> 1 &lt;merge-commit-hash&gt;</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 场景 5 & 6 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-purge" style="background:var(--plop-paper);">
+    <div class="washi-tape mint"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 06.5 · 密钥/大文件抹除：误把 .env 或 200MB 安装包提交进历史</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 06.5 彻底清理历史记录并轮换泄露密钥</h3>
+    <p style="font-size:13.2px;">
+      单纯在下一个提交里删掉 <code>.env</code>，历史记录里依然能翻出明文密码。<strong>首要动作：立即去云厂商或数据库后台作废并轮换泄露的密钥！</strong>再用官方推荐的 <strong><code>git-filter-repo</code></strong> 清理历史。注意：GitHub 的 PR 引用（<code>refs/pull/*</code>）、平台缓存、Fork 仓库及同事本地旧克隆仍可能留有数据，改写历史不能替代密钥轮换。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>purge_history.sh · 彻底清除历史敏感文件</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-purge', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-purge"><code><span class="c-cm"># 1. 新克隆一份仓库后执行（macOS: brew install git-filter-repo）</span>
+<span class="c-cm">#    普通全量重写默认会移除 origin 防止误推，执行后需重新关联 origin</span>
+<span class="c-cm">#    注意：--path 仅匹配精确路径；若曾改名或放过 config/.env 需逐一列出全部历史路径</span>
+<span class="c-fn">git</span> <span class="c-kw">filter-repo</span> <span class="c-flag">--path</span> .env <span class="c-flag">--path</span> config/.env <span class="c-flag">--invert-paths</span>
+<span class="c-cm">#    或按体积抹除大于 50MB 的历史对象：git filter-repo --strip-blobs-bigger-than 50M</span>
+
+<span class="c-cm"># 2. 验证历史里已无目标路径，并用 gitleaks 等工具再扫描一次敏感内容（防止密码被复制到其他文件）</span>
+<span class="c-fn">git</span> <span class="c-kw">log</span> <span class="c-flag">--all --</span> .env config/.env
+
+<span class="c-cm"># 3. 重新关联 origin，通知全组暂停后强推全部分支与标签，并提醒同事重新 clone</span>
+<span class="c-fn">git</span> <span class="c-kw">remote add</span> origin git@github.com:&lt;your-org&gt;/&lt;your-repo&gt;.git
+<span class="c-fn">git</span> <span class="c-kw">push</span> origin <span class="c-flag">--force --all</span>
+<span class="c-fn">git</span> <span class="c-kw">push</span> origin <span class="c-flag">--force --tags</span></code></pre>
+    </div>
+  </div>
+
+  <div class="wb-card" id="sc-detached" style="background:var(--plop-paper);">
+    <div class="washi-tape periwinkle"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 06.6 · 游离头指针抢救：在 detached HEAD 状态下写了新提交</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 06.6 从 <code>detached HEAD</code> 无损救出提交</h3>
+    <p style="font-size:13.2px;">
+      当你直接检出某个历史提交哈希或 Tag（如 <code>git switch --detach v1.0.0</code>）并顺手写了两个新提交，<code>HEAD</code> 没有挂载在任何分支名上，直接切回 <code>main</code> 会让这两个提交变成“无名孤儿”。只需原地建个分支即可留住。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>rescue_detached.sh · 保留游离提交</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-detached', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-detached"><code><span class="c-cm"># 方法 1（还没切走）：直接原地创建一个新分支接住当前提交</span>
+<span class="c-fn">git</span> <span class="c-kw">switch</span> <span class="c-flag">-c</span> feat/from-detached
+
+<span class="c-cm"># 方法 2（已经切回 main 才看到提示丢失了哈希）：用 reflog 找回并建分支</span>
+<span class="c-fn">git</span> <span class="c-kw">reflog</span>
+<span class="c-fn">git</span> <span class="c-kw">switch</span> <span class="c-flag">-c</span> feat/from-detached &lt;刚才记下的哈希&gt;</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 场景 7 & 8 -->
+<div class="wb-grid-2" style="margin-bottom:20px;">
+  <div class="wb-card" id="sc-squash" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 06.7 · 整理零碎提交：把 5 条 “wip/fix typo” 压成 1 条干净提交再提 PR</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 06.7 交互式变基 <code>git rebase -i</code></h3>
+    <p style="font-size:13.2px;">
+      开发时随手写了很多 <code>wip</code> 临时提交，提 PR 前想把最近 4 条提交整合成 1 条规范说明。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>squash_wip.sh · 交互式合并最近 N 次提交</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-squash', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-squash"><code><span class="c-cm"># 打开最近 4 条提交的交互式编排清单</span>
+<span class="c-fn">git</span> <span class="c-kw">rebase</span> <span class="c-flag">-i</span> HEAD~4
+
+<span class="c-cm"># 编辑器里保留第一行为 pick，把下面几行的 pick 改为 squash（或简写 s）</span>
+<span class="c-cm"># pick   111aaa feat: add payment api</span>
+<span class="c-cm"># squash 222bbb wip: debug signature</span>
+<span class="c-cm"># fixup  333ccc fix typo (fixup 会直接丢弃这条提交信息，更省心)</span></code></pre>
+    </div>
+  </div>
+
+  <div class="wb-card" id="sc-bisect" style="background:var(--plop-paper);">
+    <div class="washi-tape mint"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 06.8 · 考古定位 Bug：用 blame 看逐行作者、用 bisect 二分查找元凶</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 06.8 <code>git blame</code> 与 <code>git bisect</code> 快速排查</h3>
+    <p style="font-size:13.2px;">
+      两周前还好好的接口突然报错，中间夹了 200 次提交。用 <code>git bisect</code> 只需 <code>O(log N)</code>（约 8 步）就能精准锁死引入 Bug 的那一次提交。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span>bisect_blame.sh · 定位代码来源与二分排障</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-bisect', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-bisect"><code><span class="c-cm"># 1. 查看某文件第 40~60 行分别由谁在哪个提交改动</span>
+<span class="c-fn">git</span> <span class="c-kw">blame</span> <span class="c-flag">-L</span> 40,60 order.go
+
+<span class="c-cm"># 2. 开启二分查找：标记当前有问题（bad），两周前的 v1.0.0 没问题（good）</span>
+<span class="c-fn">git</span> <span class="c-kw">bisect start</span>
+<span class="c-fn">git</span> <span class="c-kw">bisect bad</span>
+<span class="c-fn">git</span> <span class="c-kw">bisect good</span> v1.0.0
+
+<span class="c-cm"># 3. Git 自动跳到中间提交，你测试后告诉它 good 或 bad，直到锁定元凶</span>
+<span class="c-cm"># 4. 排查完务必退出二分模式回到原分支</span>
+<span class="c-fn">git</span> <span class="c-kw">bisect reset</span></code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 章末即时场景题 -->
+<div class="wb-card" id="scenarios-quiz" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <h4 id="quiz-06" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 同事误把包含数据库密码的 <code>.env</code> 文件推送到了 GitHub 私有仓库，虽然他在下一次提交里删掉了这个文件，这样安全了吗？</span></summary>
+    <div class="drawer-body">
+      <p><strong>绝对不安全。</strong>任何人只要有仓库拉取权限，都能通过 <code>git log -p .env</code> 或切回旧提交哈希直接看到明文密码。正确处置顺序：① 立即轮换作废泄露的密码；② 按 <a href="#sc-purge">06.5</a> 使用 <code>git filter-repo</code> 清理相关历史路径、验证无残留且再扫描敏感内容后，重新关联 <code>origin</code> 强推所有受影响分支与标签，并提醒同事重新克隆。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 用 <code>git revert</code> 回滚了一个 PR 产生的 Merge commit，如果直接敲 <code>git revert &lt;merge-hash&gt;</code> 会报什么错、缺了什么参数？</span></summary>
+    <div class="drawer-body">
+      <p>会报错 <code>error: commit ... is a merge but no -m option was given</code>。因为合并提交有两个父节点，必须用 <code>-m &lt;父提交序号&gt;</code> 指定作为比较基准的父提交；在 <code>main</code> 上合入功能分支的常见情况下通常选 <code>1</code>，但执行前应先用 <code>git show &lt;merge-hash&gt;</code> 确认父提交顺序。</p>
+    </div>
+  </details>
+</div>

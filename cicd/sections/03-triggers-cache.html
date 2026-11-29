@@ -1,0 +1,185 @@
+<!-- ====================================================================
+     PART 03: 触发控制与缓存提速 · 路径过滤、并发自动取消与多层缓存设计
+     ==================================================================== -->
+<div class="wb-sec-header" id="triggers-cache" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">触发控制与缓存提速：路径过滤、并发自动取消与多层缓存设计</span>
+  <span class="plop-tag tomato">TRIGGERS · PATHS-IGNORE · CONCURRENCY · LOCKFILE CACHE · BUILDKIT GHA</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清 <code>push</code> 与 <code>pull_request</code> 检出的真实代码快照差异，用路径过滤与并发组省掉无谓排队，并配好语言包缓存与 Docker BuildKit 层缓存，减少重复下载与编译开销，并区分冷缓存和热缓存下的耗时。
+</div>
+
+<!-- 03.1 · 精准触发、路径过滤与并发取消 -->
+<div class="wb-card" id="tc-triggers" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 03.1 · 触发优化与防排队：PR 预合并快照机制、paths-ignore 过滤与 concurrency 自动取消</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 03.1 改文档不跑重型测试，连续推送自动停掉过期的旧构建</h3>
+
+  <p>
+    团队开发进入高峰期时，最怕两件事：一是只改了一行 <code>README.md</code> 却拉起整套 15 分钟的后端容器编译；二是小林连续推了 3 次小修小补，前两次早就过时的任务还在占着并发槽位跑。同时还要注意一个常被忽略的底层细节：<strong><code>pull_request</code> 事件默认检出的并不是 PR 分支最新的那次提交本身，而是 GitHub 在服务端临时生成的「PR 分支与目标 <code>main</code> 分支试合并后的虚拟快照（<code>refs/pull/:id/merge</code>）」</strong>，从而提前发现合并后的潜在编译破损。
+  </p>
+
+  <div class="plop-code-box" style="margin-bottom:0;">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 路径过滤 + 并发组自动取消 + 手动参数触发完整模板</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-concurrency', this)">复制配置</button>
+    </div>
+    <pre class="plop-code-pre" id="code-ci-concurrency"><code><span class="c-kw">on</span>:
+  <span class="c-kw">pull_request</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+    <span class="c-cm"># 1. 仅改动纯文档目录或 Markdown 时跳过整条后端构建流水线</span>
+    <span class="c-kw">paths-ignore</span>:
+      - <span class="c-str">"**.md"</span>
+      - <span class="c-str">"docs/**"</span>
+  <span class="c-kw">push</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+    <span class="c-kw">paths-ignore</span>:
+      - <span class="c-str">"**.md"</span>
+      - <span class="c-str">"docs/**"</span>
+  <span class="c-cm"># 2. 允许在网页 Actions 面板手动点击 Run workflow 触发（适合紧急重跑或按需巡检）</span>
+  <span class="c-kw">workflow_dispatch</span>:
+    <span class="c-kw">inputs</span>:
+      <span class="c-kw">log_level</span>:
+        <span class="c-kw">description</span>: <span class="c-str">"Test verbosity level"</span>
+        <span class="c-kw">type</span>: choice
+        <span class="c-kw">options</span>: [<span class="c-str">"info"</span>, <span class="c-str">"debug"</span>]
+        <span class="c-kw">default</span>: <span class="c-str">"info"</span>
+
+<span class="c-cm"># 3. 并发控制组：按「工作流名称 + PR号(或分支名)」分组</span>
+<span class="c-cm">#    注意边界：PR 验证流水线可安全开启 cancel-in-progress 自动中断旧任务；</span>
+<span class="c-cm">#    生产部署通常设为 false，避免中断正在执行的任务；默认仍会替换旧的 pending 任务</span>
+<span class="c-kw">concurrency</span>:
+  <span class="c-kw">group</span>: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  <span class="c-kw">cancel-in-progress</span>: ${{ github.event_name == 'pull_request' }}</code></pre>
+  </div>
+  <p style="font-size:13px;">部署并发组应按目标环境固定命名（如 <code>production</code>），避免不同分支或 Tag 同时改同一环境。默认每组仅保留一个运行项和一个等待项，新等待项替换旧等待项；<code>cancel-in-progress: false</code> 只保证不中断运行项，并不保证每次提交都发版。需要保留多项等待任务时，GitHub.com 可配置 <code>queue: max</code>（最多 100 项，且不能搭配 <code>cancel-in-progress: true</code>）；GitHub Enterprise Server 使用前核对版本支持。队列以进入等待的顺序处理，仍需防止耗时不同的构建让旧版本晚于新版本入队。</p>
+
+  <div class="plop-callout warn" style="margin-top:14px; margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 容易踩的门禁死锁误区：开启了 <code>paths-ignore</code> 后，改 README 的 PR 为什么一直卡在 <code>Expected — Waiting for status to be reported</code> 合不进去？</strong><br>
+    一旦你在 GitHub 分支保护里把某个 Job 设为了<strong>必过检查（Required Status Check）</strong>，如果某个纯文档 PR 因为命中 <code>paths-ignore</code> 压根没触发该 Workflow，GitHub 就会永远干等它的绿灯而不让合并。解决办法：要么不为必过门禁配顶层 <code>paths-ignore</code>，改在仓库内部用路径判断跳过重耗时步骤（仍让一个 2 秒空壳汇总 Job 正常跑完报绿灯，详见 <a href="#sc-monorepo">06.6</a>）；要么使用 GitHub Rulesets 的路径豁免策略。
+  </div>
+</div>
+
+<!-- 03.2 · 依赖缓存与 Docker 层缓存加速 -->
+<div class="wb-card" id="tc-cache" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 03.2 · 多层缓存提速：锁文件哈希主键 + restore-keys 前缀兜底 + BuildKit 镜像层缓存</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 03.2 缓存什么、用什么做 Key，才能既快又不污染构建结果</h3>
+
+  <p>
+    由于云端 Runner 每次都是全新空机器，如果不做缓存，80% 的时间都花在反复下载第三方依赖包和重新编译基础镜像层上。工程上设计缓存遵循两条核心原则：
+  </p>
+  <ol style="font-size:13.4px; line-height:1.74;">
+    <li><strong>优先缓存“全局包下载缓存池”，而非直接缓存已编译的工作目录产物</strong>（例如缓存 <code>~/.npm</code> 或 <code>~/go/pkg/mod</code>，比直接缓存平台强相关的 <code>node_modules/</code> 更不容易因原生 C++ 扩展差异报错）。</li>
+    <li><strong>精确键（<code>key</code>）绑定操作系统 + 锁文件哈希，模糊回退键（<code>restore-keys</code>）按前缀降级复用</strong>：锁文件不变且缓存存在、未被清理且作用域可访问时，可以精确命中；锁文件变化后可尝试用 <code>restore-keys</code> 复用已有下载内容，缺失依赖仍由包管理器按锁文件补齐，不保证固定命中率。</li>
+  </ol>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> actions/cache@v4 自定义双层缓存键标准写法</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-cache', this)">复制配置</button>
+      </div>
+      <pre class="plop-code-pre" id="code-ci-cache"><code><span class="c-cm"># 注：setup-go@v5 / setup-node@v4 已内置常用包管理器缓存开关；</span>
+<span class="c-cm"># 当需要缓存 GolangCI-Lint、Playwright 浏览器或自定义工具缓存时用 actions/cache</span>
+- <span class="c-kw">name</span>: Cache pnpm store and build cache
+  <span class="c-kw">uses</span>: actions/cache@v4
+  <span class="c-kw">with</span>:
+    <span class="c-kw">path</span>: |
+      ~/.local/share/pnpm/store
+      .next/cache
+    <span class="c-cm"># 精确 Key：操作系统 + CPU 架构 + 锁文件 SHA-256 指纹</span>
+    <span class="c-kw">key</span>: ${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
+    <span class="c-cm"># 兜底前缀 Key：锁文件变动未命中时，回退借用同系统最近一次缓存</span>
+    <span class="c-kw">restore-keys</span>: |
+      ${{ runner.os }}-${{ runner.arch }}-pnpm-</code></pre>
+    </div>
+
+    <div class="plop-code-box" style="margin-bottom:0;">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> Docker BuildKit 云端层缓存（联动 Docker 篇 04 章）</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ci-buildx-cache', this)">复制配置</button>
+      </div>
+      <pre class="plop-code-pre" id="code-ci-buildx-cache"><code>- <span class="c-kw">name</span>: Set up Docker Buildx
+  <span class="c-kw">uses</span>: docker/setup-buildx-action@v3
+
+- <span class="c-kw">name</span>: Build image with GitHub Actions layer cache
+  <span class="c-kw">uses</span>: docker/build-push-action@v6
+  <span class="c-kw">with</span>:
+    <span class="c-kw">context</span>: .
+    <span class="c-kw">push</span>: false
+    <span class="c-cm"># 直接复用 GitHub 缓存后端存储 Dockerfile 中间层（上限 10GB）</span>
+    <span class="c-kw">cache-from</span>: type=gha
+    <span class="c-cm"># mode=max 会连多阶段构建中的 builder 编译中间层也一并缓存下来</span>
+    <span class="c-kw">cache-to</span>: type=gha,mode=max</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 03.3 · 触发器与缓存选型速查表 -->
+<div class="wb-card" id="tc-cheatsheet" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 03.3 · 选型速查表：常见工程诉求对应的触发器与缓存策略一屏对照</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 03.3 业务需求 → 触发器与缓存配置速查表</h3>
+
+  <div class="table-wrap" style="margin-bottom:16px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">工程诉求</th>
+          <th style="width:32%">推荐配置写法</th>
+          <th>关键隔离边界与注意事项</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>每次提 PR 跑单测与代码检查</strong></td>
+          <td><code>on: pull_request</code> + <code>concurrency</code> 开启取消</td>
+          <td>默认检出与目标分支的预合并结果；Fork 仓提来的外部 PR 无权读取仓库 Secrets</td>
+        </tr>
+        <tr>
+          <td><strong>代码合入主干后自动发预发环境</strong></td>
+          <td><code>on: push: branches: ["main"]</code></td>
+          <td>按目标环境设置固定 <code>group</code>，通常保持 <code>cancel-in-progress: false</code>；默认等待项会被更新任务替换，需全量排队时另配 <code>queue: max</code></td>
+        </tr>
+        <tr>
+          <td><strong>打正式版本号标签时触发生产发版</strong></td>
+          <td><code>on: push: tags: ["v*.*.*"]</code></td>
+          <td>配合保护标签规则（Protected Tags），防止普通成员随意推 <code>v*</code> 标签触发生产发版</td>
+        </tr>
+        <tr>
+          <td><strong>每天凌晨跑依赖漏洞扫描或冒烟</strong></td>
+          <td><code>on: schedule: [{ cron: "0 19 * * *" }]</code></td>
+          <td>GitHub 定时任务采用 <strong>UTC 时区</strong>（UTC 19:00 对应北京时间次日 03:00），高峰整点可能有数分钟延迟</td>
+        </tr>
+        <tr>
+          <td><strong>PR 分支读取主干构建好的缓存</strong></td>
+          <td><code>setup-go</code> / <code>setup-node</code> 或 <code>actions/cache</code></td>
+          <td>缓存具有<strong>分支作用域隔离</strong>：PR 分支可读当前分支和默认主分支（<code>main</code>）的缓存，但不能跨兄弟特性分支互读（防缓存投毒）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4 id="quiz-03" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">1. 小吴写了一条每天北京时间早上 08:00 跑日报巡检的定时流水线，写成了 <code>cron: '0 8 * * *'</code>，为什么每天下午 16:00 才触发？</span></summary>
+    <div class="drawer-body">
+      <p>因为 GitHub Actions 的 <code>schedule.cron</code> 统一按 <strong>UTC（协调世界时）</strong> 解析，比北京时间（UTC+8）慢 8 小时。北京时间早上 08:00 对应的正确写法是 <strong><code>cron: '0 0 * * *'</code></strong>。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">2. 在特性分支 <code>feat/order</code> 的 PR 里第一次加了缓存，为什么另一个独立特性分支 <code>feat/cart</code> 跑的时候提示 Cache not found？</span></summary>
+    <div class="drawer-body">
+      <p>出于防止未合入代码污染全局缓存的安全隔离设计，一个分支只能读取<strong>本分支自身</strong>或<strong>默认主干分支（如 <code>main</code>）</strong>写入的缓存，兄弟分支之间默认互不可见。等首个带缓存配置的提交合入 <code>main</code> 跑过一次生成基准缓存后，后续所有新拉出的 PR 分支都能直接命中复用 <code>main</code> 的缓存了。</p>
+    </div>
+  </details>
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">3. 为什么生产环境的部署 Job 通常不应开启 <code>cancel-in-progress: true</code>？</span></summary>
+    <div class="drawer-body">
+      <p>如果第一次部署正好执行到“已停掉一半旧实例、或正在更新反向代理配置”的中间步骤，此时第二次合并进来直接向 Runner 发送取消信号强杀进程，会导致线上服务停留在新旧半残或锁文件未释放的故障态。生产部署通常设固定 <code>group: production</code> 且保持 <code>cancel-in-progress: false</code>，避免中断运行项；默认只保留最新等待项，需要逐项部署时另配 <code>queue: max</code>，并校验版本顺序。只有具备可靠取消和恢复机制的部署，才考虑主动中断。</p>
+    </div>
+  </details>
+</div>

@@ -1,0 +1,193 @@
+<!-- ====================================================================
+     PART 08: 场景自测 · 10 道真实 CI/CD 排障题与 15 题一句话速记表
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="quiz">
+  <span class="wb-sec-num">08</span>
+  <span class="wb-sec-title">场景自测：10 道真实 CI/CD 排障题与 15 题一句话速记表</span>
+  <span class="plop-tag tomato">10 TROUBLESHOOTING QUIZZES · 15 ONE-LINE CHEAT SHEET · SOURCES</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 怎么用本章复习：</strong>先遮住解析独立判断“卡在隔离机制、权限边界、缓存作用域还是发布兼容性哪一环”，再点击展开对照标准解法。
+</div>
+
+<!-- 08.1 · 10 道综合实战与排障题（默认折叠） -->
+<div class="wb-card" id="self-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.1 · 实战闭卷检验：10 道最高频流水线排障与工程交付设计题（点击展开解析）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.1 综合场景自测 10 题</h3>
+
+  <div class="wb-grid-2">
+    <div>
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">01. 在 <code>build</code> Job 里执行 <code>go build -o bin/server</code> 成功了，紧接着下游 <code>package</code> Job（配了 <code>needs: build</code>）执行 <code>ls bin/server</code> 却报错 <code>No such file or directory</code>，为什么？</span></summary>
+        <div class="drawer-body">
+          <p>因为<strong>不同 Job 默认运行在完全独立的全新 Runner 虚拟机上，磁盘互不相通</strong>。若只是打包镜像，应把编译和镜像构建放在同一个 Job 的连续 Steps 里（或直接用多阶段 Dockerfile）；若确需跨 Job 传递文件，上游须用 <code>actions/upload-artifact@v4</code> 上传，下游用 <code>download-artifact@v4</code> 拉取（回顾 <a href="#em-hierarchy">02.1</a> / <a href="#ar-immutable">05.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">02. 社区外部开发者给你的开源仓库提了一个正常 PR，为什么流水线在读取 <code>${{ secrets.CODECOV_TOKEN }}</code> 时拿到的值是空字符串？能直接把触发器改成 <code>pull_request_target</code> 解决吗？</span></summary>
+        <div class="drawer-body">
+          <p>出于安全隔离，<strong>来自 Fork 仓库的 <code>pull_request</code> 默认无权读取任何 Secrets</strong>（否则恶意 PR 修改 <code>ci.yml</code> 就能偷走所有密钥）。<strong>绝不能简单改成 <code>pull_request_target</code> 并直接检出运行 PR 代码</strong>，那会导致密钥泄露；公开仓库上传覆盖率应改用无 Token 模式或将测试结果作为 Artifact 上传后由独立受保护后置工作流处理（回顾 <a href="#ss-secrets">04.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">03. 为了省时长，给主干必过 CI 配置了 <code>paths-ignore: ["**.md"]</code>，结果同事提了一个只修改 <code>README.md</code> 的 PR 后，合并按钮一直灰着提示 <code>Waiting for status to be reported</code>，怎么破？</span></summary>
+        <div class="drawer-body">
+          <p>因为分支保护在死等必过 Job 上报绿灯，而顶层 <code>paths-ignore</code> 让整个 Workflow 压根没启动。正确做法是去掉顶层 <code>paths-ignore</code>，改用前置路径检测 Job（如 <code>dorny/paths-filter</code>）跳过耗时的测试 Job，最后保留一个带 <code>if: always()</code> 的汇总门禁 Job，同时检查路径检测成功与所需测试成功，拒绝检测失败、测试取消或异常跳过（回顾 <a href="#tc-triggers">03.1</a> / <a href="#sc-monorepo">06.6</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">04. 为什么在预发环境跑过测试后，上生产环境时不应该拉取 <code>main</code> 代码再跑一遍 <code>npm run build</code> 重新构建镜像，而要直接复用预发测过的那个镜像？</span></summary>
+        <div class="drawer-body">
+          <p>违背了<strong>「一次构建，到处部署（Build Once, Deploy Anywhere）」</strong>原则。二次构建可能因未锁死的系统包、基础镜像微调或构建时间宏差异引入未经预发验证的新变动。应当在 CI 构建一次，用 SHA 标签追溯源码并记录构建输出的镜像 digest；预发与生产按同一个 <code>image@sha256:…</code> 拉取镜像，仅通过环境变量切换外部配置；可参照 <a href="#sc-delivery-loop">06.3 完整部署闭环</a> 将审批与 SSH 接起来（回顾 <a href="#ar-immutable">05.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">05. 流水线里跑语义化版本计算工具（如 <code>git describe --tags</code> 或自动生成 Changelog）总是只看到最后一条提交、找不到历史 Tag，怎么回事？</span></summary>
+        <div class="drawer-body">
+          <p><code>actions/checkout@v4</code> 为了拉取速度快，<strong>默认使用浅克隆（<code>fetch-depth: 1</code>）</strong>，只下载当前单个快照。只需在 <code>checkout</code> 的 <code>with:</code> 下显式加上 <strong><code>fetch-depth: 0</code></strong> 即可拉齐完整历史提交与标签（回顾 <a href="#sc-tag-release">06.5</a>）。</p>
+        </div>
+      </details>
+    </div>
+
+    <div>
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">06. 给 PR 测试流水线和 <code>main</code> 生产部署流水线都加上了 <code>concurrency</code>，两者的 <code>cancel-in-progress</code> 应该怎么设？</span></summary>
+        <div class="drawer-body">
+          <p><strong>PR 验证设为 <code>true</code>，生产部署设为 <code>false</code>。</strong>PR 连续推送时旧提交已作废，立即取消可省并发配额；而生产部署若半途被强杀会导致线上处于部分更新或迁移中断的半残状态，通常设为 <code>false</code> 且按目标环境固定分组。默认仅保留最新等待项；需要逐项发版时使用 <code>queue: max</code> 并核对版本顺序（回顾 <a href="#tc-triggers">03.1</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">07. 滚动发布新版本服务时，本次迭代需要把用户表里的字段 <code>nickname</code> 拆成 <code>display_name</code>，怎么安排流水线与代码发布步骤才不会导致线上发版期间报错？</span></summary>
+        <div class="drawer-body">
+          <p>遵循<strong>扩张-收缩（Expand-Contract）分步发布</strong>：① 第一次发版先通过前置单实例 Migration Job 新增可空列 <code>display_name</code>，应用代码开启双写并兼容读取旧字段；② 跑后台脚本回填存量历史数据；③ 后续发版切全读新列，确认无旧实例运行且无需回滚后，再在未来版本清理旧列（回顾 <a href="#ar-strategies">05.2</a> / <a href="#sc-db-migrate">06.7</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">08. 想在 GitHub Actions 里把编译好的镜像推到 AWS ECR 或阿里云 ACR，怎样避免在仓库 Secrets 里存放永不过期的云账号 AccessKey？</span></summary>
+        <div class="drawer-body">
+          <p>启用 <strong>OIDC（OpenID Connect）联邦身份无密钥授权</strong>：给部署 Job 开启 <code>permissions: id-token: write</code>，在云厂商 IAM 侧配置信任策略并严格绑定你的仓库名与环境（<code>sub</code> 声明），每次部署动态换取短期角色令牌；具体有效期和策略校验因云平台而异，AWS IAM 还会检查 GitHub OIDC 的 sub 约束是否存在（回顾 <a href="#ss-oidc">04.2</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">09. 核心交易服务希望升级版本时万一发现指标异常能在 3 秒内瞬间切回旧版，但服务器预算有限平时不想长期空跑双倍机器，选蓝绿发布还是金丝雀灰度，怎么优化成本？</span></summary>
+        <div class="drawer-body">
+          <p>若核心诉求是“全量瞬切与秒级切回”，可在云弹性伸缩环境下采用<strong>按需临时扩容的蓝绿发布</strong>：仅在发版那 15 分钟临时按量拉起绿组机器完成预热和流量切换，观察半小时稳定后立即销毁旧蓝组机器释放计费；若更看重把新 Bug 爆炸半径限制在 1% 用户以内，则选<strong>金丝雀灰度</strong>（回顾 <a href="#ar-strategies">05.2</a>）。</p>
+        </div>
+      </details>
+
+      <details class="plop-drawer">
+        <summary><span class="plop-drawer-title">10. 公司内网的自托管构建机跑了两个月后，所有 CI 任务突然全部报错 <code>no space left on device</code>，根因是什么、怎么根治？</span></summary>
+        <div class="drawer-body">
+          <p>常驻 Runner 不会像云端临时虚拟机那样每次跑完销毁磁盘，日积月累的 Docker 悬空镜像层、BuildKit 构建缓存与旧工作区占满了硬盘。除了立即清理恢复，应在构建机上配置每日低峰期 <code>systemd</code> Timer 自动执行 <code>docker system prune -af --filter "until=72h"</code> 与 <code>docker builder prune</code>（回顾 <a href="#prod-runner">07.1</a>）。</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<!-- 08.2 · 15 题一句话速记表 -->
+<div class="wb-card" id="cheat" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 08.2 · 复习速查卡：CI/CD 15 个核心工程问题一句话速记表</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 08.2 CI/CD 15 题一句话速记表</h3>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:30%">核心问题</th>
+          <th>一句话标准答案（含章节跳转）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 持续交付与持续部署的核心区别？</strong></td>
+          <td>两者都自动化到了预发就绪态；<strong>上生产前需人工点审批的是持续交付（Delivery），全自动直达生产的是持续部署（Deployment）</strong>（<a href="#why">00.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 有了本地 Git Hooks 还要远端 CI 吗？</strong></td>
+          <td>必须有；本地钩子可被 <code>--no-verify</code> 绕过且受本机脏环境影响，远端洁净容器 + 分支保护才是不可绕过的最终门禁（<a href="#why">00.1</a> / <a href="#qs-branch-gate">01.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>3. Node 项目在 CI 里为什么用 <code>npm ci</code>？</strong></td>
+          <td><code>npm ci</code> 严格按锁文件安装精确版本且遇到不一致直接报错，避免 <code>npm install</code> 静默升级次级依赖（<a href="#qs-first-ci">01.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 同 Job 的 Steps 与跨 Job 隔离区别？</strong></td>
+          <td>同 Job 内各 Step 顺序执行并共享工作目录（跨 Step 变量写 <code>$GITHUB_ENV</code>）；不同 Job 默认跑在独立新虚拟机中互不可见（<a href="#em-hierarchy">02.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>5. 跨 Job 怎么传短字符串与大文件？</strong></td>
+          <td>短版本号通过 <code>$GITHUB_OUTPUT</code> + <code>jobs.&lt;id&gt;.outputs</code> 传递；编译产物大目录用 <code>upload-artifact</code> / <code>download-artifact</code> 传递（<a href="#em-hierarchy">02.1</a> / <a href="#ar-immutable">05.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>6. 为什么严禁把 PR 标题直接拼进 <code>run:</code>？</strong></td>
+          <td><code>${{ ... }}</code> 是预解析纯文本替换，恶意引号闭合会触发 Shell 命令注入；应先赋给 <code>env:</code> 变量再用双引号读取（<a href="#em-dag">02.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>7. <code>if: always()</code> 与 <code>!cancelled()</code> 区别？</strong></td>
+          <td><code>always()</code> 连人为点击取消时也会强行运行；不想在手动取消时继续发告警应用 <code>if: ${{ !cancelled() }}</code>（<a href="#em-dag">02.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>8. <code>pull_request</code> 默认检出的是什么代码？</strong></td>
+          <td>默认检出的是 PR 分支与目标主分支试合并后的虚拟合并快照（<code>refs/pull/:id/merge</code>），提前验证合入后的真实兼容性（<a href="#tc-triggers">03.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>9. 依赖缓存的 <code>key</code> 与 <code>restore-keys</code> 怎么配？</strong></td>
+          <td>主 <code>key</code> 绑定操作系统、架构与锁文件哈希；缓存存在且作用域可访问时精确命中，<code>restore-keys</code> 按前缀尝试复用已有内容，不能保证命中率（<a href="#tc-cache">03.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>10. 为什么慎用 <code>pull_request_target</code>？</strong></td>
+          <td>它拥有主仓完整 Secrets 读取权，一旦在其中检出并执行了外部不可信 PR 代码，就会直接导致仓库密钥被窃取（<a href="#ss-secrets">04.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>11. 怎么不在 CI 存云厂商静态 AK/SK？</strong></td>
+          <td>改用 <strong>OIDC（<code>id-token: write</code>）</strong> 向云平台出示短期签名令牌并严格校验仓库分支声明（<code>sub</code>），按需换取分钟级临时凭证（<a href="#ss-oidc">04.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>12. 什么是「一次构建，到处部署」？</strong></td>
+          <td>只构建一次并记录镜像 digest，Git SHA 标签仅用于源码追溯；预发与生产按相同 digest 拉取镜像，靠外部环境变量切换配置且禁止生产二次重编（<a href="#ar-immutable">05.1</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>13. 滚动、蓝绿与金丝雀怎么选？</strong></td>
+          <td>常规无状态服务默认用滚动更新；追求秒级全量回滚且能承担窗口期双倍资源选蓝绿；高风险核心业务按 1%→5% 控爆炸半径选金丝雀（<a href="#ar-strategies">05.2</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>14. 生产发布里的数据库迁移怎么排？</strong></td>
+          <td>拆成应用发布前的单实例前置 Migration Job（禁多副本并发抢锁），并遵循向后兼容的扩张-收缩分步变更以保留应用版本回退能力；数据库 DDL 超时和迁移协调锁须分别配置（<a href="#sc-db-migrate">06.7</a>）。</td>
+        </tr>
+        <tr>
+          <td><strong>15. 第三方 Action 怎么防供应链标签劫持？</strong></td>
+          <td>公开仓禁挂自托管 Runner，第三方 Action 绑定完整 <strong>40 位 Commit SHA</strong> 替代浮动 <code>@v3</code>，配合 Dependabot 每周自动提 PR 更新（<a href="#prod-supply-chain">07.2</a>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 08.3 · 核对依据与适用版本说明 -->
+<div class="wb-card" id="sources" style="background:var(--plop-sheet);">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+    <h3 style="margin:0;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 核对依据与适用版本说明（GitHub Actions · Docker Buildx · OpenID Connect · ArgoCD）</h3>
+    <span class="plop-tag periwinkle">VERIFIED: 2026-11-29</span>
+  </div>
+  <p style="font-size:13.3px; margin-bottom:10px;">
+    本笔记工作流配置基于主流官方 Action 版本（<strong><code>actions/checkout@v4</code>、<code>setup-go@v5</code>、<code>setup-node@v4</code>、<code>cache@v4</code>、<code>upload-artifact@v4</code>、<code>docker/build-push-action@v6</code></strong>）与 GitHub Actions Runner 标准行为编写；环境文件采用已替代废弃 <code>set-output</code> 的 <code>$GITHUB_OUTPUT</code> / <code>$GITHUB_ENV</code> 机制。关键规范可对照以下官方文档核实：
+  </p>
+  <ul class="source-links-grid">
+    <li><a href="https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency" target="_blank" rel="noopener">GitHub 并发组与 queue 排队语义</a> · <a href="https://docs.docker.com/dhi/explore/security-concepts/digests/" target="_blank" rel="noopener">Docker 镜像 digest</a> · <a href="https://github.com/dorny/paths-filter" target="_blank" rel="noopener">paths-filter 权限与变更检测</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions" target="_blank" rel="noopener">GitHub Actions 官方文档 · Workflow Syntax &amp; Events</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions" target="_blank" rel="noopener">GitHub 官方安全加固指南（Script Injection / OIDC / SHA Pinning / Self-hosted Runners）</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.docker.com/build/ci/github-actions/cache/" target="_blank" rel="noopener">Docker Buildx 官方手册 · GitHub Actions Cache Backend (type=gha)</a></li>
+    <li><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> <a href="https://docs.gitlab.com/ee/ci/" target="_blank" rel="noopener">GitLab CI/CD 官方参考手册</a> · <a href="https://argo-cd.readthedocs.io/en/stable/" target="_blank" rel="noopener">Argo CD 官方文档（Declarative GitOps CD）</a></li>
+  </ul>
+</div>
