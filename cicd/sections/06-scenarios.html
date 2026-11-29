@@ -50,9 +50,9 @@
           --health-cmd="redis-cli ping"
           --health-interval=5s --health-retries=5
     <span class="c-kw">steps</span>:
-      - <span class="c-kw">uses</span>: actions/checkout@v4
-      - <span class="c-kw">uses</span>: actions/setup-go@v5
-        <span class="c-kw">with</span>: { <span class="c-kw">go-version</span>: <span class="c-str">"1.23"</span> }
+      - <span class="c-kw">uses</span>: actions/checkout@v7
+      - <span class="c-kw">uses</span>: actions/setup-go@v7
+        <span class="c-kw">with</span>: { <span class="c-kw">go-version-file</span>: go.mod, <span class="c-kw">cache-dependency-path</span>: go.sum }
       - <span class="c-kw">env</span>:
           <span class="c-kw">TEST_DB_DSN</span>: <span class="c-str">"root:testpass@tcp(127.0.0.1:3306)/shop_test?parseTime=true"</span>
           <span class="c-kw">TEST_REDIS_ADDR</span>: <span class="c-str">"127.0.0.1:6379"</span>
@@ -88,10 +88,10 @@
       <span class="c-kw">contents</span>: read
       <span class="c-kw">packages</span>: write  <span class="c-cm"># 允许内置 GITHUB_TOKEN 写入 GHCR</span>
     <span class="c-kw">steps</span>:
-      - <span class="c-kw">uses</span>: actions/checkout@v4
-      - <span class="c-kw">uses</span>: docker/setup-qemu-action@v3
-      - <span class="c-kw">uses</span>: docker/setup-buildx-action@v3
-      - <span class="c-kw">uses</span>: docker/login-action@v3
+      - <span class="c-kw">uses</span>: actions/checkout@v7
+      - <span class="c-kw">uses</span>: docker/setup-qemu-action@v4
+      - <span class="c-kw">uses</span>: docker/setup-buildx-action@v4
+      - <span class="c-kw">uses</span>: docker/login-action@v4
         <span class="c-kw">if</span>: github.event_name != 'pull_request'
         <span class="c-kw">with</span>:
           <span class="c-kw">registry</span>: ghcr.io
@@ -105,14 +105,14 @@
           echo "name=$name" &gt;&gt; "$GITHUB_OUTPUT"
       <span class="c-cm"># 自动生成 ghcr.io/org/repo:sha-xxxxxxx 与语义化标签</span>
       - <span class="c-kw">id</span>: meta
-        <span class="c-kw">uses</span>: docker/metadata-action@v5
+        <span class="c-kw">uses</span>: docker/metadata-action@v6
         <span class="c-kw">with</span>:
           <span class="c-kw">images</span>: ${{ steps.image.outputs.name }}
           <span class="c-kw">tags</span>: |
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
       - <span class="c-kw">id</span>: build
-        <span class="c-kw">uses</span>: docker/build-push-action@v6
+        <span class="c-kw">uses</span>: docker/build-push-action@v7
         <span class="c-kw">with</span>:
           <span class="c-kw">context</span>: .
           <span class="c-kw">platforms</span>: linux/amd64,linux/arm64
@@ -128,13 +128,48 @@
   </div>
 </div>
 
-<!-- 场景 3 & 4 -->
-<div class="wb-grid-2" style="margin-bottom:20px;">
-  <div class="wb-card" id="sc-compose-deploy" style="background:var(--plop-paper);">
+<!-- 场景 3：基础与进阶；原有锚点全部保留 -->
+<div class="wb-card" id="sc-compose-deploy" style="background:var(--plop-paper);">
     <div class="washi-tape periwinkle"></div>
-    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.3 · 云服务器 Compose 自动部署：SSH 传递镜像 digest、健康探活与失败恢复</div>
-    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.3 中小团队不上 K8s 也能做到的稳妥自动发布与一键回退</h3>
-    <p style="font-size:13.1px;">
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.3 · 云服务器 Compose 部署：基础流程、受限入口与失败恢复</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 06.3 Compose 发布：基础流程与受限更新</h3>
+<p>发布的基本动作是：拉取已构建镜像、重建应用、检查依赖就绪状态。先在隔离预发环境运行下面的基础版，再按需要接入受限入口、串行锁和失败恢复。</p>
+<p>前提：服务器已安装 Docker/Compose，deployer 已能访问它自己的 daemon、拉取私有镜像；/opt/acme-shop 的 Compose、环境配置及健康旧版已准备好，管理员已把 .env 的 IMAGE_REF 改为本次验收 digest。此例只演示服务器更新，不负责构建或传递 digest。SSH 主机及账号是需替换的示例值，使用专用可非交互密钥、已核验的 known_hosts；此基础密钥尚未绑定 forced-command，与下方加固版密钥分开。</p>
+<p>服务器、域名、Nginx、HTTPS 和端口限制的准备见 <a href="../deploy/index.html#quickstart">网站部署与安全实战</a>；本篇聚焦代码、镜像与服务器更新。标准 rootful Docker 的访问权限等价于宿主机 root 能力；使用 Rootless 时须先正确配置账号的 Docker 上下文与用户服务。</p>
+<div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>基础版 / 仅在隔离预发运行</span><button type="button" class="sticker-btn" onclick="copyText('code-sc-compose-basic', this)">复制</button></div><pre class="plop-code-pre" id="code-sc-compose-basic"><code>name: Basic staging deploy
+on: workflow_dispatch
+permissions: {}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: staging
+    env:
+      SSH_KEY: ${{ secrets.BASIC_DEPLOY_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+    steps:
+      - name: Pull the prepared image, recreate app and check health
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/basic-ssh.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SSH_KEY" &gt; "$work/key"
+          printf '%s\n' "$KNOWN_HOSTS" &gt; "$work/known_hosts"
+          # 替换真实主机；known_hosts 指纹事先独立核验，服务器 .env 已填写待部署 digest。
+          ssh -F /dev/null -T -i "$work/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o IdentityAgent=none -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
+            -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            deployer@staging.example.com \
+            'set -eu; cd /opt/acme-shop; docker compose pull app; docker compose up -d --no-deps app; curl -fsS --max-time 5 http://127.0.0.1:8080/healthz'
+</code></pre></div><p><strong>基础版边界：</strong>没有部署锁、失败恢复、自动版本传递或业务验收；单次 curl 可能赶在服务就绪之前，失败只会使 Job 报错，不会回退。该 SSH 密钥可执行通用命令，具有部署账号的全部权限。仅用于受控练习；不要把它描述成完整生产交付。</p>
+<div class="table-wrap"><table class="plop-table"><thead><tr><th>基础版风险</th><th>加固措施</th></tr></thead><tbody>
+<tr><td>通用 SSH 命令与 Docker 管理权限</td><td>专用密钥绑定 forced-command（SSH 强制命令），限定镜像仓库；Rootless Docker 降低宿主机权限范围</td></tr>
+<tr><td>人工和流水线同时更新配置</td><td>服务器 flock 文件锁；工作流按生产环境串行</td></tr>
+<tr><td>新容器失败后停在异常版本</td><td>保留旧 digest 与配置，探活失败尝试恢复；失败仍返回非零</td></tr>
+<tr><td>预发、生产跑的不是同一内容</td><td>构建一次、相同 digest 晋升；生产 Environment 配置必审人</td></tr>
+</tbody></table></div><details class="plop-drawer"><summary><span class="plop-drawer-title">进阶：受限部署与失败恢复 · 服务器更新脚本</span></summary><div class="drawer-body">    <p style="font-size:13.1px;">
       <strong>需求与设计</strong>：对于 1～3 台云服务器的中小项目，没必要为了自动部署硬上 Kubernetes。在宿主机 <code>compose.yaml</code> 中为 <code>app</code> 配置 <code>image: ${IMAGE_REF}</code>，<code>.env</code> 保存当前已验收的完整 digest 引用。脚本备份配置后更新镜像，拉取、重建或探活失败时恢复旧配置并再次验证健康。单实例 Compose 重建会短暂中断服务，不提供原子切换或自动滚动发布。
     </p>
     <div class="plop-code-box" style="margin-bottom:8px;">
@@ -190,6 +225,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 BACKUP=$(mktemp .env.rollback.XXXXXX)
 cp -p .env "$BACKUP"
+# 06.7 可选：管理员启用 migration.required 后，缺少/不可执行的钩子必须阻断发布。
+# 在同一部署锁内先迁移，失败不更新应用。
+if [[ -e migration.required || -e /usr/local/libexec/acme-migrate-before-deploy ]]; then
+  [[ -x /usr/local/libexec/acme-migrate-before-deploy ]] || exit 1
+  /usr/local/libexec/acme-migrate-before-deploy "$NEW_IMAGE_REF"
+fi
 CHANGED=1
 sed -i "s|^IMAGE_REF=.*|IMAGE_REF=${NEW_IMAGE_REF}|" .env
 compose pull app
@@ -203,72 +244,18 @@ echo "发布探活通过"</code></pre>
       <strong>安全要点</strong>：使用专用部署账号并明确其实际权限：加入 <code>docker</code> 组或能任意访问 rootful Docker socket，仍等价于宿主机 root 级能力，不能只因账号名不是 root 就称为低权限。本章完整闭环采用 <strong>Rootless Docker + SSH 固定命令入口</strong>，限定可部署镜像仓库；运行时配置与脚本由管理员维护。Rootless 限制的是宿主机 root 权限，账号自身的数据与容器控制权仍需保护。详见 <a href="https://docs.docker.com/engine/install/linux-postinstall/" target="_blank" rel="noopener">Docker 权限说明</a>。SSH 使用 <code>StrictHostKeyChecking=yes</code> 并预置经独立渠道核验的主机公钥。
     </p>
     <p style="font-size:13px;"><a href="#sc-delivery-loop">继续看完整接线示例：预发验证、生产审批与 SSH 部署同一 digest。</a></p>
-  </div>
-
-  <div class="wb-card" id="sc-pages" style="background:var(--plop-paper);">
-    <div class="washi-tape"></div>
-    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.4 · 前端静态站与文档库自动上线：零 Token 构建发布 GitHub Pages</div>
-    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.4 不用维护 <code>gh-pages</code> 脏分支，官方 OIDC Action 直接托管静态产物</h3>
-    <p style="font-size:13.1px;">
-      <strong>需求与设计</strong>：无论是 Vite / Vue / React 打包出的前端静态站，还是像本知识库这样的纯静态手账站，以前都要靠脚本往 <code>gh-pages</code> 分支强推构建产物。现在在仓库 Settings → Pages 把 Source 切为 <strong>GitHub Actions</strong>，即可用官方无密钥流水线直接部署。
-    </p>
-    <div class="plop-code-box" style="margin-bottom:8px;">
-      <div class="plop-code-head">
-        <span>deploy-pages.yml · 前端构建并安全发布 Pages</span>
-        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-pages', this)">复制</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-pages"><code><span class="c-kw">on</span>:
-  <span class="c-kw">push</span>:
-    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
-
-<span class="c-kw">permissions</span>:
-  <span class="c-kw">contents</span>: read
-  <span class="c-kw">pages</span>: write      <span class="c-cm"># 授予发布 Pages 权限</span>
-  <span class="c-kw">id-token</span>: write   <span class="c-cm"># 用于 Pages 部署来源身份核验</span>
-
-<span class="c-kw">concurrency</span>:
-  <span class="c-kw">group</span>: <span class="c-str">"pages"</span>
-  <span class="c-kw">cancel-in-progress</span>: false
-
-<span class="c-kw">defaults</span>:
-  <span class="c-kw">run</span>:
-    <span class="c-kw">shell</span>: bash
-
-<span class="c-kw">jobs</span>:
-  <span class="c-kw">build-and-deploy</span>:
-    <span class="c-kw">environment</span>:
-      <span class="c-kw">name</span>: github-pages
-      <span class="c-kw">url</span>: ${{ steps.deployment.outputs.page_url }}
-    <span class="c-kw">runs-on</span>: ubuntu-latest
-    <span class="c-kw">steps</span>:
-      - <span class="c-kw">uses</span>: actions/checkout@v4
-      - <span class="c-kw">uses</span>: actions/setup-node@v4
-        <span class="c-kw">with</span>: { <span class="c-kw">node-version</span>: <span class="c-str">"22"</span>, <span class="c-kw">cache</span>: <span class="c-str">"npm"</span> }
-      - <span class="c-kw">run</span>: npm ci &amp;&amp; npm run build
-      - <span class="c-kw">uses</span>: actions/configure-pages@v5
-      - <span class="c-kw">uses</span>: actions/upload-pages-artifact@v3
-        <span class="c-kw">with</span>: { <span class="c-kw">path</span>: <span class="c-str">"./dist"</span> }
-      - <span class="c-kw">id</span>: deployment
-        <span class="c-kw">uses</span>: actions/deploy-pages@v4</code></pre>
-    </div>
-    <p style="font-size:12.3px; color:var(--plop-ink-soft); margin:0;">
-      <strong>前端避坑</strong>：若站点挂载在子路径（如 <code>https://user.github.io/shop-admin/</code>），Vite 配置务必设好 <code>base: '/shop-admin/'</code>，否则首屏静态资源会请求根路径报 404（回顾 <a href="../browser/index.html">《浏览器篇》发版白屏</a>）。
-    </p>
-  </div>
-</div>
-
-
-<!-- 06.3 补全：把构建、环境验收、审批与 SSH 更新接成一条工作流 -->
+  </div></details></div>
+<details class="plop-drawer"><summary><span class="plop-drawer-title">进阶：完整接线 · 构建、预发、审批与同一 digest 发布</span></summary><div class="drawer-body"><!-- 06.3 进阶：把构建、环境验收、审批与 SSH 更新接成一条工作流 -->
 <div class="wb-card" id="sc-delivery-loop" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <h3>06.3 补全：构建一次 → 预发探活 → 生产审批 → 同一 digest 部署</h3>
-  <p>下面是一套 Go 服务的完整交付接线示例：<code>verify → push-image → deploy-staging → deploy-production</code>。根目录需已有 <code>go.mod</code>、<code>go.sum</code> 与可构建双架构镜像的 <code>Dockerfile</code>；应用监听容器内 <code>0.0.0.0:8080</code>，<code>/healthz</code> 就绪时返回 HTTP 200。仓库主干应保护工作流与部署脚本的修改。两套环境使用不同服务器与密钥，生产 Job 依赖预发成功，并始终消费 <code>push-image.outputs.image_ref</code>，不重新构建。不要同时启用前文独立推仓示例和本节主工作流，以免重复构建。</p>
+  <h3>06.3 进阶：构建一次 → 预发探活 → 生产审批 → 同一 digest 部署</h3>
+  <p>下面是一套 Go 服务的完整交付接线示例：<code>verify → push-image → deploy-staging → deploy-production</code>。根目录需已有 <code>go.mod</code>、<code>go.sum</code> 与可构建双架构镜像的 <code>Dockerfile</code>；应用监听容器内 <code>0.0.0.0:8080</code>，<code>/healthz</code> 就绪时返回 HTTP（Hypertext Transfer Protocol，超文本传输协议） 200。仓库主干应保护工作流与部署脚本的修改。两套环境使用不同服务器与密钥，生产 Job 依赖预发成功，并始终消费 <code>push-image.outputs.image_ref</code>，不重新构建。不要同时启用前文独立推仓示例和本节主工作流，以免重复构建。</p>
   <h4>先配好两套环境与服务器，再提交工作流</h4>
   <ol style="font-size:13.2px; line-height:1.8;">
     <li>在仓库 Settings → Environments <strong>提前创建</strong> <code>staging</code> 与 <code>production</code>，限制部署分支为 <code>main</code>。为 production 配 Required reviewers，启用禁止自我审批并按团队策略关闭管理员绕过。仅在 YAML 写 <code>environment</code> 不会自动创建审批规则；先确认当前仓库可见性和 GitHub 套餐支持必审人功能，不支持时需另接审批机制，不能声称本例已有人审门禁。</li>
     <li>两套 Environment 各自配置 Variables：<code>DEPLOY_HOST</code>（DNS 名或 IPv4）、<code>DEPLOY_PORT</code>、<code>DEPLOY_USER</code>、<code>SMOKE_URL</code>（本环境 HTTPS 健康地址）；Secrets：<code>DEPLOY_SSH_KEY</code>、<code>DEPLOY_KNOWN_HOSTS</code>。私钥必须是本环境专用的非交互密钥；known_hosts 内容通过云控制台等独立渠道核验，非 22 端口使用 <code>[主机]:端口</code> 条目。不要在 CI 临时 ssh-keyscan 后直接信任。</li>
     <li>管理员在两台 Linux 服务器配置 deployer 的 <strong>Rootless Docker</strong>、Compose v2、curl、flock；按 Rootless 官方说明配置用户服务及 linger，确保退出 SSH 后 daemon 仍可运行，socket 为 <code>/run/user/用户UID/docker.sock</code>。服务器必须能被托管 Runner 通过 SSH 访问；仅内网可达时另配受控网络或可信部署 Runner，不能把 SSH 暴露范围当作已配置。</li>
-    <li>为 deployer 预置本环境所需的私有 GHCR 拉取认证（例如仅有 <code>read:packages</code> 的专用凭据，并满足组织 SSO/包访问规则），由该 rootless 账号执行 docker login。CI 构建用的短期 <code>GITHUB_TOKEN</code> 不上传服务器。管理员安装下方固定入口与 <a href="#code-sc-compose">前文失败恢复脚本</a>，后者路径为 <code>/usr/local/libexec/acme-deploy-with-rollback.sh</code>；脚本由管理员持有，部署账号不可改，镜像不可挂载这些脚本或 Docker socket。</li>
+    <li>为 deployer 预置本环境所需的私有 GHCR 拉取认证（例如仅有 <code>read:packages</code> 的专用凭据，并满足组织 SSO（Single Sign-On，单点登录）/包访问规则），由该 rootless 账号执行 docker login。CI 构建用的短期 <code>GITHUB_TOKEN</code> 不上传服务器。管理员安装下方固定入口与 <a href="#code-sc-compose">前文失败恢复脚本</a>，后者路径为 <code>/usr/local/libexec/acme-deploy-with-rollback.sh</code>；脚本由管理员持有，部署账号不可改，镜像不可挂载这些脚本或 Docker socket。</li>
     <li>管理员准备 <code>/opt/acme-shop/compose.yaml</code>、仅本环境可读的 <code>app.env</code> 与 <code>.env</code>。<code>.env</code> 恰有一行 <code>IMAGE_REF=ghcr.io/真实仓库@sha256:真实64位摘要</code>，先完成一次已知健康版本的初始化；部署账号需要更新该文件并创建锁与备份的权限。配置 HTTPS 入口代理到本机 8080。管理员以可执行权限（如 <code>0755</code>）安装两个部署脚本，SSH 目录和 authorized_keys 分别设为 <code>0700</code> 与 <code>0600</code>。最后为 CI 公钥配置下方 forced-command（SSH 强制命令），禁止将它用作通用 Shell 登录。</li>
   </ol>
 <div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 compose.yaml · 两套环境各维护一份</span><button type="button" class="sticker-btn" onclick="copyText('code-delivery-compose', this)">复制配置</button></div><pre class="plop-code-pre" id="code-delivery-compose"><code># /opt/acme-shop/compose.yaml；由管理员维护，不从 CI 上传覆盖。
@@ -309,10 +296,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: actions/setup-go@v5
-        with: {go-version-file: go.mod}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache-dependency-path: go.sum}
       - run: go vet ./... &amp;&amp; go test -race ./...
   push-image:
     needs: verify
@@ -323,10 +310,10 @@ jobs:
       contents: read
       packages: write  # 允许内置 GITHUB_TOKEN 写入 GHCR
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: github.event_name == 'push' &amp;&amp; github.ref == 'refs/heads/main'
         with:
           registry: ghcr.io
@@ -340,14 +327,14 @@ jobs:
           echo "name=$name" &gt;&gt; "$GITHUB_OUTPUT"
       # 自动生成 ghcr.io/org/repo:sha-xxxxxxx 与语义化标签
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -388,7 +375,7 @@ jobs:
     environment:
       name: ${{ inputs.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - name: Deploy exact digest using the environment's SSH credentials
         shell: bash
@@ -444,9 +431,60 @@ ssh -F /dev/null -T -i "$work/key" -p "$SSH_PORT" \
   -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
   "$SSH_USER@$SSH_HOST" "$IMAGE_REF"</code></pre></div>
   <p><strong>验收与失败处理：</strong>向 main 合入后应看到测试通过、镜像摘要输出、预发部署及 HTTPS 探活成功，随后 production 等待审批；未批准时生产 SSH Step 不启动，也拿不到该环境的 Secrets。批准后两套环境的 <code>.env</code> 应记录同一个 <code>image@sha256:…</code>，可由管理员结合容器实际镜像与 Registry manifest 核对。远端拉取、重建或本机探活失败时，前文脚本尝试恢复旧版并返回非零，流水线保持失败，不会继续晋升。</p>
-  <p><strong>范围与边界：</strong>HTTPS 冒烟失败会阻断生产晋升或使生产 Job 失败，但本例不会因此自动撤销已成功的远端更新；须先分辨入口、网络与应用故障，再用受控入口部署上个已验收 digest。健康探活不能代替业务端到端测试，项目应将必要的验收测试加在预发 Job 的 SSH 部署之后。取消或 SSH 中断不保证远端已经停止，重试前先核对服务器状态；本例不处理数据库迁移或跨服务器事务。整条工作流占用同一个 production 并发组，审批期间后续发布也会等待，默认仅保留最新等待项；历史工作流重跑也可能重新部署旧版，生产审批必须核对提交与摘要。</p>
+  <p><strong>范围与边界：</strong>HTTPS 冒烟失败会阻断生产晋升或使生产 Job 失败，但本例不会因此自动撤销已成功的远端更新；须先分辨入口、网络与应用故障，再用受控入口部署上个已验收 digest。健康探活不能代替业务端到端测试，项目应将必要的验收测试加在预发 Job 的 SSH 部署之后。取消或 SSH 中断不保证远端已经停止，重试前先核对服务器状态；本节基础闭环不执行数据库迁移；有迁移时按 <a href="#sc-db-migrate">06.7</a> 在服务器发布脚本的同一把锁内增加前置迁移，跨服务器事务仍需另行设计。整条工作流占用同一个 production 并发组，审批期间后续发布也会等待，默认仅保留最新等待项；历史工作流重跑也可能重新部署旧版，生产审批必须核对提交与摘要。</p>
   <p style="font-size:12.5px;">依据：<a href="https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows" target="_blank" rel="noopener">可复用工作流与环境级 Secrets</a> · <a href="https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments" target="_blank" rel="noopener">Environment 审批与套餐范围</a> · <a href="https://docs.docker.com/engine/security/rootless/" target="_blank" rel="noopener">Rootless Docker 配置</a>。</p>
-</div>
+</div></div></details>
+<!-- 场景 4 -->
+<div class="wb-card" id="sc-pages" style="background:var(--plop-paper);">
+    <div class="washi-tape"></div>
+    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.4 · 前端静态站与文档库自动上线：零 Token 构建发布 GitHub Pages</div>
+    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.4 不用维护 <code>gh-pages</code> 脏分支，官方 OIDC Action 直接托管静态产物</h3>
+    <p style="font-size:13.1px;">
+      <strong>需求与设计</strong>：无论是 Vite / Vue / React 打包出的前端静态站，还是像本知识库这样的纯静态手账站，以前都要靠脚本往 <code>gh-pages</code> 分支强推构建产物。现在在仓库 Settings → Pages 把 Source 切为 <strong>GitHub Actions</strong>，即可用官方无密钥流水线直接部署。
+    </p>
+    <div class="plop-code-box" style="margin-bottom:8px;">
+      <div class="plop-code-head">
+        <span>deploy-pages.yml · 前端构建并安全发布 Pages</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-pages', this)">复制</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-pages"><code><span class="c-kw">on</span>:
+  <span class="c-kw">push</span>:
+    <span class="c-kw">branches</span>: [<span class="c-str">"main"</span>]
+
+<span class="c-kw">permissions</span>:
+  <span class="c-kw">contents</span>: read
+  <span class="c-kw">pages</span>: write      <span class="c-cm"># 授予发布 Pages 权限</span>
+  <span class="c-kw">id-token</span>: write   <span class="c-cm"># 用于 Pages 部署来源身份核验</span>
+
+<span class="c-kw">concurrency</span>:
+  <span class="c-kw">group</span>: <span class="c-str">"pages"</span>
+  <span class="c-kw">cancel-in-progress</span>: false
+
+<span class="c-kw">defaults</span>:
+  <span class="c-kw">run</span>:
+    <span class="c-kw">shell</span>: bash
+
+<span class="c-kw">jobs</span>:
+  <span class="c-kw">build-and-deploy</span>:
+    <span class="c-kw">environment</span>:
+      <span class="c-kw">name</span>: github-pages
+      <span class="c-kw">url</span>: ${{ steps.deployment.outputs.page_url }}
+    <span class="c-kw">runs-on</span>: ubuntu-latest
+    <span class="c-kw">steps</span>:
+      - <span class="c-kw">uses</span>: actions/checkout@v7
+      - <span class="c-kw">uses</span>: actions/setup-node@v7
+        <span class="c-kw">with</span>: { <span class="c-kw">node-version</span>: <span class="c-str">"22"</span>, <span class="c-kw">cache</span>: <span class="c-str">"npm"</span> }
+      - <span class="c-kw">run</span>: npm ci &amp;&amp; npm run build
+      - <span class="c-kw">uses</span>: actions/configure-pages@v6
+      - <span class="c-kw">uses</span>: actions/upload-pages-artifact@v5
+        <span class="c-kw">with</span>: { <span class="c-kw">path</span>: <span class="c-str">"./dist"</span> }
+      - <span class="c-kw">id</span>: deployment
+        <span class="c-kw">uses</span>: actions/deploy-pages@v5</code></pre>
+    </div>
+    <p style="font-size:12.3px; color:var(--plop-ink-soft); margin:0;">
+      <strong>前端避坑</strong>：若站点挂载在子路径（如 <code>https://user.github.io/shop-admin/</code>），Vite 配置务必设好 <code>base: '/shop-admin/'</code>，否则首屏静态资源会请求根路径报 404（回顾 <a href="../browser/index.html">《浏览器篇》发版白屏</a>）。
+    </p>
+  </div>
 
 <!-- 场景 5 & 6 -->
 <div class="wb-grid-2" style="margin-bottom:20px;">
@@ -456,7 +494,7 @@ ssh -F /dev/null -T -i "$work/key" -p "$SSH_PORT" \
     <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 06.5 打个 Git Tag 自动编出 Linux / macOS / Windows 安装包并附更新日志</h3>
     <p style="font-size:13.1px;">
       <strong>需求与避坑</strong>：开发 CLI 命令行工具或桌面端时，推送 <code>git tag v1.2.0 &amp;&amp; git push origin v1.2.0</code> 即自动打包多平台二进制与 SHA256 校验和。<br>
-      <strong>浅克隆注意事项</strong>：<code>actions/checkout@v4</code> 默认只拉最近 1 条提交（<code>fetch-depth: 1</code>），而生成与上一个版本之间的 Changelog 需要完整历史标签对比，因此<strong>必须显式设置 <code>fetch-depth: 0</code></strong>。
+      <strong>浅克隆注意事项</strong>：<code>actions/checkout@v7</code> 默认只拉最近 1 条提交（<code>fetch-depth: 1</code>），而生成与上一个版本之间的 Changelog 需要完整历史标签对比，因此<strong>必须显式设置 <code>fetch-depth: 0</code></strong>。
     </p>
     <div class="plop-code-box" style="margin-bottom:0;">
       <div class="plop-code-head">
@@ -478,11 +516,11 @@ ssh -F /dev/null -T -i "$work/key" -p "$SSH_PORT" \
   <span class="c-kw">release</span>:
     <span class="c-kw">runs-on</span>: ubuntu-latest
     <span class="c-kw">steps</span>:
-      - <span class="c-kw">uses</span>: actions/checkout@v4
+      - <span class="c-kw">uses</span>: actions/checkout@v7
         <span class="c-kw">with</span>:
           <span class="c-kw">fetch-depth</span>: 0  <span class="c-cm"># 拉取完整提交与历史 Tag，供计算变更日志</span>
-      - <span class="c-kw">uses</span>: actions/setup-go@v5
-        <span class="c-kw">with</span>: { <span class="c-kw">go-version</span>: <span class="c-str">"1.23"</span> }
+      - <span class="c-kw">uses</span>: actions/setup-go@v7
+        <span class="c-kw">with</span>: { <span class="c-kw">go-version-file</span>: go.mod, <span class="c-kw">cache-dependency-path</span>: go.sum }
       - <span class="c-kw">name</span>: Build multi-platform binaries &amp; checksums
         <span class="c-kw">run</span>: |
           mkdir -p dist
@@ -527,7 +565,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       order: ${{ steps.filter.outputs.order }}
     steps:
-      - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: |
@@ -546,8 +584,8 @@ jobs:
     if: ${{ needs.changes.outputs.web == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: {node-version: '22'}
       # 假设 apps/web 是独立 npm 项目并包含自己的 package-lock.json。
       - run: npm --prefix apps/web ci &amp;&amp; npm --prefix apps/web test
@@ -556,9 +594,9 @@ jobs:
     if: ${{ needs.changes.outputs.order == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: {go-version: '1.23', cache-dependency-path: services/order/go.sum}
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: services/order/go.mod, cache-dependency-path: services/order/go.sum}
       - run: cd services/order &amp;&amp; go test ./...
   ci-gate:
     if: always()
@@ -586,58 +624,67 @@ jobs:
 <!-- 场景 7 & 8 -->
 <div class="wb-grid-2" style="margin-bottom:18px;">
   <div class="wb-card" id="sc-db-migrate" style="background:var(--plop-paper);">
-    <div class="washi-tape"></div>
-    <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.7 · 含数据库表结构变更的发布流水线：独立前置 Migration Job 与向后兼容原则</div>
-    <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 06.7 别让 10 个业务副本启动时一起抢着跑 <code>AutoMigrate</code></h3>
-    <p style="font-size:13.1px;">
-      <strong>常见事故</strong>：把 ORM 的自动建表/改表写在业务服务 <code>main()</code> 启动入口，滚动发布时 10 个新 Pod 同时连上生产库抢锁跑 DDL，轻则锁超时启动失败，重则把核心业务表锁死。<br>
-      <strong>正确编排顺序</strong>：将数据库迁移拆成部署流水线里的<strong>单实例前置步骤（<code>migrate</code> Job → 成功后才启动 <code>rollout-app</code> Job）</strong>，且每次提交只做<strong>向后兼容的增量 DDL（如新增可空列、加索引）</strong>；旧列删除需等待旧代码全部下线、数据回填与读写切换验证完成，且确认不再需要回滚到依赖旧列的版本后再安排。迁移工具的全局迁移锁与数据库 DDL 锁等待是不同层次，新增列或索引也可能阻塞业务。
-    </p>
-    <div class="plop-code-box" style="margin-bottom:0;">
-      <div class="plop-code-head">
-        <span>db-safe-release.yml · 先单点跑迁移，成功后再滚动更新应用</span>
-        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-migrate', this)">复制</button>
-      </div>
-      <pre class="plop-code-pre" id="code-sc-migrate"><code><span class="c-cm"># 同一生产环境的迁移与发布共用并发组；其他发布工作流也使用同一组名。</span>
-<span class="c-kw">concurrency</span>:
-  <span class="c-kw">group</span>: production
-  <span class="c-kw">cancel-in-progress</span>: false
-<span class="c-kw">defaults</span>:
-  <span class="c-kw">run</span>:
-    <span class="c-kw">shell</span>: bash
-
-<span class="c-kw">jobs</span>:
-  <span class="c-kw">db-migrate</span>:
-    <span class="c-kw">runs-on</span>: ubuntu-latest
-    <span class="c-kw">environment</span>: production
-    <span class="c-kw">steps</span>:
-      - <span class="c-kw">uses</span>: actions/checkout@v4
-      <span class="c-cm"># 前提：迁移文件已在 PR 审查并在预发验证；本例没有自动危险 SQL 检查器。</span>
-      <span class="c-cm"># -lock-timeout 仅限制获取迁移协调锁的等待，不限制 DDL 元数据锁或语句执行时间。</span>
-      <span class="c-cm"># 数据库侧另配锁等待/语句超时；同环境的迁移与应用发布须整体串行，避免版本交错。</span>
-      - <span class="c-kw">name</span>: Run versioned SQL migrations (golang-migrate / Atlas)
-        <span class="c-kw">env</span>:
-          <span class="c-kw">DB_URL</span>: ${{ secrets.PROD_MIGRATE_DB_URL }}
-        <span class="c-kw">run</span>: |
-          docker run --rm -v "$PWD/migrations:/migrations" migrate/migrate:v4.18.1 \
-            -path=/migrations -database "$DB_URL" -lock-timeout 15 up
-
-  <span class="c-cm"># 编排示意：此 Job 的 echo 需替换为已验证的实际发布脚本。</span>
-  <span class="c-kw">rollout-app</span>:
-    <span class="c-kw">needs</span>: db-migrate  <span class="c-cm"># 迁移失败则直接熔断中止，绝不把新版代码推上线</span>
-    <span class="c-kw">runs-on</span>: ubuntu-latest
-    <span class="c-kw">steps</span>:
-      - <span class="c-kw">run</span>: echo "Rolling out application pods after schema expansion..."</code></pre>
-    </div>
-  </div>
+<div class="washi-tape"></div><div class="chapter-q-pill">06.7 · 数据库迁移：服务器内网执行、同锁发布与向后兼容</div><h3>06.7 数据库迁移与应用发布的串行闭环</h3>
+<p>将数据库迁移从业务进程启动中拆出，按“获取环境发布锁 → 执行一次迁移 → 成功后更新应用”执行。仅做向后兼容的增量 DDL（Data Definition Language，数据定义语言）；新增可空列或索引也可能阻塞业务，数据库语句/锁等待超时与工具的迁移协调锁需要分别配置。</p>
+<p>GitHub 托管 Runner 不能默认访问私有生产库。原来的直连示例只有在受控网络已经打通时才成立，不应为它开放数据库公网端口。三种常见做法如下，按当前架构任选其一：</p>
+<div class="table-wrap"><table class="plop-table"><thead><tr><th>执行位置</th><th>网络与凭据</th><th>适用条件</th></tr></thead><tbody>
+<tr><td>推荐主线：SSH 触发服务器固定入口</td><td>Runner 只传镜像 digest，数据库地址与凭据留在服务器</td><td>复用 06.3 受限入口，将迁移并入同一服务器发布脚本</td></tr>
+<tr><td>内网自托管 Runner</td><td>Runner 位于数据库可达网络，使用受保护生产 Environment</td><td>隔离不可信 PR 与构建权限，不能给公开 PR 提供生产网络</td></tr>
+<tr><td>发布前一次性迁移容器 / Job</td><td>部署平台在应用内网启动，注入专用迁移凭据</td><td>保证只执行一个协调者、成功后发布，并与其他发布共用锁</td></tr></tbody></table></div>
+<p>第一种负责“谁触发、在哪里执行”，第三种负责“迁移进程如何运行”，两者可组合。以下主线就是 SSH 固定入口触发服务器上的一次性容器；不再让 GitHub Secrets 保存生产数据库连接串。</p>
+<h4>先准备镜像、网络与服务器文件</h4><ol>
+<li>沿用 <a href="#sc-delivery-loop">06.3 完整工作流、Environment 审批与 Rootless Docker</a>，不是另外建立一条绕过预发的生产流水线。固定入口仍只接收指定仓库的完整 digest。</li>
+<li>迁移 SQL 使用 golang-migrate 的版本文件名（例如 000001_add_coupon.up.sql），先审查并在预发验证。应用 Dockerfile 的最终阶段加入下方 COPY，让本次应用与 SQL 一起构建、按同一 digest 晋升。</li>
+<li>管理员在两套环境各准备自己的 shop-backend Docker 网络与可达数据库；数据库不发布公网端口。部署篇主线为 rootful，这里为 Rootless，不能直接复用另一个 daemon 的网络或卷。现有部署架构不同需先适配。</li>
+<li>服务器创建 migrate.env（0600、仅部署账号及管理员可读），内容为本环境 DB_URL；账号仅有迁移所需权限。密码中的 URI 特殊字符按驱动规则编码。不要把它写进仓库、前端或构建镜像。</li>
+<li>管理员安装下方固定钩子，并在 /opt/acme-shop 执行 <code>touch migration.required</code> 标记该环境必须迁移；每套环境分别配置，代码中仓库名与网络名按真实环境替换。06.3 服务器脚本在持有 .deploy.lock、尚未改变 IMAGE_REF 时调用它；没有启用标记且没有安装钩子时，06.3 仍仅发布应用；启用标记后即使钩子意外缺失，也会阻止应用更新。<strong>本节不可只复制工作流而漏装钩子。</strong></li></ol>
+<div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>应用 Dockerfile 最终阶段 / 与应用同一镜像的迁移文件</span><button type="button" class="sticker-btn" onclick="copyText('code-sc-migrate-image', this)">复制</button></div><pre class="plop-code-pre" id="code-sc-migrate-image"><code># 项目根目录含 migrations/*.up.sql；此行加在最终运行阶段，路径固定。
+COPY migrations/ /migrations/</code></pre></div><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / 固定迁移钩子，先迁移再由原脚本更新应用</span><button type="button" class="sticker-btn" onclick="copyText('code-sc-migrate', this)">复制</button></div><pre class="plop-code-pre" id="code-sc-migrate"><code>#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+# 管理员安装为 /usr/local/libexec/acme-migrate-before-deploy（0755，不由 CI 覆盖）。
+# 仅供 06.3 发布脚本在持有 .deploy.lock 时调用；不作为独立 SSH 命令。
+ref=${1:?缺少本次发布镜像 digest}
+[[ "$ref" =~ ^ghcr\.io/acme/shop@sha256:[a-f0-9]{64}$ ]] || exit 1
+cd /opt/acme-shop
+# migrate.env 仅在服务器：DB_URL=mysql://迁移账号:编码后的密码@tcp(mysql:3306)/shop
+# 要求该 Rootless daemon 内已有 shop-backend 网络及数据库，账号只授所需迁移权限。
+[[ -s migrate.env ]] || exit 1
+docker pull "$ref"
+work=$(mktemp -d /opt/acme-shop/.migrate.XXXXXX)
+cid=""
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  if [[ -n "$cid" ]]; then docker rm -f "$cid" &gt;/dev/null 2&gt;&amp;1 || true; fi
+  rm -rf -- "$work"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# 只创建容器，不启动应用；SQL 从本次已审查、已预发验收的同一镜像取出。
+cid=$(docker create "$ref")
+mkdir "$work/sql"
+docker cp "$cid:/migrations/." "$work/sql/"
+# 教学固定版本标签；生产由管理员固定验收后的 migrator 镜像 digest。
+# DB_URL 在容器内展开，不由 Runner 传输，也不写入宿主机命令参数或 CI 日志。
+docker run --rm --network shop-backend --env-file migrate.env \
+  --mount "type=bind,src=$work/sql,dst=/migrations,readonly" \
+  --entrypoint /bin/sh migrate/migrate:v4.20.1 -ec \
+  'exec migrate -path=/migrations -database "$DB_URL" -lock-timeout 15 up'
+</code></pre></div><p><strong>工作流如何接入：</strong>继续使用 06.3 的 <code>verify → push-image → deploy-staging → deploy-production</code>；相同 SSH 命令只传镜像 digest，服务器固定入口调用原发布脚本，原脚本在同一把锁内执行此钩子，再 pull/up app 和探活。不创建另一个独立 migrate Workflow，因此预发、生产审批与镜像传递保持同一条交付链。</p>
+<p><strong>验收与失败处理：</strong>预发先验证正常迁移，再制造一条失败迁移，确认远端非零退出、应用镜像与 .env 保持旧版，生产不晋升；同时发起第二次服务器发布应因锁占用而拒绝。迁移执行期间断线/断电或 SQL 失败可能留下已提交变更和 dirty 状态，需要检查迁移版本及数据库后人工恢复，不能自动 force/down/drop。应用更新失败时仍尝试恢复旧应用，已经成功的数据库迁移不自动撤回。</p>
+<p>旧列删除应等旧代码退出、回填和读写切换完成且回滚窗口关闭后单独安排。此处没有自动危险 SQL 审核器；健康探针通过也不能证明数据迁移业务语义正确。<a href="https://github.com/golang-migrate/migrate/blob/v4.20.1/database/mysql/README.md">MySQL 驱动与锁参数</a> · <a href="../deploy/index.html#network-security">数据库端口与网络边界</a>。</p></div>
 
   <div class="wb-card" id="sc-cron-alert" style="background:var(--plop-paper);">
     <div class="washi-tape pink"></div>
     <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-horn"></use></svg> 06.8 · 定时线上冒烟巡检与失败告警：Cron 拨测核心接口并推送飞书/企微 Webhook</div>
     <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-horn"></use></svg> 06.8 低成本搭建外部黑盒巡检与流水线红灯即时群通知</h3>
     <p style="font-size:13.1px;">
-      <strong>需求与设计</strong>：每隔 30 分钟从外部网络拨测一次线上核心下单查询接口与证书有效期，或者在主干 CI 变红时第一时间往研发群推送带直达日志链接的告警卡片，避免流水线挂了一整天没人看邮件。
+      <strong>需求与设计</strong>：计划每隔 30 分钟从外部网络对健康地址做一次补充 HTTPS 拨测，或者在主干 CI 变红时第一时间往研发群推送带直达日志链接的告警卡片，避免流水线挂了一整天没人看邮件。
     </p>
+<div class="plop-callout tip" style="margin:12px 0;"><strong>调度边界：</strong>schedule 仅运行默认分支上的工作流；繁忙时可能延迟，严重时排队任务可能被丢弃。公开仓库 60 天没有活动会自动停用定时任务。示例避开整点并提供 workflow_dispatch 手动验证，但不保证准时执行；未触发的任务也不会执行 failure() 告警。正式可用性监控使用独立外部拨测服务（如 UptimeRobot 或云厂商拨测），配置失败通知与监控自身异常提醒。本例 curl 只验证当前 TLS 与 HTTP 响应，不做证书剩余天数预警或业务下单校验。<a href="https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule">GitHub schedule 官方限制</a>。</div>
     <div class="plop-code-box" style="margin-bottom:0;">
       <div class="plop-code-head">
         <span>smoke-alert.yml · 定时黑盒拨测 + 失败发送 Webhook 卡片</span>
@@ -645,7 +692,7 @@ jobs:
       </div>
       <pre class="plop-code-pre" id="code-sc-alert"><code><span class="c-kw">on</span>:
   <span class="c-kw">schedule</span>:
-    - <span class="c-kw">cron</span>: <span class="c-str">"*/30 * * * *"</span>
+    - <span class="c-kw">cron</span>: <span class="c-str">"7,37 * * * *"</span>
   <span class="c-kw">workflow_dispatch</span>:
 
 <span class="c-kw">defaults</span>:
@@ -678,7 +725,7 @@ jobs:
 <div class="wb-card" style="background:var(--plop-sheet);">
   <h4 id="quiz-06" style="margin:0 0 8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景题（先想答案，再点击展开）</h4>
   <details class="plop-drawer">
-    <summary><span class="plop-drawer-title">1. 在场景 06.5 打 Tag 发版流水线里，如果忘了给 <code>actions/checkout@v4</code> 配 <code>fetch-depth: 0</code>，运行 <code>git describe --tags --abbrev=0 HEAD^</code> 找上一个版本号时会报什么错？</span></summary>
+    <summary><span class="plop-drawer-title">1. 在场景 06.5 打 Tag 发版流水线里，如果忘了给 <code>actions/checkout@v7</code> 配 <code>fetch-depth: 0</code>，运行 <code>git describe --tags --abbrev=0 HEAD^</code> 找上一个版本号时会报什么错？</span></summary>
     <div class="drawer-body">
       <p>会报错 <code>fatal: No names found, cannot describe anything</code> 或提示 <code>HEAD^</code> 不存在。因为默认 <code>fetch-depth: 1</code> 只拉取了当前最新这 1 个提交的孤立快照，本地 <code>.git</code> 里根本没有父提交链和历史 Tag 记录。</p>
     </div>
@@ -690,9 +737,9 @@ jobs:
     </div>
   </details>
   <details class="plop-drawer">
-    <summary><span class="plop-drawer-title">3. 场景 06.7 里，如果新上线的代码 <code>v1.2</code> 出了业务逻辑 Bug 需要紧急回滚回 <code>v1.1</code>，刚才 <code>db-migrate</code> 已经给订单表新增了一个可空字段 <code>coupon_code VARCHAR(32) NULL</code>，回滚应用代码时必须马上同时回滚数据库删掉这一列吗？</span></summary>
+    <summary><span class="plop-drawer-title">3. 场景 06.7 里，如果新上线的代码 <code>v1.2</code> 出了业务逻辑 Bug 需要紧急回滚回 <code>v1.1</code>，刚才服务器迁移钩子已经给订单表新增了一个可空字段 <code>coupon_code VARCHAR(32) NULL</code>，回滚应用代码时必须马上同时回滚数据库删掉这一列吗？</span></summary>
     <div class="drawer-body">
-      <p><strong>不需要，也不应该在紧急止血时执行 <code>DROP COLUMN</code>。</strong>正因为新增的是向后兼容的可空列（或带默认值的列），旧版 <code>v1.1</code> 的 <code>SELECT id, status FROM orders</code> 与 <code>INSERT</code> 只要明确写了列名，多出一列可空字段对 <code>v1.1</code> 完全透明无感，直接秒切回 <code>v1.1</code> 镜像即可恢复业务，同时保住了灰度期间已写入的新字段数据不丢失。</p>
+      <p><strong>不需要，也不应该在紧急止血时执行 <code>DROP COLUMN</code>。</strong>正因为新增的是向后兼容的可空列（或带默认值的列），旧版 <code>v1.1</code> 的 <code>SELECT id, status FROM orders</code> 与 <code>INSERT</code> 只要明确写了列名，多出一列可空字段对 <code>v1.1</code> 完全透明无感，恢复已验收的 <code>v1.1</code> 镜像并重新验证业务，同时保住了灰度期间已写入的新字段数据不丢失。</p>
     </div>
   </details>
   <details class="plop-drawer">

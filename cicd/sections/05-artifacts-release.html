@@ -21,8 +21,8 @@
     在流水线中传递构建产物有两类不同生命周期的载体：
   </p>
   <ul>
-    <li><strong>工作流临时制品（<code>actions/upload-artifact@v4</code> / <code>download-artifact@v4</code>）</strong>：用于<strong>同一次流水线运行内部跨 Job 传文件</strong>（例如 <code>build</code> 任务编出前端 <code>dist/</code> 静态包上传，下游 <code>deploy-pages</code> 任务下载发布），或保存单测覆盖率报告、端到端失败截图供人工下载排障（建议设置 <code>retention-days: 7</code> 自动过期省存储配额）。</li>
-    <li><strong>持久化制品仓库（Container / Package Registry）</strong>：如 <strong>GHCR（GitHub Container Registry，GitHub 容器镜像仓库）</strong>、<strong>ACR（Alibaba Cloud Container Registry，阿里云容器镜像服务）</strong> 或私有 Harbor。生产交付遵循<strong>「Build Once, Deploy Anywhere（一次构建，到处部署）」</strong>设计原则：代码合入时只打包一次镜像，打上用于追溯源码的 Git SHA 标签（如 <code>sha-a1b2c3d</code>），并记录构建输出的镜像 digest（内容摘要，如 <code>sha256:…</code>），先拉到预发环境注入预发环境变量验收，验收通过后生产环境<strong>按 <code>image@sha256:…</code> 拉取预发验收过的同一个镜像</strong>注入生产环境变量启动——彻底杜绝“二次编译时上游某个未锁死的小依赖悄悄变了”以及覆盖式 <code>:latest</code> 标签无法精准回滚的问题。</li>
+    <li><strong>工作流临时制品（<code>actions/upload-artifact@v7</code> / <code>download-artifact@v8</code>）</strong>：用于<strong>同一次流水线运行内部跨 Job 传文件</strong>（例如 <code>build</code> 任务编出前端 <code>dist/</code> 静态包上传，下游 <code>deploy-pages</code> 任务下载发布），或保存单测覆盖率报告、端到端失败截图供人工下载排障（建议设置 <code>retention-days: 7</code> 自动过期省存储配额）。</li>
+    <li><strong>持久化制品仓库（Container / Package Registry）</strong>：如 <strong>GHCR（GitHub Container Registry，GitHub 容器镜像仓库）</strong>、<strong>ACR（Alibaba Cloud Container Registry，阿里云容器镜像服务）</strong> 或私有 Harbor。生产交付遵循<strong>「Build Once, Deploy Anywhere（一次构建，到处部署）」</strong>设计原则：代码合入时只打包一次镜像，打上用于追溯源码的 Git SHA（Secure Hash Algorithm，安全散列算法） 标签（如 <code>sha-a1b2c3d</code>），并记录构建输出的镜像 digest（内容摘要，如 <code>sha256:…</code>），先拉到预发环境注入预发环境变量验收，验收通过后生产环境<strong>按 <code>image@sha256:…</code> 拉取预发验收过的同一个镜像</strong>注入生产环境变量启动——彻底杜绝“二次编译时上游某个未锁死的小依赖悄悄变了”以及覆盖式 <code>:latest</code> 标签无法精准回滚的问题。</li>
   </ul>
 
   <p><strong>标签与摘要的边界：</strong>SHA 标签和版本号标签都可以被覆盖；只有启用仓库不可变标签策略，才能约束标签更新。生产晋升应使用构建步骤输出的 digest，并保留对应镜像，避免同一源码重建或标签覆盖后部署到不同内容。多架构构建记录镜像索引 digest，由运行平台选择对应架构的子镜像。</p>
@@ -40,12 +40,12 @@
   <span class="c-kw">build-web</span>:
     <span class="c-kw">runs-on</span>: ubuntu-latest
     <span class="c-kw">steps</span>:
-      - <span class="c-kw">uses</span>: actions/checkout@v4
-      - <span class="c-kw">uses</span>: actions/setup-node@v4
+      - <span class="c-kw">uses</span>: actions/checkout@v7
+      - <span class="c-kw">uses</span>: actions/setup-node@v7
         <span class="c-kw">with</span>: { <span class="c-kw">node-version</span>: <span class="c-str">"22"</span>, <span class="c-kw">cache</span>: <span class="c-str">"npm"</span> }
       - <span class="c-kw">run</span>: npm ci &amp;&amp; npm run build
       - <span class="c-kw">name</span>: Upload static bundle
-        <span class="c-kw">uses</span>: actions/upload-artifact@v4
+        <span class="c-kw">uses</span>: actions/upload-artifact@v7
         <span class="c-kw">with</span>:
           <span class="c-kw">name</span>: web-dist
           <span class="c-kw">path</span>: dist/
@@ -57,7 +57,7 @@
     <span class="c-kw">runs-on</span>: ubuntu-latest
     <span class="c-kw">steps</span>:
       <span class="c-cm"># 在另一台全新 Runner 上直接拉回刚才编好的 dist/ 目录，无需重复编译</span>
-      - <span class="c-kw">uses</span>: actions/download-artifact@v4
+      - <span class="c-kw">uses</span>: actions/download-artifact@v8
         <span class="c-kw">with</span>:
           <span class="c-kw">name</span>: web-dist
           <span class="c-kw">path</span>: dist/
@@ -204,7 +204,7 @@
   <details class="plop-drawer">
     <summary><span class="plop-drawer-title">2. 采用滚动更新或金丝雀发布时，小林在一次发版里把数据库 <code>orders</code> 表的字段 <code>total_price</code> 直接 <code>ALTER TABLE RENAME COLUMN</code> 改名成了 <code>pay_amount</code>，为什么刚发到一半线上就大面积报 500 错误？</span></summary>
     <div class="drawer-body">
-      <p>因为滚动和灰度期间<strong>旧版代码 <code>v1.1</code> 与新版代码 <code>v1.2</code> 同时连着同一个生产数据库</strong>。表字段一旦直接改名，还没来得及下线的 <code>v1.1</code> 实例执行旧 SQL 查 <code>total_price</code> 立刻报 <code>Unknown column</code>；万一 <code>v1.2</code> 有 Bug 想切回 <code>v1.1</code> 连回滚的路都断了。线上平滑变更必须遵循<strong>扩张-收缩（Expand-Contract）向后兼容分步迁移</strong>（详见下一章 <a href="#sc-db-migrate">06.7</a> 及 <a href="../backend/index.html">《服务端稳定性》</a>）。</p>
+      <p>因为滚动和灰度期间<strong>旧版代码 <code>v1.1</code> 与新版代码 <code>v1.2</code> 同时连着同一个生产数据库</strong>。表字段一旦直接改名，还没来得及下线的 <code>v1.1</code> 实例执行旧 SQL（Structured Query Language，结构化查询语言） 查 <code>total_price</code> 立刻报 <code>Unknown column</code>；万一 <code>v1.2</code> 有 Bug 想切回 <code>v1.1</code> 连回滚的路都断了。线上平滑变更必须遵循<strong>扩张-收缩（Expand-Contract）向后兼容分步迁移</strong>（详见下一章 <a href="#sc-db-migrate">06.7</a> 及 <a href="../backend/index.html">《服务端稳定性》</a>）。</p>
     </div>
   </details>
   <details class="plop-drawer">

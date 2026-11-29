@@ -58,22 +58,31 @@
 
   <div class="plop-code-box" style="margin-bottom:0;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> .git/hooks/pre-commit · 轻量防大文件与密钥特征拦截示例</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> .git/hooks/pre-commit · 环境文件与密钥扫描示例</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-git-hook', this)">复制脚本</button>
     </div>
-    <pre class="plop-code-pre" id="code-git-hook"><code><span class="c-cm">#!/usr/bin/env sh</span>
-<span class="c-cm"># 写好脚本后记得赋执行权限：chmod +x .git/hooks/pre-commit</span>
-
-<span class="c-cm"># 1. 若项目安装了 gitleaks，提交前自动扫描暂存区是否含 API Key / 私钥</span>
-<span class="c-kw">if</span> command -v gitleaks &gt;/dev/null 2&gt;&amp;1; <span class="c-kw">then</span>
-  gitleaks protect <span class="c-flag">--staged --verbose</span> || exit 1
-<span class="c-kw">fi</span>
-
-<span class="c-cm"># 2. 仅拦截新增/修改/重命名（--diff-filter=ACMR），避免阻断 git rm --cached .env 清理</span>
-<span class="c-kw">if</span> git diff <span class="c-flag">--cached --name-only --diff-filter=ACMR</span> | grep -qE <span class="c-str">'(^|/)\.env(\..+)?$'</span>; <span class="c-kw">then</span>
-  echo <span class="c-str">"[Blocked] 检测到暂存区包含 .env 环境文件，已拦截本次提交。"</span>
+    <p>文件名检查直接使用 Git 路径匹配；Gitleaks 按 <a href="https://github.com/gitleaks/gitleaks/blob/v8.30.1/.pre-commit-hooks.yaml">8.30.1 官方钩子</a>核对。detect/protect 自 8.19.0 起弃用但仍保留，新示例使用 git 子命令；本地未安装扫描器时会提示，团队远端门禁应强制扫描。</p>
+    <pre class="plop-code-pre" id="code-git-hook"><code>#!/usr/bin/env sh
+# 适用：Git 2.30+、Gitleaks 8.30.1（按官方该版本钩子配置核对）。
+# 写入 .git/hooks/pre-commit 后：chmod +x .git/hooks/pre-commit
+# 全部暂存改动均扫描，包括模板；--redact 避免把发现的密钥原文打印出来。
+if command -v gitleaks &gt;/dev/null 2&gt;&amp;1; then
+  gitleaks git --pre-commit --redact --staged --verbose || exit 1
+else
+  echo '[提示] 未安装 Gitleaks，本地仅检查文件名；远端仍须配置密钥扫描。' &gt;&amp;2
+fi
+# 仅拦截新增/修改/复制/重命名，允许 git rm --cached .env 清理跟踪。
+# 模板后缀放行，仅能存占位配置；文件名放行不代表绕过上面的密钥扫描。
+# 让 Git pathspec 匹配路径，避免自行按行解析文件名而漏掉空格/换行等路径。
+blocked=$(git diff --cached --name-only --diff-filter=ACMR -- \
+  ':(glob)**/.env' ':(glob)**/.env.*' \
+  ':(exclude,glob)**/*.example' \
+  ':(exclude,glob)**/*.sample' \
+  ':(exclude,glob)**/*.template') || exit 1
+if [ -n "$blocked" ]; then
+  printf '[Blocked] 暂存区含非模板环境文件：\n%s\n' "$blocked" &gt;&amp;2
   exit 1
-<span class="c-kw">fi</span></code></pre>
+fi</code></pre>
   </div>
 </div>
 

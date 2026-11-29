@@ -1,0 +1,62 @@
+<div class="wb-sec-header" id="nginx-https" style="background:var(--plop-mustard);"><span class="wb-sec-num">03</span><span class="wb-sec-title">Nginx 与 HTTPS：静态文件、同域 API 与证书</span></div>
+<div class="plop-callout tip" style="margin:14px 0;"><strong>🎯 学完本章你能做什么：</strong>让 Nginx 分别处理静态文件和 API，完成 HTTPS 与续期验证，处理路径、刷新和长连接问题。</div><div class="wb-card" id="deploy-nginx-routes" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>03.1 静态目录与反向代理的路径边界</h3><p>Nginx 是公网入口。请求 <code>/</code> 时读取公开前端文件；请求 <code>/api/messages</code> 时转到宿主机回环地址上的 API。后端容器必须监听容器内 <code>0.0.0.0:8080</code>，Compose 再把它发布到宿主机 <code>127.0.0.1:8080</code>。把后端容器改成只听容器自己的 127.0.0.1，会让端口映射访问不到它。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>完整初始配置 / 压缩包内 shop/nginx/shop-http.conf</span><button type="button" class="sticker-btn" onclick="copyText('deploy-nginx-config', this)">复制</button></div><pre class="plop-code-pre" id="deploy-nginx-config"><code># Ubuntu 24.04 / Nginx 1.24+，放入 /etc/nginx/sites-available/shop。
+# 本文件只用于申请证书之前的 HTTP 初始化；之后由 Certbot 配置 HTTPS。
+server {
+    listen 80;
+    server_name shop.example.com;
+    root /var/www/shop;
+    index index.html;
+    server_tokens off;
+    client_max_body_size 6m;
+    client_body_timeout 15s;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+    location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control no-cache;
+        # 此 location 自带 add_header，因此重复安全头，避免覆盖 server 级继承。
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+    }
+    location /api/ {
+        # 不带末尾 /：保留 /api/messages 这样的完整路径。
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 30s;
+        proxy_send_timeout 30s;
+    }
+    location ~ /\. { deny all; }
+}</code></pre></div><p>这里的 <code>proxy_pass http://127.0.0.1:8080;</code> 不附加 URI（Uniform Resource Identifier，统一资源标识符）路径，因此保留原始 <code>/api/</code>。若在该 location 中写成带末尾斜杠的 <code>http://127.0.0.1:8080/</code>，匹配前缀会被替换，后端收到的路径不同。两个写法不能无说明互换。</p><p>SPA（Single-Page Application，单页应用）使用前端路由时，<code>try_files</code> 在找不到文件时回到 index.html；API 使用独立 location，不能也回退成 HTML。前端请求相对地址 <code>/api/...</code> 后与页面同源，通常不需要 CORS（Cross-Origin Resource Sharing，跨源资源共享）；这不等于已经有鉴权。</p><div class="plop-callout tip" style="margin:14px 0;"><strong>💡 背后的原理：</strong>Nginx 的文件读取与上游代理是两条不同的处理路径。 · <a href="../browser/index.html">继续查对应机制</a></div></div><div class="wb-card" id="deploy-tls" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>03.2 HTTPS 申请、续期和来源配置</h3><p>先保证真实域名的 HTTP 站点能到达 Nginx，再申请证书。HTTP-01 验证需要外部访问 80；DNS-01 是另一条验证路线，适合通配符等场景，但要保护 DNS API 凭据。不要先手写指向尚不存在证书文件的 HTTPS 配置，导致 Nginx 无法启动。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>服务器 / Certbot 配置 HTTPS 与验证自动续期</span><button type="button" class="sticker-btn" onclick="copyText('deploy-certbot', this)">复制</button></div><pre class="plop-code-pre" id="deploy-certbot"><code># 服务器：先把 server_name 的 _ 改为你控制的真实域名，确认 A/AAAA 与公网 80 正确。
+sudoedit /etc/nginx/sites-available/shop
+sudo nginx -t
+sudo systemctl reload nginx
+# HTTP 站点已可访问后申请证书；邮箱也替换为真实管理邮箱。
+sudo certbot --nginx -d shop.example.com --redirect -m ops@example.com --agree-tos
+sudo certbot renew --dry-run
+systemctl list-timers --all | grep certbot
+# 确认 HTTPS 已成功后，编辑 .env：APP_ORIGIN=https://真实域名
+sudoedit /opt/acme-shop/.env
+cd /opt/acme-shop
+sudo docker compose up -d --no-deps app
+curl --fail --max-time 10 https://shop.example.com/api/status</code></pre></div><p>Nginx 插件会修改站点配置，事前留备份，执行后重新 <code>nginx -t</code> 并检查 80 跳转与 443 访问。证书到期前需要真实续期任务，不是只运行过一次申请就结束。HSTS（HTTP Strict Transport Security，HTTP 严格传输安全）应在 HTTPS、续期和相关子域名验证稳定后逐步启用，不要起步就贸然设置长期 includeSubDomains。</p><p>本示例前端在公网 HTTP 下拒绝敏感写入；HTTPS 完成后，管理员在服务器用 <code>sudo cat /opt/acme-shop/secrets/admin_token</code> 查看令牌，私下输入页面，不能把它写进 HTML、截图或 CI 日志。这是单操作员教学凭据，正式多用户系统应换成项目已有的登录和授权机制。</p></div><div class="wb-card" id="deploy-long-connections" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>03.3 SSE、WebSocket 与同源边界</h3><p>只有项目实际使用时才加长连接配置。SSE（Server-Sent Events，服务端发送事件）需要关闭代理缓冲并让后端定期发送心跳；WebSocket 需要明确转发 Upgrade 和 Connection 头。下列片段不是本练习 API 已实现的路由，粘贴后不会凭空生成聊天接口。</p><div class="plop-code-box" style="margin:14px 0;"><div class="plop-code-head"><span>Nginx 可选 location / 放进已有 server 块</span><button type="button" class="sticker-btn" onclick="copyText('deploy-stream-config', this)">复制</button></div><pre class="plop-code-pre" id="deploy-stream-config"><code># 对接实际 SSE 接口；后端需定期发事件或心跳。
+location /api/events {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 75s;
+}
+# 对接实际 WebSocket 接口。
+location /ws/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 75s;
+}</code></pre></div><p>若从 https 页面请求写死的 http API，会遇到混合内容限制；不要靠放宽 CORS 修复协议错误。<code>curl</code> 能成功也不代表浏览器一定允许访问。</p></div><div class="wb-card" id="deploy-quiz-3" style="background:var(--plop-paper); margin-bottom:20px;"><div class="washi-tape mint"></div><h3>本章即时场景题（先想答案，再展开）</h3><details class="plop-drawer"><summary><span class="plop-drawer-title">1. 首页能开，刷新 /orders/123 报 404，先改后端路由吗？</span></summary><div class="drawer-body"><p>先确定这是前端 SPA 路由还是 API。前端路径应由 Nginx try_files 回到入口；API 404 不应伪装成 index.html。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">2. 证书申请失败，就先关闭安全组或跳过 HTTPS 校验吗？</span></summary><div class="drawer-body"><p>不应。按域名解析、A/AAAA、80 可达性、Nginx 虚拟主机与验证路径逐层查；测试不要把 -k 当作最终验收通过。</p></div></details><details class="plop-drawer"><summary><span class="plop-drawer-title">3. 改了 .env 的 APP_ORIGIN，为什么页面提交仍报来源不匹配？</span></summary><div class="drawer-body"><p>运行中容器的环境变量不会随磁盘文件自动变化。重建 app 容器后检查实际来源的协议、主机和端口，不能含路径或末尾斜杠。</p></div></details></div>

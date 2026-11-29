@@ -22,7 +22,7 @@
   </p>
 
   <ul>
-    <li><strong>公开仓库严禁直接挂载常规自托管 Runner</strong>：任何人都可以 Fork 你的公开仓库，改一行 <code>ci.yml</code> 提个 PR，命令就会直接跑在你内网的服务器里，顺手扫穿整个公司内网并植入持久化木马。</li>
+    <li><strong>公开仓库严禁直接挂载常规自托管 Runner</strong>：如果不可信 Fork PR 获准在该 Runner 上运行，其修改的工作流或测试代码就可能访问 Runner 的内网与残留凭据；PR 审批不应代替执行环境隔离。</li>
     <li><strong>常驻机器存在跨任务脏文件残留与环境变量污染</strong>：上一轮构建留在 <code>/tmp</code> 或全局 Docker 镜像缓存里的临时文件，下一轮还会留在同一台宿主机上。高安全要求场景推荐使用 <strong>ARC（Actions Runner Controller，基于 Kubernetes 的一次性临时 Pod 执行器，加上 <code>--ephemeral</code> 跑完单次 Job 即刻销毁）</strong>。</li>
     <li><strong>容器内构建镜像时的 Docker Socket 逃逸风险</strong>：为了让容器化 Runner 能执行 <code>docker build</code>，很多教程直接把宿主机的 <code>-v /var/run/docker.sock:/var/run/docker.sock</code> 挂进构建容器——这等同于<strong>把宿主机的 <code>root</code> 最高控制权直接交给了流水线里的任意测试脚本</strong>（一行 <code>docker run -v /:/host --privileged alpine chroot /host</code> 即可接管整台物理机）。更稳妥的替代方案是使用隔离运行的 <strong>BuildKit Rootless 模式</strong>，或在独立临时虚拟机内运行 <strong>DinD（Docker-in-Docker，容器内运行独立 Docker 守护进程）</strong>。Rootless BuildKit 仍有后台服务；DinD 也可能需要特权，不能仅凭“套一层容器”保证隔离。原 <strong>GoogleContainerTools/kaniko</strong> 已于 2025-06-03 归档，不再作为新项目默认推荐。</li>
     <li><strong>构建机磁盘爆满（<code>No space left on device</code>）</strong>：每天几十次构建留下的悬空镜像层与构建缓存很快会塞满几百 GB 硬盘。务必在自托管构建机上配置 <code>systemd</code> 定时任务（每日低峰期执行 <code>docker system prune -af --filter "until=72h"</code> 与 <code>docker builder prune -af --filter "until=72h"</code>）。</li>
@@ -46,9 +46,10 @@
         <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 锁定完整 40 位 Commit SHA + Dependabot 自动保鲜</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-prod-pin', this)">复制配置</button>
       </div>
-      <pre class="plop-code-pre" id="code-prod-pin"><code><span class="c-cm"># 1. 在 workflows/*.yml 中对非官方第三方 Action 绑定不可变 40 位哈希（注释保留可读版本号）</span>
+      <pre class="plop-code-pre" id="code-prod-pin"><code><span class="c-cm"># 可读标签适合讲解；实际敏感工作流对官方与第三方 Action 都固定完整 40 位提交 SHA，下面以路径检测为例。
+# 在 workflows/*.yml 中绑定不可变 40 位哈希（注释保留可读版本号）</span>
 - <span class="c-kw">name</span>: Detect changed paths
-  <span class="c-kw">uses</span>: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 <span class="c-cm"># v3.0.2</span>
+  <span class="c-kw">uses</span>: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d <span class="c-cm"># v4.0.3</span>
 
 </code></pre>
     </div>
