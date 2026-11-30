@@ -1,0 +1,151 @@
+<!-- ====================================================================
+     PART 01: 模块化底座与摇树优化：CommonJS vs ESM、循环引用与 Tree-Shaking
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="modules">
+  <span class="wb-sec-num">01</span>
+  <span class="wb-sec-title">模块化底座与摇树优化：CommonJS vs ESM 动态绑定、循环引用与 Tree-Shaking 实战</span>
+  <span class="plop-tag tomato">CJS VS ESM × LIVE BINDING × TREE-SHAKING</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>吃透 CommonJS 与 ES Modules 在加载时机和导出值传递上的本质区别，推演出两套规范面对循环依赖时的不同执行结果，读懂 <code>package.json</code> 多入口字段优先级，并亲手排查项目里「为什么引入的库没被 Tree-Shaking 摇掉」以及「为什么构建完样式突然丢了」。
+</div>
+
+<!-- 01.1 · CommonJS vs ES Modules -->
+<div class="wb-card" id="cjs-vs-esm" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 01.1 · 模块化演进：从立即执行函数隔离作用域，到运行时 require 与编译期静态 import</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 01.1 CommonJS（CJS）与 ES Modules（ESM）的四点本质差异</h3>
+
+  <p>
+    早期前端把十几个 <code>&lt;script&gt;</code> 按顺序塞进 HTML，谁先谁后全靠人工排，同名全局变量一不小心就互相覆盖。起初大家用立即执行函数表达式（<code>IIFE</code>，Immediately Invoked Function Expression）自建闭包挡一挡，直到 Node.js 普及了 <strong>CommonJS（简称 <code>CJS</code>）</strong>，而 ECMAScript 2015（ES6）正式把 <strong>ES Modules（简称 <code>ESM</code>）</strong>定为语言官方标准。面试问两者区别，抓住下面这张表的前两行就抓住了命脉：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:19%">核心对比维度</th>
+          <th style="width:40%">CommonJS（<code>require / module.exports</code>）</th>
+          <th style="width:41%">ES Modules（<code>import / export</code>）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 依赖解析时机</strong></td>
+          <td><strong>运行时动态加载</strong>：<code>require(path)</code> 只是一个普通函数调用，路径甚至可以是运行时拼接的字符串 <code>require('./locale/' + lang)</code>，不跑起来根本不知道引了谁。</td>
+          <td><strong>编译期静态确定</strong>：<code>import</code> 语句必须写在模块最顶层且路径为字符串字面量，引擎和打包器<strong>不用执行代码就能画出完整的静态依赖图</strong>（注：按需异步加载另有返回 Promise 的函数式 <code>import(expr)</code>）。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 导出的是什么</strong></td>
+          <td><strong>值的浅拷贝（Value Copy）</strong>：一旦 <code>const { count } = require('./counter')</code> 拿到数字 <code>0</code>，模块内部后来再把自身变量 <code>count++</code>，外部拿到的依然是旧拷贝 <code>0</code>。</td>
+          <td><strong>值的只读动态引用绑定（Live Binding）</strong>：外部拿到的像是一扇直通原模块内部变量的只读观察窗——原模块内部调用函数把 <code>count++</code> 后，外部再去读 <code>count</code> 会<strong>实时看到新值 <code>1</code></strong>，但外部自己不能直接给导入变量重新赋值。</td>
+        </tr>
+        <tr>
+          <td><strong>3. 同步 / 异步特性</strong></td>
+          <td><strong>同步阻塞读取</strong>：Node.js 从本地磁盘读文件极快，同步没问题；但放到浏览器网络环境同步等请求会卡死页面。</td>
+          <td><strong>异步加载阶段分离</strong>：浏览器分「构建依赖图（下载）→ 实例化内存绑定 → 求值执行」三步异步推进，且原生支持模块顶层 <code>Top-Level await</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 顶层 <code>this</code> 与模式</strong></td>
+          <td>默认非严格模式，模块顶层 <code>this</code> 指向当前模块的 <code>module.exports</code> 对象。</td>
+          <td>自动强制开启严格模式（<code>'use strict'</code>），模块顶层 <code>this</code> 为 <strong><code>undefined</code></strong>。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> value-copy-vs-live-binding.js — 一道代码输出题看懂「值浅拷贝」与「动态引用绑定」</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-m1-bind', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-m1-bind"><code><span class="c-cm">// ============ 场景 A：CommonJS (counter.cjs) ============</span>
+<span class="c-kw">let</span> count = <span class="c-num">1</span>;
+<span class="c-kw">function</span> <span class="c-fn">inc</span>() { count++; }
+module.exports = { count, inc }; <span class="c-cm">// 导出那一刻已经把基本类型数字 1 拷进了新对象属性里</span>
+<span class="c-cm">// main.cjs: const c = require('./counter.cjs'); c.inc(); console.log(c.count); // 输出 1（未变！）</span>
+
+<span class="c-cm">// ============ 场景 B：ES Modules (counter.mjs) ============</span>
+<span class="c-kw">export let</span> count = <span class="c-num">1</span>;
+<span class="c-kw">export function</span> <span class="c-fn">inc</span>() { count++; }
+<span class="c-cm">// main.mjs: import { count, inc } from './counter.mjs'; inc(); console.log(count); // 输出 2（实时同步！）</span></code></pre>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频追问 1：如果 <code>A</code> 引了 <code>B</code>，<code>B</code> 又反过来引了 <code>A</code>（循环引用 Circular Dependency），两边会死循环吗？</strong>
+    <br>都不会无限死循环，但处理机制不同：
+    <br>• <strong>CommonJS 靠「缓存已执行到的半成品 <code>exports</code>」破局：</strong><code>A</code> 开始执行时立刻在 <code>require.cache</code> 里登记一个空 <code>exports</code>；跑到一半去 <code>require('B')</code>，<code>B</code> 再去 <code>require('A')</code> 时发现缓存里已经有 <code>A</code> 了，不会重新执行 <code>A</code>，而是<strong>直接拿到 <code>A</code> 截至目前已经挂载好的那一半导出属性</strong>（还没跑到的后半截属性此时是 <code>undefined</code>）。
+    <br>• <strong>ESM 靠「先建符号引用表、后执行代码」破局：</strong>在代码求值前，两边的导入导出内存槽位都已经连好了。但当 <code>B</code> 先于 <code>A</code> 求值执行时，如果 <code>B</code> 在模块顶层同步去读 <code>A</code> 里由 <code>const / let</code> 声明但还没执行到初始化语句的导出变量，就会触发<strong>暂时性死区（<code>TDZ</code>，Temporal Dead Zone）</strong>直接抛 <code>ReferenceError: Cannot access 'xxx' before initialization</code>（反之若 <code>A</code> 导出的是具有函数提升特性的 <code>export function foo() {}</code>，<code>B</code> 就能正常调用）。
+    <br><strong>工程实战对策：</strong>遇到循环引用告警（可用 <code>eslint-plugin-import/no-cycle</code> 或 <code>madge --circular</code> 检测），通常把双方共用的类型或基础常量下沉抽成独立的第三模块 <code>shared.ts</code> 即可彻底解环。
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> <strong>高频追问 2：第三方 npm 包的 <code>package.json</code> 里同时写了 <code>main</code>、<code>module</code> 和 <code>exports</code>，打包器到底认哪个？</strong>
+    <br>• <code>main</code>：最古老的 Node.js CommonJS 入口（如 <code>dist/index.cjs</code>）；
+    <br>• <code>module</code>：社区打包器（Webpack / Rollup / Vite）约定的 ESM 入口（如 <code>dist/index.mjs</code>），无 <code>exports</code> 时浏览器目标打包默认按 <code>browser → module → main</code> 顺序查找，优先命中 ESM 以便做下面的 Tree-Shaking；
+    <br>• <code>exports</code>（现代最高优先级标准）：Node 12.7+ 与现代打包器均优先读取的条件导出表，不仅能按环境分流 <code>import / require / types / browser</code>，而且<strong>未在 <code>exports</code> 中显式声明的包内部私有子路径外部一律禁止深层直接引用</strong>，封装边界最严密。
+  </p>
+</div>
+
+<!-- 01.2 · Tree-Shaking（摇树优化）实战 -->
+<div class="wb-card" id="tree-shaking" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 01.2 · 静态分析红利：Tree-Shaking 生效前提、sideEffects 副作用标记与三大失效排障</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sprout"></use></svg> 01.2 Tree-Shaking 生效前提、sideEffects 声明规范与三类失效排障</h3>
+
+  <p>
+    <strong>痛点与原理：</strong>把整棵代码依赖树想象成一棵果树，绿叶子是真正被业务调用到的函数，枯叶子是从未被用到的导出函数。<strong>摇树优化（<code>Tree-Shaking</code>，死代码消除）</strong>就是在生产打包时剔除未被引用的导出代码。它能成立有两个硬前提：
+  </p>
+
+  <ol style="margin:8px 0 12px;">
+    <li><strong>必须使用 ESM（<code>import / export</code>）具名静态模块：</strong>如果引的是 CommonJS 包（比如老牌 <code>import { debounce } from 'lodash'</code>——因为 <code>lodash</code> 主包是 CJS 格式，动态属性访问无法在编译期 100% 静态证伪，整整 70KB 都会被打进去；换成 ESM 版的 <code>lodash-es</code> 即可降到约 2KB）。</li>
+    <li><strong>未使用的代码必须确认「删掉它不会漏掉全局副作用（Side Effect）」：</strong>这是最容易出问题的地方。假设有个模块 <code>polyfill.js</code>，代码写成 <code>import './polyfill.js'</code> 或导入了其中一个未使用常量，但该文件顶层执行了 <code>window.myGlobal = 123</code> 或往 <code>Array.prototype</code> 挂了垫片——虽然没有任何地方读取它的导出值，但如果打包器贸然将其删除，线上功能就会异常。同理，<code>import './button.css'</code> 也没有任何 JS 返回值，它的存在本身就是在页面挂载样式的副作用。</li>
+  </ol>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> treeshaking-checklist.js — 三种常见摇树失效写法 vs 对打包器友好的正确写法</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-m2-shake', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-m2-shake"><code><span class="c-cm">// 失效场景 1：把几十个工具函数包成一个大对象再 export default —— 对象属性在运行时可能被动态遍历或拼接访问，</span>
+<span class="c-cm">// 很多场景下打包器不敢拆散删除对象内部未用的方法</span>
+<span class="c-kw">export default</span> { formatPrice, parseUrl, heavyCrypto }; <span class="c-cm">// 不推荐</span>
+<span class="c-kw">export</span> { formatPrice, parseUrl, heavyCrypto };         <span class="c-cm">// 推荐：顶层具名导出，用哪个留哪个</span>
+
+<span class="c-cm">// 失效场景 2：模块顶层在加载时直接调用了函数（打包器无法断定 createMap() 内部有没有改全局状态，不敢删）</span>
+<span class="c-cm">// 正解：若确认是纯计算无副作用，库作者会加 /*#__PURE__*/ 注释告诉压缩器 Terser/esbuild 若返回值未用可放心剔除</span>
+<span class="c-kw">export const</span> emptyIcon = <span class="c-cm">/*#__PURE__*/</span> <span class="c-fn">createSvgComponent</span>(<span class="c-str">'empty'</span>);
+
+<span class="c-cm">// 失效场景 3（样式丢失）：在组件库或项目的 package.json 直接配置 "sideEffects": false</span>
+<span class="c-cm">// 结果所有 import './index.css' 和 import 'antd/dist/reset.css' 全被当成无返回值死代码剔除</span>
+<span class="c-cm">// package.json 正确配置：显式放行所有样式表与全局初始化文件</span>
+<span class="c-cm">// {</span>
+<span class="c-cm">//   "sideEffects": ["**/*.css", "**/*.less", "**/*.scss", "*.vue", "./src/polyfills.ts"]</span>
+<span class="c-cm">// }</span></code></pre>
+  </div>
+
+  <div class="plop-callout warn" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 实战排障提醒：小心 Barrel File（<code>index.ts</code> 桶文件统一重导出）拖慢开发与破坏分包</strong>
+    <br>很多团队喜欢建一个巨大的 <code>src/components/index.ts</code>，里面把一百个组件和重型图表全 <code>export * from './Chart'</code> 汇总起来。这在大型项目里有两个实实在在的坑：① 在 Vite 本地开发不打包模式下，只要某页引了桶文件里一个 1KB 的小按钮，浏览器被迫顺着桶文件一口气并发请求全部 100 个子模块文件，直接拖慢本地首屏；② 若桶文件里某一个子模块顶层带有副作用且未配准 <code>sideEffects</code>，生产打包时也会连累未用到的重型模块无法拆离。重型低频模块（如富文本、三维引擎、Excel 导出）务必单独路径导入或动态 <code>import()</code>。
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="modules-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小周在重构老项目时，为了开启深度摇树优化，在根目录 <code>package.json</code> 加了一行 <code>"sideEffects": false</code>。本地 <code>npm run dev</code> 看着一切正常，结果一跑 <code>npm run build</code> 发到测试环境，整个网站变成没有样式的裸奔排版，为什么本地正常而生产构建丢了样式？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 Tree-Shaking 默认只在<strong>生产构建（<code>mode: 'production'</code>）</strong>阶段开启，本地开发为了编译速度不会做死代码摇树剔除。生产打包时，打包器看到 <code>"sideEffects": false</code>，就相信该项目下所有模块都没有模块级副作用；当它扫描到 <code>import './global.css'</code> 发现既没有接收任何导出变量、又被声明为无副作用，就直接把所有样式导入语句整行删掉了。把配置改为 <code>"sideEffects": ["**/*.css", "**/*.less", "**/*.scss"]</code> 即可修复。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 老项目里 Babel 配置不小心写成了 <code>presets: [['@babel/preset-env', { modules: 'commonjs' }]]</code>，会对 Webpack 的 Tree-Shaking 造成什么后果？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">会导致<strong>项目自身的业务代码 Tree-Shaking 失效</strong>。因为 Babel Loader 先于 Webpack 的依赖图摇树分析执行，一旦 Babel 提前把源码里的 <code>import / export</code> 全转译成了动态的 <code>require / exports</code>，Webpack 拿到的就全是 CommonJS 代码了。必须保持 <code>modules: false</code>，把原始 ESM 语法原封不动留给打包器去分析摇树。</p>
+    </div>
+  </details>
+</div>

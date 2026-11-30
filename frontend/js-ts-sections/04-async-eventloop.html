@@ -1,0 +1,166 @@
+<!-- ====================================================================
+     PART 04: 异步并发编排与事件循环实战
+     ==================================================================== -->
+<div class="wb-sec-header" id="async-loop" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">异步并发编排与事件循环实战：Promise 四大组合器、请求取消、并发限流与微任务时序</span>
+  <span class="plop-tag tomato">PROMISE COMBINATORS × ABORTCONTROLLER × EVENT LOOP</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>根据业务容错需求精准选用 <code>Promise.all / allSettled / race / any</code>，用 <code>AbortController</code> 消除搜索框新旧请求竞态覆盖，避开 <code>forEach</code> 里写 <code>await</code> 不生效的常见失误，并用三步分栏法稳拿事件循环代码输出题。
+</div>
+
+<!-- 04.1 · Promise 状态机与四大并发组合器选型 -->
+<div class="wb-card" id="promise-combinators" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 04.1 · Promise 核心契约与并发编排：三态不可逆、链式穿透与四大静态方法业务选型</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 04.1 Promise 状态不可逆契约与四大并发组合器业务选型</h3>
+
+  <p>
+    早期纯回调函数（Callback）除了代码向右缩进成「回调地狱」，更棘手的是<strong>控制反转信任问题</strong>（第三方回调可能忘了调、调了两次，或者吞掉了同步抛出的异常）。ES6 <code>Promise</code> 定下了两条硬契约：① <strong>状态单向不可逆</strong>——只能从 <code>pending</code> 变为 <code>fulfilled</code> 或 <code>rejected</code> 唯一一次，一旦落定终身不变；② <strong>每次 <code>.then()</code> 都返回一个全新的 Promise</strong>——如果回调里返回普通值就包装成成功态往下传，抛出异常就自动顺着链条往下滑到最近的 <code>.catch()</code>（若给 <code>.then(null)</code> 传非函数参数，则会发生「值穿透」，直接把上一棒的结果原样传给下一棒）。
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">静态组合方法</th>
+          <th style="width:32%">短路（提前结束）条件</th>
+          <th>典型真实业务落地场景</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>Promise.all(list)</code></strong></td>
+          <td>全成功才按原顺序返回结果数组；<strong>只要有 1 个失败就立即整体失败</strong></td>
+          <td><strong>强依赖并发初始化</strong>：进入订单结算页同时拉取「地址列表 + 商品库存 + 优惠券」，缺任何一项都没法算总价。</td>
+        </tr>
+        <tr>
+          <td><strong><code>Promise.allSettled(list)</code></strong></td>
+          <td><strong>永不短路失败</strong>，等所有任务跑完后返回 <code>{ status: 'fulfilled' | 'rejected', ... }</code> 数组</td>
+          <td><strong>数据看板局部降级 / 批量上传结果汇总</strong>：首页 6 个独立统计卡片并发请求，某个非核心推荐接口挂了只在该卡片显示重试，绝不拖垮整页白屏。</td>
+        </tr>
+        <tr>
+          <td><strong><code>Promise.race(list)</code></strong></td>
+          <td><strong>第 1 个落定（无论成功还是失败）</strong>的任务直接决定最终结果</td>
+          <td><strong>接口超时熔断封装</strong>：<code>Promise.race([fetchData(), rejectAfter(5000)])</code>（现代网络请求更推荐直接传 <code>AbortSignal.timeout(5000)</code> 连底层连接一并掐断）。</td>
+        </tr>
+        <tr>
+          <td><strong><code>Promise.any(list)</code></strong></td>
+          <td><strong>第 1 个成功</strong>的任务直接胜出；只有<strong>全部失败</strong>才抛 <code>AggregateError</code></td>
+          <td><strong>多 CDN 源站测速容灾</strong>：同时向主备三个静态资源网关拉取配置清单，谁先成功响应就立刻用谁的数据。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> async-pitfalls.js — 搜索框竞态取消（AbortController）与 forEach 吞 await 避坑</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-async-pitfall', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-async-pitfall"><code><span class="c-cm">// 场景 1：搜索框防旧请求回包覆盖新结果 —— 发新请求前先 abort 掉上一次未完成的请求</span>
+<span class="c-kw">let</span> currentCtrl = <span class="c-kw">null</span>;
+<span class="c-kw">export async function</span> <span class="c-fn">searchProducts</span>(keyword) {
+  currentCtrl?.<span class="c-fn">abort</span>(); <span class="c-cm">// 立即取消上一轮在途请求，避免慢响应晚回来覆盖新搜索词结果</span>
+  <span class="c-kw">const</span> ctrl = <span class="c-kw">new</span> <span class="c-fn">AbortController</span>();
+  currentCtrl = ctrl;
+  <span class="c-kw">try</span> {
+    <span class="c-kw">const</span> res = <span class="c-kw">await</span> <span class="c-fn">fetch</span>(<span class="c-str">`/api/search?q=${encodeURIComponent(keyword)}`</span>, { signal: ctrl.signal });
+    <span class="c-kw">return await</span> res.<span class="c-fn">json</span>();
+  } <span class="c-kw">catch</span> (err) {
+    <span class="c-kw">if</span> (err.name === <span class="c-str">'AbortError'</span>) <span class="c-kw">return null</span>; <span class="c-cm">// 主动取消时返回 null，调用方判空跳过状态更新即可</span>
+    <span class="c-kw">throw</span> err;
+  }
+}
+
+<span class="c-cm">// 场景 2：为什么 items.forEach(async x =&gt; await save(x)) 根本不会按顺序等？</span>
+<span class="c-cm">// 因为 forEach 内部只是普通同步 for 循环调 callback(item)，完全忽略返回的 Promise</span>
+<span class="c-cm">// 正解 A（严格串行，前一个存完再发下一个）：用原生 for...of</span>
+<span class="c-kw">for</span> (<span class="c-kw">const</span> item <span class="c-kw">of</span> items) { <span class="c-kw">await</span> <span class="c-fn">save</span>(item); }
+<span class="c-cm">// 正解 B（全量并发，一起发出去等全部完成）：用 Promise.all + map（若上百个任务需限流，见第 07 章并发池附录 E）</span>
+<span class="c-kw">await</span> Promise.<span class="c-fn">all</span>(items.<span class="c-fn">map</span>(item =&gt; <span class="c-fn">save</span>(item)));</code></pre>
+  </div>
+</div>
+
+<!-- 04.2 · 事件循环（Event Loop）与 async/await 输出题拆解 -->
+<div class="wb-card" id="eventloop-method" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.2 · 宏任务与微任务节拍：一轮事件循环流水线与 async / await 拆解读题法</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 04.2 「取一个宏任务 → 清空全部微任务」单轮节拍与代码顺序拆解</h3>
+
+  <p>
+    JavaScript 主线程能做到单线程不阻塞，靠的是宿主环境（浏览器或 Node.js）不断驱动的<strong>事件循环（Event Loop）</strong>。异步回调按紧急程度分装进两条队列：
+  </p>
+  <ul style="margin:6px 0 12px;">
+    <li><strong>微任务队列（Microtask Queue · 插队高优）：</strong><code>Promise.then / catch / finally</code>、<code>async / await</code> 恢复后的下半段代码、<code>queueMicrotask</code>、浏览器 <code>MutationObserver</code>（Node.js 中还有优先级更高的 <code>process.nextTick</code>）。</li>
+    <li><strong>宏任务队列（Macrotask / Task Queue · 按轮排队）：</strong>整段初始 <code>&lt;script&gt;</code> 脚本本身、<code>setTimeout / setInterval</code>、DOM 点击/网络 I/O 回调、<code>MessageChannel</code>（React Scheduler 所用；若到达屏幕刷新帧，还会在微任务清空后执行帧动画回调 <code>rAF</code>，即 <code>requestAnimationFrame</code>）。</li>
+  </ul>
+
+  <!-- 事件循环单轮节拍图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 226" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="el-tick-title el-tick-desc">
+        <title id="el-tick-title">浏览器事件循环单轮执行节拍（1 个宏任务 + 清空全部微任务 + 按需渲染）</title>
+        <desc id="el-tick-desc">从左至右依次执行：第 1 步从宏任务队列只取出 1 个任务在调用栈同步跑完；第 2 步循环清空微任务队列里的全部任务（含执行期间新入队的微任务）；第 3 步若到达屏幕刷新时机则运行 requestAnimationFrame、样式布局与绘制；随后回到第 1 步取下一个宏任务。</desc>
+        <defs>
+          <marker id="el-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="el-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Step Connectors -->
+        <line x1="264" y1="92" x2="314" y2="92" stroke="#bf4520" stroke-width="2" marker-end="url(#el-arrow-coral)"/>
+        <line x1="596" y1="92" x2="646" y2="92" stroke="#2e5aa8" stroke-width="2" marker-end="url(#el-arrow)"/>
+        <!-- Loop back path -->
+        <path d="M 766 150 L 766 184 Q 766 194 756 194 L 158 194 Q 148 194 148 184 L 148 152" fill="none" stroke="#4f5d75" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#el-arrow)"/>
+        <rect x="372" y="185" width="176" height="16" rx="3" fill="#FFFDF7"/>
+        <text x="460" y="196" text-anchor="middle" fill="#4f5d75" font-family="ui-monospace,monospace" font-size="9.2" font-weight="700">进入下一轮 Tick（取下一个宏任务）</text>
+
+        <!-- Step 1: One Macrotask -->
+        <rect x="34" y="34" width="230" height="116" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.7"/>
+        <text x="149" y="60" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">① 只取 1 个宏任务同步跑完</text>
+        <text x="149" y="82" text-anchor="middle" fill="#4f5d75" font-size="10.5">首轮就是整段主脚本本身</text>
+        <text x="149" y="102" text-anchor="middle" fill="#4f5d75" font-size="10.5">注意：new Promise(fn) 里的 fn</text>
+        <text x="149" y="122" text-anchor="middle" fill="#2e5aa8" font-size="10.5" font-weight="700">和 await 右侧表达式均同步执行</text>
+
+        <!-- Step 2: Drain ALL Microtasks (Focal) -->
+        <rect x="316" y="34" width="280" height="116" rx="8" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="456" y="60" text-anchor="middle" fill="#bf4520" font-size="12.4" font-weight="700">② 一口气清空「全部」微任务</text>
+        <text x="456" y="82" text-anchor="middle" fill="#2d3142" font-size="10.5">按入队先后跑完所有 .then / await 下半段</text>
+        <text x="456" y="102" text-anchor="middle" fill="#bf4520" font-size="10.5" font-weight="700">微任务若再生出新微任务，当轮一并清完</text>
+        <text x="456" y="124" text-anchor="middle" fill="#4f5d75" font-size="9.8">（所以微任务写死循环会直接卡死页面渲染）</text>
+
+        <!-- Step 3: Optional Browser Render -->
+        <rect x="648" y="34" width="238" height="116" rx="8" fill="#E9F9F1" stroke="#1E7043" stroke-width="1.7"/>
+        <text x="767" y="60" text-anchor="middle" fill="#1E7043" font-size="12.2" font-weight="700">③ 判断是否到了屏幕刷新帧</text>
+        <text x="767" y="82" text-anchor="middle" fill="#2d3142" font-size="10.5">若需绘制（约 16.6ms 一帧）：</text>
+        <text x="767" y="102" text-anchor="middle" fill="#2d3142" font-size="10.5">跑 rAF → 计算样式与布局 → 绘制上屏</text>
+        <text x="767" y="124" text-anchor="middle" fill="#5a6580" font-size="9.8">未到刷新时刻则直接跳回第 ① 步</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-callout info" style="margin:10px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 拆解 <code>async / await</code> 顺序题的等价翻译法：</strong>
+    <br>看到 <code>async function foo() { console.log(1); await bar(); console.log(2); }</code>，直接在脑子里改写成等价的 Promise 代码：
+    <br><code>console.log(1); Promise.resolve(bar()).then(() =&gt; { console.log(2); });</code>
+    <br>也就是说：<strong><code>console.log(1)</code> 和 <code>bar()</code> 函数体本身全都是当前同步立即执行的；只有 <code>await</code> 这一行往下的代码（<code>console.log(2)</code>），才被打包塞进了微任务队列。</strong>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="async-loop-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 口算下面这段经典面试题的打印顺序：<code>async function a() { console.log('a1'); await b(); console.log('a2'); } async function b() { console.log('b1'); } console.log('start'); setTimeout(() =&gt; console.log('timer'), 0); a(); Promise.resolve().then(() =&gt; console.log('p1')); console.log('end');</code></span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">标准输出顺序：<strong><code>start → a1 → b1 → end → a2 → p1 → timer</code></strong>。推导三步走：① <strong>同步主脚本阶段</strong>：打印 <code>start</code> → <code>timer</code> 进宏任务队列 → 调 <code>a()</code> 同步打印 <code>a1</code>，调 <code>b()</code> 同步打印 <code>b1</code>，随后 <code>a2</code> 第一个进微任务队列 → <code>p1</code> 第二个进微任务队列 → 同步打印 <code>end</code>；② <strong>清空本轮微任务队列</strong>：依次打出 <code>a2</code>、<code>p1</code>；③ <strong>下一轮宏任务</strong>：打出 <code>timer</code>。</p>
+    </div>
+  </details>
+</div>

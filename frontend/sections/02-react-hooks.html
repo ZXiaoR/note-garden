@@ -1,0 +1,311 @@
+<!-- ====================================================================
+     PART 02: React 状态快照与副作用（R5–R8）
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="react-hooks">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">React 状态快照与副作用（R5–R8）：帧快照闭包陷阱、Hooks 顺序链表、Effect 时机与状态管理</span>
+  <span class="plop-tag periwinkle">SNAPSHOT × HOOK LINKED LIST × EFFECT × CONTEXT</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>把「每次渲染都是一张定格的快照」立在脑海里，彻底讲清 <code>setState</code> 批处理演进与闭包旧值的三种解法，看懂 Hooks 在 Fiber 上的单向链表存储结构，分清 <code>useEffect</code> 与 <code>useLayoutEffect</code> 的执行时机与开发环境双次挂载原因，并掌握 Context 拆分与 Zustand / Redux 选择器的细粒度订阅原理。
+</div>
+
+<!-- R5 · 每帧是快照，setState 是「请求下一帧」 -->
+<div class="wb-card" id="r5-snapshot" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> R5 · 每帧是快照，setState 是「请求下一帧」：自动批处理、闭包陷阱三解与 useRef 差异</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-video"></use></svg> 02.1 R5：帧快照作用域、自动批处理（Automatic Batching）与闭包旧值三解</h3>
+
+  <p>
+    <strong>特点与问题：</strong>在函数组件里，每一次渲染执行都有属于它自己的独立词法作用域——当前这一帧里的 <code>count</code>、<code>props</code>、事件处理函数和 <code>useEffect</code> 回调，全都是<strong>定格在这一帧的常量快照</strong>。当你调用 <code>setCount(count + 1)</code> 时，它<strong>并不是原地修改当前帧的局部变量 <code>count</code></strong>，而是向 React 调度队列提交一张申请单：「请用新值去跑下一帧组件函数」。因此在当前函数还没跑完时打印 <code>count</code>，读到的自然还是当前帧的旧常量；同理，如果第一帧开启了一个长驻的 <code>setInterval</code> 却没更新闭包，这个定时器回调手里攥着的永远是第一帧的 <code>count = 0</code>。
+  </p>
+
+  <!-- 帧快照闭包 vs Fiber Hook 单链表对比图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 316" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="hooks-model-title hooks-model-desc">
+        <title id="hooks-model-title">React 每帧独立词法快照（R5）与 Fiber.memoizedState 顺序链表（R6）示意图</title>
+        <desc id="hooks-model-desc">左半区展示第 1 帧与第 2 帧各自拥有独立的闭包快照，未重建的定时器会持续读取第 1 帧旧值；右半区展示函数组件的状态按调用顺序串在 Fiber 节点的 memoizedState 单向链表上。</desc>
+        <defs>
+          <marker id="hk-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="hk-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- 1. Zone Containers -->
+        <rect x="20" y="24" width="432" height="268" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <rect x="36" y="16" width="256" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="164" y="28" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700" letter-spacing="0.06em">R5 · 每帧独立词法快照（闭包旧值根源）</text>
+
+        <rect x="468" y="24" width="432" height="268" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.22)" stroke-width="1.3"/>
+        <rect x="484" y="16" width="288" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="628" y="28" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700" letter-spacing="0.06em">R6 · fiber.memoizedState 顺序单链表</text>
+
+        <!-- 2. Connectors (labels placed beside vertical segments with 8px gap) -->
+        <line x1="204" y1="140" x2="204" y2="180" stroke="#bf4520" stroke-width="1.8" marker-end="url(#hk-arrow-coral)"/>
+        <rect x="212" y="152" width="132" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="278" y="163" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">setCount(1) 触发新帧</text>
+
+        <line x1="596" y1="88" x2="636" y2="88" stroke="#bf4520" stroke-width="1.6" marker-end="url(#hk-arrow-coral)"/>
+        <line x1="760" y1="116" x2="760" y2="148" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#hk-arrow)"/>
+        <rect x="768" y="124" width="40" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="788" y="135" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">next</text>
+
+        <line x1="760" y1="200" x2="760" y2="228" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#hk-arrow)"/>
+        <rect x="768" y="206" width="40" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="788" y="217" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">next</text>
+
+        <!-- 3. Left Zone Nodes -->
+        <rect x="36" y="52" width="400" height="88" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="236" y="76" text-anchor="middle" fill="#2d3142" font-size="12.4" font-weight="700">第 1 帧作用域快照：const count = 0</text>
+        <text x="236" y="98" text-anchor="middle" fill="#4f5d75" font-size="10.6">首次挂载启动 setInterval(() =&gt; console.log(count), 1000)</text>
+        <text x="236" y="119" text-anchor="middle" fill="#bf4520" font-size="10.6" font-weight="700">若依赖填 [] 不重建，该回调始终引用这帧的 count = 0</text>
+
+        <rect x="36" y="180" width="400" height="88" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="236" y="204" text-anchor="middle" fill="#bf4520" font-size="12.4" font-weight="700">第 2 帧全新作用域快照：const count = 1</text>
+        <text x="236" y="225" text-anchor="middle" fill="#2d3142" font-size="10.8">页面重新渲染显示 1，并生成了第 2 帧的新事件处理函数</text>
+        <text x="236" y="246" text-anchor="middle" fill="#4f5d75" font-size="10.6">两帧变量互不篡改：想跨帧共享可变盒子需用 useRef</text>
+
+        <!-- 4. Right Zone Nodes -->
+        <rect x="484" y="56" width="112" height="60" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="540" y="82" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">Fiber 节点</text>
+        <text x="540" y="102" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">memoizedState</text>
+
+        <rect x="484" y="144" width="136" height="128" rx="6" fill="#FFF6E5" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="552" y="168" text-anchor="middle" fill="#bf4520" font-size="11.4" font-weight="700">禁止放进 if / for</text>
+        <text x="552" y="189" text-anchor="middle" fill="#4f5d75" font-size="10.4">节点没有名字</text>
+        <text x="552" y="208" text-anchor="middle" fill="#4f5d75" font-size="10.4">全靠第几次调用对号</text>
+        <text x="552" y="228" text-anchor="middle" fill="#4f5d75" font-size="10.4">中途跳过一个，后面</text>
+        <text x="552" y="247" text-anchor="middle" fill="#4f5d75" font-size="10.4">状态全部串行报错</text>
+
+        <rect x="636" y="56" width="248" height="60" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="760" y="81" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">Hook #1 · useState(0)</text>
+        <text x="760" y="102" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.5">memoizedState: 0, queue</text>
+
+        <rect x="636" y="148" width="248" height="52" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="760" y="170" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">Hook #2 · useRef(null)</text>
+        <text x="760" y="188" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.5">memoizedState: { current }</text>
+
+        <rect x="636" y="228" width="248" height="44" rx="6" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="760" y="255" text-anchor="middle" fill="#1E7043" font-size="11.6" font-weight="700">Hook #3 · useEffect(fn, deps)</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> stale-closure-fixes.jsx — 闭包陷阱重现与工程上的三种标准解法</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-r5-closure', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-r5-closure"><code><span class="c-cm">// 陷阱重现：依赖写 []，回调捕获的是第 1 帧的 count(0)，每秒都在调 setCount(0 + 1)，数字永远卡在 1</span>
+<span class="c-fn">useEffect</span>(() =&gt; {
+  <span class="c-kw">const</span> id = <span class="c-fn">setInterval</span>(() =&gt; <span class="c-fn">setCount</span>(count + <span class="c-num">1</span>), <span class="c-num">1000</span>);
+  <span class="c-kw">return</span> () =&gt; <span class="c-fn">clearInterval</span>(id);
+}, []);
+
+<span class="c-cm">// 解法 1（最推荐 · 新状态仅依赖旧状态时）：传函数式更新器，React 执行队列时会把最新状态 c 传进来</span>
+<span class="c-fn">useEffect</span>(() =&gt; {
+  <span class="c-kw">const</span> id = <span class="c-fn">setInterval</span>(() =&gt; <span class="c-fn">setCount</span>(c =&gt; c + <span class="c-num">1</span>), <span class="c-num">1000</span>);
+  <span class="c-kw">return</span> () =&gt; <span class="c-fn">clearInterval</span>(id);
+}, []);
+
+<span class="c-cm">// 解法 2（既不想频繁重置定时器，又要读多个最新 state/props 时）：用 useRef 当跨帧共享的「最新值信箱」</span>
+<span class="c-kw">const</span> latestKeywordRef = <span class="c-fn">useRef</span>(keyword);
+<span class="c-fn">useEffect</span>(() =&gt; {
+  latestKeywordRef.current = keyword; <span class="c-cm">// 提交阶段同步最新值</span>
+}, [keyword]);
+
+<span class="c-fn">useEffect</span>(() =&gt; {
+  <span class="c-kw">const</span> id = <span class="c-fn">setInterval</span>(() =&gt; <span class="c-fn">sendHeartbeat</span>(latestKeywordRef.current), <span class="c-num">5000</span>);
+  <span class="c-kw">return</span> () =&gt; <span class="c-fn">clearInterval</span>(id);
+}, []); <span class="c-cm">// React 19.2+ 亦可使用官方 useEffectEvent 抽离非响应式事件逻辑</span>
+
+<span class="c-cm">// 解法 3（本来就希望依赖变化时重新订阅）：老老实实把依赖补进数组 [roomId]，让旧订阅清理、新订阅重建</span></code></pre>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（R5）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong><code>setState</code> 到底是同步还是异步？批处理（Batching）在 React 17 和 18 有什么变化？</strong>更准确的说法是：<code>setState</code> 函数调用本身是同步把更新对象入队，但它触发的<strong>状态合并与组件重渲染是异步批处理的</strong>（连续写三次 <code>setCount(count + 1)</code> 只会合并成一次重渲染，结果加 1 而不是加 3；写成三次 <code>setCount(c =&gt; c + 1)</code> 才会依次排队加 3）。
+        <br>• 在 <strong>React 17 及以前</strong>，只有受 React 接管的合成事件与生命周期内部开启了批处理；一旦脱离上下文放进 <code>setTimeout</code>、<code>Promise.then</code> 或原生 <code>addEventListener</code> 里，调一次 <code>setState</code> 就会立刻同步重跑一次组件；
+        <br>• 在 <strong>React 18+（使用 <code>createRoot</code> 挂载时）</strong>，引入了<strong>全自动批处理（Automatic Batching）</strong>，无论在合成事件、Promise、定时器还是原生事件里，同一个事件循环宏/微任务步内的多次更新都会自动合并为一次重渲染。极少数需要「改完状态立刻同步测量新 DOM 高度」的场景，才用 <code>react-dom</code> 提供的 <code>flushSync(() =&gt; setState(...))</code> 强制立刻刷新。</li>
+      <li><strong><code>useState</code> 和 <code>useRef</code> 的本质区别是什么？</strong>两者都挂载在 Fiber 链表上、能在多次重渲染之间持久化保存数据。核心区别只有一条：<code>useState</code> 存的是驱动视图的不可变快照，调用 setter <strong>会触发组件重渲染</strong>；<code>useRef</code> 返回的是跨越所有帧始终指向同一个内存地址的可变容器 <code>{ current: initialValue }</code>，直接读写 <code>ref.current</code> <strong>绝不会触发重渲染</strong>，常用来拿真实 DOM 引用、存定时器 ID 或存上一次的旧值。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- R6 · 状态按调用顺序挂在 Fiber 的链表上 -->
+<div class="wb-card" id="r6-hooks-order" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> R6 · 状态按调用顺序挂在 Fiber 链表上：Hooks 顶层调用限制与自定义 Hook 本质</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 02.2 R6：Fiber 单向链表存储结构与 Hooks 顶层顺序调用约束</h3>
+
+  <p>
+    <strong>特点与问题：</strong>类组件有实例对象 <code>this.state</code>，可以用属性名区分不同状态；而函数组件只是一个普通函数，跑完栈帧就销毁了，而且你写的是 <code>const [name, setName] = useState('')</code>（数组解构，变量名是你在外面随便起的，<code>useState</code> 内部根本不知道你把返回值叫成了 <code>name</code> 还是 <code>age</code>）。那下次重跑这个函数时，React 怎么知道第 1 个 <code>useState</code> 该拿名字、第 2 个 <code>useState</code> 该拿年龄？
+  </p>
+
+  <p>
+    <strong>框架解法：</strong>如上方右半图所示，React 在当前组件对应的 Fiber 节点的 <code>memoizedState</code> 属性上维护了一条<strong>没有名字、完全按调用先后顺序串联的单向链表</strong>。首次挂载（Mount）时每调一次 Hook 就往链表尾部追加一个节点；后续更新（Update）重跑函数时，内部指针从表头开始每调一次 Hook 就顺着 <code>hook = hook.next</code> 挪一格。
+  </p>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（R6）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>如果把 <code>useState</code> 放进 <code>if (isLogin)</code> 会发生什么？</strong>第一帧 <code>isLogin = true</code>，链表依次建了 <code>[Hook1: user, Hook2: theme, Hook3: effect]</code> 三个节点；第二帧退出登录 <code>isLogin = false</code>，第 1 个 Hook 被跳过了，原本排第 2 的 <code>useState('light')</code> 成了这帧第 1 个被调用的 Hook，直接去读了链表头部的 <code>Hook1</code> 数据，后续所有状态与 Effect 依赖全部错位，React 检测到链表长度或 Hook 类型对不上便直接抛出运行时异常（注意：React 19 新增的 <code>use(promiseOrContext)</code> 是特例，因为它不往这条顺序状态链表上挂槽位，所以允许在条件语句中调用）。</li>
+      <li><strong>为什么只能在函数组件或自定义 Hook 顶层调用，不能在普通工具函数里调？</strong>因为只有当 React 正在渲染某个组件时，内部全局变量 <code>currentlyRenderingFiber</code> 才指向具体的 Fiber 节点；在组件外部的普通函数里调用时，根本找不到要把链表节点挂到哪棵组件树上。</li>
+      <li><strong>自定义 Hook（<code>useXxx</code>）的本质是什么？两个组件调同一个自定义 Hook 会共享状态吗？</strong>自定义 Hook 复用的是<strong>状态流转与副作用逻辑</strong>，<strong>绝不会共享状态本身</strong>。每次在组件 A 和组件 B 里调用 <code>useWindowSize()</code>，它内部调用的 <code>useState</code> 和 <code>useEffect</code> 都是分别挂载在组件 A 自己的 Fiber 链表和组件 B 自己的 Fiber 链表上，彼此完全隔离。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- R7 · 渲染必须纯（可能被打断重跑）→ 副作用单独放 -->
+<div class="wb-card" id="r7-effects" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> R7 · 渲染必须纯 → 副作用单独放：useEffect vs useLayoutEffect、清理时机与 StrictMode</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 02.3 R7：副作用收进 Effect 后的执行时机、清理闭环与生命周期映射</h3>
+
+  <p>
+    <strong>特点与问题：</strong>在第 01 章 R2 我们已经看到，Render 阶段可能被并发调度器暂停或重跑多次，因此组件渲染函数体必须像数学公式 <code>UI = f(props, state)</code> 一样纯净——不能改全局变量、不能直接改真实 DOM、也不能在函数体顶层发网络请求。至于用户点击触发的请求放在事件回调里，而「画面渲染出来之后需要和外部系统保持同步的事」（如拉取首屏数据、绑定全局键盘监听、对接第三方图表实例），则统一收进 <code>useEffect</code> 或 <code>useLayoutEffect</code>。
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">对比维度</th>
+          <th style="width:39%"><code>useEffect(fn, deps)</code>（95% 场景首选）</th>
+          <th style="width:39%"><code>useLayoutEffect(fn, deps)</code>（防闪烁专用）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>执行精确时机</strong></td>
+          <td>Commit 阶段更新完真实 DOM 后，通常在<strong>浏览器完成屏幕像素绘制之后异步</strong>执行（离散用户交互等高优场景下可能提前冲刷，设计目标是避免阻塞当帧上屏）。</td>
+          <td>Commit 阶段更新完真实 DOM 之后、<strong>浏览器真正绘制到屏幕之前</strong>，在主线程<strong>同步</strong>执行完。</td>
+        </tr>
+        <tr>
+          <td><strong>对首屏渲染影响</strong></td>
+          <td><strong>不阻塞浏览器绘制</strong>，用户能更快看到首屏画面。</td>
+          <td><strong>会阻塞当帧绘制</strong>；若内部计算耗时过长会拖慢页面响应。</td>
+        </tr>
+        <tr>
+          <td><strong>典型适用场景</strong></td>
+          <td>接口数据请求（配合竞态取消）、埋点上报、定时器、WebSocket / 事件监听注册。</td>
+          <td><strong>需要先读刚挂载的 DOM 宽高再立刻调整位置</strong>（例如气泡提示框 Tooltip 发现超出屏幕右边缘，立即改坐标左移；若用 <code>useEffect</code> 用户肉眼会看到先在右边闪一下再跳到左边）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（R7）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>依赖数组是怎么比较的？清理函数（<code>return () =&gt; ...</code>）到底在什么时候执行？</strong>React 逐项使用 <code>Object.is(prevDep, nextDep)</code> 比对依赖数组（注意不传第 2 个参数是每帧都跑，传空数组 <code>[]</code> 是仅挂载/卸载跑，传 <code>[id]</code> 是 <code>id</code> 变化时跑）。很多初学者误以为清理函数只在组件卸载（Unmount）时跑，其实它在<strong>两个时机</strong>都会执行：① <strong>下一次同名 Effect 重新执行之前</strong>（先用上一帧闭包捕获的旧 <code>roomId</code> 退订旧房间，再执行新帧 Effect 订阅新房间，天然防止内存泄漏与陈旧响应）；② <strong>组件最终从页面卸载时</strong>。</li>
+      <li><strong>为什么开发环境下开启 <code>&lt;StrictMode&gt;</code> 后，<code>useEffect</code> 会莫名其妙执行两次？</strong>在开发模式（生产打包后只跑一次）下，React 18+ 会在组件首次挂载时故意执行一次「<strong>挂载 → 立即调用清理函数 → 再次挂载</strong>」的压力测试，专门帮你揪出「忘了写 <code>clearInterval</code> / <code>removeEventListener</code> / <code>AbortController.abort()</code>」的不对称副作用。如果跑两次页面就出重影或重复弹窗，说明清理函数没写完整，而不是去删掉 <code>StrictMode</code>。</li>
+      <li><strong>类组件生命周期怎么对应到 Hooks？</strong>心智模型上，Hooks 是从「在哪个时间点做事」转向「让外部系统与哪份状态保持同步」，但面试常考工程对应写法：
+        <br>• <code>constructor</code> → <code>useState(() =&gt; initExpensiveState())</code>（惰性初始化函数只跑一次）；
+        <br>• <code>componentDidMount</code> → <code>useEffect(fn, [])</code>；
+        <br>• <code>componentDidUpdate</code>（跳过首次挂载）→ 配合 <code>const isMounted = useRef(false)</code> 在 <code>useEffect</code> 首次时 <code>isMounted.current = true; return;</code>；
+        <br>• <code>componentWillUnmount</code> → <code>useEffect(() =&gt; () =&gt; cleanup(), [])</code>；
+        <br>• <code>shouldComponentUpdate</code> → <code>React.memo(Comp, arePropsEqual)</code>（注意它的第二个比较函数返回 <code>true</code> 代表跳过更新，与 <code>shouldComponentUpdate</code> 返回值相反）。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- R8 · 没有细粒度订阅 → 共享状态一变，消费者全重渲染 -->
+<div class="wb-card" id="r8-context-store" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> R8 · 没有原生细粒度订阅 → 共享状态连坐重跑：Context 性能边界、Selector 与状态库选型</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 02.4 R8：Context 全量广播边界与外部 Store 选择器（Selector）精准订阅</h3>
+
+  <p>
+    <strong>特点与问题：</strong>为了免去一层层往下传属性（Props Drilling），React 内置了 <code>Context</code>。但因为 React 没有属性级依赖追踪，<strong>一旦顶层 <code>&lt;AppContext.Provider value={{ user, theme, unreadCount }}&gt;</code> 的 <code>value</code> 引用变了，子树里所有调用了 <code>useContext(AppContext)</code> 的组件都会无条件重渲染</strong>——哪怕头像组件只用了从没变过的 <code>user.avatar</code>，每次未读消息数 <code>unreadCount + 1</code> 时它也得跟着重跑，而且外层套 <code>React.memo</code> 也拦不住内部 <code>useContext</code> 主动触发的更新。
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> context-split-and-zustand.jsx — Context 动静拆分 vs Zustand 基于 Selector 的精准订阅</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-r8-store', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-r8-store"><code><span class="c-cm">// 方案 A（原生 Context 优化）：按变更频率拆开 Context，并把稳定不变的 dispatch 单独拆出去</span>
+<span class="c-kw">const</span> UserStateContext = <span class="c-fn">createContext</span>(<span class="c-kw">null</span>);    <span class="c-cm">// 低频变化</span>
+<span class="c-kw">const</span> UserDispatchContext = <span class="c-fn">createContext</span>(<span class="c-kw">null</span>); <span class="c-cm">// dispatch 引用永恒稳定，只发动作的按钮零重渲染</span>
+
+<span class="c-cm">// 方案 B（高频全局客户端状态 · Zustand / Redux Toolkit）：靠 selector 函数只订阅关心的切片</span>
+<span class="c-kw">import</span> { create } <span class="c-kw">from</span> <span class="c-str">'zustand'</span>;
+<span class="c-kw">const</span> useCartStore = <span class="c-fn">create</span>((set) =&gt; ({
+  items: [],
+  couponCode: <span class="c-str">''</span>,
+  <span class="c-fn">setCoupon</span>: (code) =&gt; <span class="c-fn">set</span>({ couponCode: code }),
+}));
+
+<span class="c-kw">function</span> <span class="c-fn">CartBadge</span>() {
+  <span class="c-cm">// 底层基于 React 18 useSyncExternalStore：每次 store 变化先跑 selector 算出 items.length，</span>
+  <span class="c-cm">// 若 Object.is(旧长度, 新长度) 相等（例如只是改了 couponCode），CartBadge 完全不触发重渲染</span>
+  <span class="c-kw">const</span> count = <span class="c-fn">useCartStore</span>(state =&gt; state.items.length);
+  <span class="c-kw">return</span> &lt;span&gt;{count}&lt;/span&gt;;
+}</code></pre>
+  </div>
+
+  <div class="table-wrap" style="margin-top:12px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:23%">状态类别</th>
+          <th style="width:27%">推荐承载方案</th>
+          <th>选型理由（面试回答「项目里状态管理怎么选」的标准框架）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>可分享的页面条件状态</strong></td>
+          <td><strong>统一资源定位符（<code>URL</code>，Uniform Resource Locator）查询参数</strong>（<code>useSearchParams</code>）</td>
+          <td>搜索关键词、分页页码、当前激活 Tab 放进 URL，刷新不丢且复制链接发给同事能直接复现现场。</td>
+        </tr>
+        <tr>
+          <td><strong>服务端异步远端数据</strong></td>
+          <td><strong>TanStack Query / SWR</strong></td>
+          <td>商品列表、用户详情本质是「服务端状态在前端的缓存」，专业请求库自带去重、过期后台静默刷新、分页缓存与乐观更新，能砍掉 80% 原本塞进 Redux 的样板代码。</td>
+        </tr>
+        <tr>
+          <td><strong>单组件或近邻共享状态</strong></td>
+          <td><strong><code>useState / useReducer</code> + 状态提升</strong></td>
+          <td>弹窗开关、表单草稿就近放在最小公共父组件，简单直观。</td>
+        </tr>
+        <tr>
+          <td><strong>低频跨层级环境配置</strong></td>
+          <td><strong>React <code>Context</code>（按域与读写拆分）</strong></td>
+          <td>暗黑主题、多语言包、当前登录用户基础信息极少频繁跳变，用内置 Context 零外部依赖。</td>
+        </tr>
+        <tr>
+          <td><strong>高频跨组件复杂交互状态</strong></td>
+          <td><strong>Zustand / Jotai / Redux Toolkit</strong></td>
+          <td>协同白板画布、音视频控制台、跨多栏联动的购物车，依靠外部 Store + <code>selector</code>（或原子化状态 Jotai）实现组件级精准更新。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="react-hooks-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小陈在按钮点击事件里连续写了 <code>setCount(count + 1); setCount(count + 1); console.log(count);</code>（初始为 0），控制台打印几？页面最终显示几？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">控制台打印 <strong><code>0</code></strong>，页面最终显示 <strong><code>1</code></strong>。因为当前帧里的 <code>count</code> 常量始终是 <code>0</code>，两次调用等价于连续提交了两遍 <code>setCount(0 + 1)</code>，合并批处理后下一帧变为 <code>1</code>。若想点击一次加 2，应改成函数式更新 <code>setCount(c =&gt; c + 1); setCount(c =&gt; c + 1);</code>。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 小周在用 Zustand 时写了 <code>const { name, avatar } = useUserStore(s =&gt; ({ name: s.name, avatar: s.avatar }))</code>，结果 store 里一个毫不相干的字段更新时，组件还是每次都重渲染并告警，为什么？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为这个 <code>selector</code> 每次执行都字面量返回了一个<strong>全新引用的对象 <code>{ name, avatar }</code></strong>，默认 <code>Object.is(prevSlice, nextSlice)</code> 比较两个新对象永远是 <code>false</code>，导致每次都判定为状态已变。修法有两个：① 拆成两行基本类型订阅 <code>useUserStore(s =&gt; s.name)</code> 和 <code>useUserStore(s =&gt; s.avatar)</code>；② 套上 Zustand 官方提供的浅比较辅助器 <code>useUserStore(useShallow(s =&gt; ({ name: s.name, avatar: s.avatar })))</code>。</p>
+    </div>
+  </details>
+</div>

@@ -1,0 +1,182 @@
+<!-- ====================================================================
+     PART 02: 执行上下文、词法闭包与 this 绑定
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="scope-closure">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">执行上下文、词法闭包与 this 绑定：暂时性死区、堆闭包存活机制与五级绑定优先级</span>
+  <span class="plop-tag periwinkle">TDZ × LEXICAL CLOSURE × DYNAMIC THIS</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>说清 <code>var</code> 与 <code>let / const</code> 暂时性死区的底层差异，看懂外层函数出栈销毁后闭包变量如何在堆内存里继续存活，并用「定义时决定词法作用域 vs 调用时决定动态 <code>this</code>」一句话秒判所有作用域与指向题。
+</div>
+
+<!-- 02.1 · 词法作用域、暂时性死区与闭包内存模型 -->
+<div class="wb-card" id="lexical-closure" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 02.1 · 作用域与闭包本质：TDZ 暂时性死区、调用栈弹出与堆内 Closure 对象保留</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 02.1 词法作用域、暂时性死区与堆内存闭包保留机制</h3>
+
+  <p>
+    JavaScript 采用的是<strong>词法作用域（Lexical Scope，又称静态作用域）</strong>——一个函数往外层找变量时去哪里找，<strong>在代码写下（定义）的那一刻就已经由物理嵌套位置定死了，和它在哪里被调用毫无关系</strong>。
+  </p>
+
+  <p>
+    在同一个作用域块内，<code>var</code> 声明会在进入上下文时提升并初始化为 <code>undefined</code>（且没有块级作用域，<code>for (var i = 0; ...)</code> 里的 <code>i</code> 直接漏到全局或外层函数）；而 <code>let / const</code> 虽然引擎在进入块级作用域时也知道它们的存在，但在执行流真正走到声明语句之前，严格禁止读写，这段区间就是<strong>暂时性死区（<code>TDZ</code>，Temporal Dead Zone）</strong>，提前访问直接抛 <code>ReferenceError</code>。
+  </p>
+
+  <p>
+    而当一个内部函数引用了外层函数的局部变量，并且这个内部函数被返回到了外部（或传给了定时器、事件监听），<strong>闭包（Closure）</strong>就诞生了。V8 引擎在词法扫描阶段发现外层变量被内层函数跨层引用后，根本不会把它放在用完即毁的栈帧上，而是提前分配到堆内存里的专属 <code>Context（Closure）</code> 槽位中：
+  </p>
+
+  <!-- 调用栈弹出与堆内存 Closure 存活指针图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 292" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="closure-mem-title closure-mem-desc">
+        <title id="closure-mem-title">外层函数出栈后堆内存 Closure 背包保留机制图解</title>
+        <desc id="closure-mem-desc">左侧调用栈中 createCounter 栈帧在执行完毕后已弹出销毁，全局栈帧中的 inc 变量指向中间堆内存里的内部函数对象，而该函数对象通过内部槽位 [[Scopes]] 精准指向右侧堆中专门保留的 Closure(createCounter) 上下文对象，里面存着 count = 1。</desc>
+        <defs>
+          <marker id="cl-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="cl-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- Zones -->
+        <rect x="24" y="24" width="268" height="244" rx="10" fill="rgba(46,90,168,0.03)" stroke="#2e5aa8" stroke-width="1.4"/>
+        <rect x="36" y="16" width="176" height="16" rx="3" fill="#FFFDF7"/>
+        <text x="124" y="28" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">CALL STACK · 调用栈（用完即弹）</text>
+
+        <rect x="320" y="24" width="576" height="244" rx="10" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.4" stroke-dasharray="5,4"/>
+        <rect x="332" y="16" width="268" height="16" rx="3" fill="#FFFDF7"/>
+        <text x="466" y="28" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">HEAP · 堆内存（只要引用可达就一直活着）</text>
+
+        <!-- Connectors (drawn before node boxes) -->
+        <path d="M 258 206 L 306 206 Q 314 206 314 198 L 314 162 Q 314 154 322 154 L 346 154" fill="none" stroke="#2e5aa8" stroke-width="2" marker-end="url(#cl-arrow)"/>
+        <line x1="562" y1="171" x2="634" y2="171" stroke="#bf4520" stroke-width="2" marker-end="url(#cl-arrow-coral)"/>
+
+        <!-- Popped Stack Frame (faded dashed) -->
+        <rect x="44" y="50" width="228" height="74" rx="6" fill="#F8FAFC" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,3"/>
+        <text x="158" y="74" text-anchor="middle" fill="#64748b" font-size="11.5" font-weight="700">createCounter() 执行栈帧</text>
+        <text x="158" y="95" text-anchor="middle" fill="#94a3b8" font-size="10.4">return 后已从栈顶弹出销毁 ✕</text>
+        <text x="158" y="113" text-anchor="middle" fill="#94a3b8" font-size="9.8">未被引用的普通临时变量随之消失</text>
+
+        <!-- Global Stack Frame with row port -->
+        <rect x="44" y="148" width="228" height="98" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="158" y="171" text-anchor="middle" fill="#2d3142" font-size="11.8" font-weight="700">全局执行上下文（仍在栈底）</text>
+        <rect x="58" y="184" width="200" height="44" rx="5" fill="#EEF3FF" stroke="#2e5aa8" stroke-width="1.5"/>
+        <text x="158" y="210" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">const inc = 0x8f20</text>
+        <circle cx="258" cy="206" r="3.8" fill="#2e5aa8"/>
+
+        <!-- Heap Returned Function Object -->
+        <rect x="348" y="88" width="228" height="132" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.7"/>
+        <text x="462" y="112" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">返回的内部函数对象 (0x8f20)</text>
+        <text x="462" y="132" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="10">() =&gt; ++count</text>
+        <rect x="362" y="148" width="200" height="46" rx="5" fill="#FFF6E5" stroke="#bf4520" stroke-width="1.5"/>
+        <text x="462" y="175" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10.4" font-weight="700">[[Scopes]] 内部专属背包</text>
+        <circle cx="562" cy="171" r="3.8" fill="#bf4520"/>
+
+        <!-- Heap Closure Object (Single Coral Focal) -->
+        <rect x="636" y="88" width="240" height="132" rx="8" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="756" y="112" text-anchor="middle" fill="#bf4520" font-size="12" font-weight="700">Closure (createCounter)</text>
+        <text x="756" y="131" text-anchor="middle" fill="#2d3142" font-size="10.2">只挑出被内层用到的变量放进堆</text>
+        <rect x="654" y="146" width="204" height="36" rx="5" fill="#FFFDF7" stroke="#bf4520" stroke-width="1.4"/>
+        <text x="756" y="169" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="11.5" font-weight="700">count: 1  （私有可读写）</text>
+        <text x="756" y="202" text-anchor="middle" fill="#4f5d75" font-size="9.8">inc = null 置空后，此块才会被回收</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>一句话答准「什么是闭包、有什么用、要注意什么」：</strong>闭包就是<strong>「函数加上它定义时所在词法环境的引用组合」</strong>。工程上常用来做私有状态隔离（外部改不了上面的 <code>count</code>，只能调 <code>inc()</code>）、高阶函数封装（防抖节流、函数柯里化、结果缓存）；使用时只需注意<strong>同一个父作用域下的多个子函数会共享同一个 Closure 对象</strong>，如果父函数里有一个 50MB 的临时大数组恰好被某一个活着的空回调所在的闭包上下文牵连持有了，要及时置空无用大变量或清理长生命周期监听器。
+  </p>
+</div>
+
+<!-- 02.2 · this 指向的五级判定标尺 -->
+<div class="wb-card" id="this-binding" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 02.2 · 动态 this 指向判定：从高到低五级优先级标尺与常见丢失场景</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 02.2 动态 this 指向的五级判定优先级与丢失排障</h3>
+
+  <p>
+    跟词法作用域恰好相反，普通函数的 <code>this</code> 是<strong>在函数被调用的那一瞬间，看「调用表达式长什么样」动态绑定的</strong>。遇到任何题，直接按下面优先级<strong>从 1 到 5 往下套，命中即停</strong>：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">优先级（高 → 低）</th>
+          <th style="width:28%">触发写法特征</th>
+          <th><code>this</code> 最终指向与易错边界</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 箭头函数（特例）</strong></td>
+          <td><code>const fn = () =&gt; { ... }</code></td>
+          <td><strong>自身压根没有 <code>this</code>（也没有 <code>arguments</code> 和 <code>prototype</code>，不能 <code>new</code>）。</strong>直接继承它<strong>定义时外层最近一层非箭头函数</strong>的 <code>this</code>；后续不管怎么用 <code>call / apply / bind</code> 都改不动它。</td>
+        </tr>
+        <tr>
+          <td><strong>2. <code>new</code> 构造调用</strong></td>
+          <td><code>const inst = new Foo()</code></td>
+          <td>指向本次 <strong><code>new</code> 新创建出来的那个实例对象</strong>（即便 <code>Foo</code> 之前被 <code>bind(other)</code> 硬绑过，<code>new</code> 依然能把 <code>this</code> 抢回新实例上）。</td>
+        </tr>
+        <tr>
+          <td><strong>3. 显式硬绑定</strong></td>
+          <td><code>fn.call(ctx, a, b)</code> / <code>apply(ctx, [a, b])</code> / <code>bind(ctx)</code></td>
+          <td>指向显式传入的第 1 个参数 <code>ctx</code>。<strong>高频追问：连续写 <code>fn.bind(a).bind(b)()</code> 指向谁？</strong>指向<strong>第一次绑定的 <code>a</code></strong>，因为第二次 <code>bind(b)</code> 包裹的是外层包装函数，改不了最里层闭包锁死的 <code>a</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 隐式方法调用</strong></td>
+          <td><code>order.pay()</code> 或 <code>a.b.c.pay()</code></td>
+          <td>指向<strong>紧挨着圆括号左边最后一个点号前面的对象</strong>（<code>a.b.c.pay()</code> 里指向 <code>c</code>）。但只要一赋值给普通变量 <code>const f = order.pay; f()</code> 或作为回调传进 <code>setTimeout(order.pay, 100)</code>，点号消失，立刻退化到第 5 级。</td>
+        </tr>
+        <tr>
+          <td><strong>5. 默认独立调用</strong></td>
+          <td>光杆调用 <code>fn()</code></td>
+          <td><strong>严格模式（ES Module 与 <code>class</code> 内部默认开启严格模式）下为 <code>undefined</code></strong>；非严格模式下回退指向全局对象（浏览器为 <code>window</code>，Node 为 <code>global</code>；跨平台统一写 <code>globalThis</code>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> this-gotcha.js — 面试常考「对象字面量不是函数作用域」辨析</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-this-gotcha', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-this-gotcha"><code><span class="c-kw">const</span> user = {
+  name: <span class="c-str">'小林'</span>,
+  <span class="c-cm">// 易错：对象字面量的花括号 { ... } 不是函数作用域，这里的外层是全局/模块顶层，this 并非 user</span>
+  sayArrow: () =&gt; console.<span class="c-fn">log</span>(<span class="c-kw">this</span>?.name),
+  <span class="c-fn">sayAsync</span>() {
+    <span class="c-cm">// 正确：sayAsync 被 user.sayAsync() 调用时，它的 this 是 user；里面的箭头函数继承这个 user</span>
+    <span class="c-fn">setTimeout</span>(() =&gt; console.<span class="c-fn">log</span>(<span class="c-kw">this</span>.name), <span class="c-num">100</span>);
+  }
+};
+user.<span class="c-fn">sayArrow</span>(); <span class="c-cm">// ES Module 严格模式下输出 undefined</span>
+user.<span class="c-fn">sayAsync</span>(); <span class="c-cm">// 100ms 后稳定输出 '小林'</span></code></pre>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="scope-closure-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 为什么 <code>for (var i = 0; i &lt; 3; i++) { setTimeout(() =&gt; console.log(i), 0); }</code> 会打印出三个 <code>3</code>，把 <code>var</code> 改成 <code>let</code> 就打印 <code>0, 1, 2</code>？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><code>var</code> 没有块级作用域，整个循环只有<strong>唯一一个共享变量 <code>i</code></strong>，等宏任务里的三个回调开始执行时，循环早已跑完且 <code>i</code> 变成了 <code>3</code>；而 ES6 规范规定 <code>for (let i = 0; ...)</code> 在<strong>每一次循环迭代时都会创建一个全新的独立块级词法环境</strong>并把上一轮的值拷过来，因此三个箭头函数各自捕获了属于当轮迭代的独立 <code>i</code>（<code>0</code>、<code>1</code>、<code>2</code>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · Vue 3 的组件方法或组合式函数里，为什么几乎再也没人遇到 Vue 2 Options API 或早期 React 类组件里头疼的「方法传给子组件后 <code>this</code> 变成 <code>undefined</code>」问题了？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 Vue 3 <code>&lt;script setup&gt;</code> 与现代 React 函数组件彻底放弃了「把状态和方法全挂在组件实例 <code>this</code> 上」的面向对象写法，改用<strong>模块/函数词法作用域（闭包）</strong>——<code>const count = ref(0); const add = () =&gt; count.value++</code>，不管 <code>add</code> 被解构传到天涯海角怎么调用，它找 <code>count</code> 走的是定义时就锁死的词法作用域，天生免疫动态 <code>this</code> 丢失。</p>
+    </div>
+  </details>
+</div>

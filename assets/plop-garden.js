@@ -14,6 +14,9 @@
 
   // 1. 全站已完成专题注册表（新增文章只需在此处加一行，所有页面跨专题目录自动按分组同步）
   const NOTE_GARDEN_TOPICS = [
+    { path: 'frontend/index.html', aliases: ['frontend/engineering.html', 'frontend/engineering', 'frontend/js-ts.html', 'frontend/css-layout.html'], icon: 'plop-ico-blocks', title: '前端八股', dot: 'pink', group: 'fe', recent: true },
+    { path: 'browser/index.html', aliases: ['browser/principles.html', 'browser/principles'], icon: 'plop-ico-globe', title: '浏览器工作原理', dot: 'periwinkle', group: 'fe' },
+    { path: 'webrtc/index.html', aliases: ['webrtc/principles.html', 'webrtc/principles'], icon: 'plop-ico-video', title: '音视频与 WebRTC', dot: 'mint', group: 'fe', recent: true },
     { path: 'ai/index.html', icon: 'plop-ico-spark', title: 'Gemini 4 Carbon', dot: '', group: 'ai' },
     { path: 'ai/memory.html', icon: 'plop-ico-moon', title: 'Agent 记忆架构', dot: 'pink', group: 'ai' },
     { path: 'ai/context-memory.html', icon: 'plop-ico-puzzle', title: '上下文与记忆工程', dot: 'mustard', group: 'ai' },
@@ -33,12 +36,11 @@
     { path: 'cicd/index.html', icon: 'plop-ico-rocket', title: 'CI/CD 工程交付', dot: 'mint', group: 'sys', recent: true },
     { path: 'deploy/index.html', icon: 'plop-ico-globe', title: '网站部署与安全', dot: 'mint', group: 'sys', recent: true },
     { path: 'mq/index.html', aliases: ['mq/principles.html', 'mq/principles'], icon: 'plop-ico-mq', title: '消息队列基础与原理', dot: '', group: 'sys' },
-    { path: 'backend/index.html', aliases: ['backend/principles.html', 'backend/principles', 'backend/reliability.html'], icon: 'plop-ico-shield', title: '服务端稳定性与防线', dot: 'tomato', group: 'sys', recent: true },
-    { path: 'browser/index.html', aliases: ['browser/principles.html', 'browser/principles'], icon: 'plop-ico-globe', title: '浏览器工作原理', dot: 'periwinkle', group: 'sys' },
-    { path: 'webrtc/index.html', aliases: ['webrtc/principles.html', 'webrtc/principles'], icon: 'plop-ico-video', title: '音视频与 WebRTC', dot: 'mint', group: 'sys', recent: true }
+    { path: 'backend/index.html', aliases: ['backend/principles.html', 'backend/principles', 'backend/reliability.html'], icon: 'plop-ico-shield', title: '服务端稳定性与防线', dot: 'tomato', group: 'sys', recent: true }
   ];
 
   const TOPIC_GROUPS = [
+    { key: 'fe', icon: 'plop-ico-blocks', label: '前端与八股', theme: 'pink' },
     { key: 'ai', icon: 'plop-ico-bot', label: 'AI 与 Agent', theme: '' },
     { key: 'db', icon: 'plop-ico-db', label: '数据库缓存', theme: 'mint' },
     { key: 'sys', icon: 'plop-ico-cog', label: '后端与系统', theme: 'periwinkle' }

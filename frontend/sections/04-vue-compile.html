@@ -1,0 +1,286 @@
+<!-- ====================================================================
+     PART 04: Vue 派生计算、编译优化与逻辑复用（V5–V9）
+     ==================================================================== -->
+<div class="wb-sec-header" id="vue-compile" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">Vue 派生计算、编译优化与逻辑复用（V5–V9）：computed 脏检查、LIS Diff、Block Tree 与 Pinia</span>
+  <span class="plop-tag mint">COMPUTED × LIS FAST DIFF × PATCHFLAGS × COMPOSABLES</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>顺着响应式依赖图往下推，讲透 <code>computed</code> 惰性脏检查缓存与 <code>watch / watchEffect</code> 的分工、Vue 2 双端 Diff 到 Vue 3 最长递增子序列快速 Diff 的算法演进、模板编译期静态提升与 <code>Block Tree</code> 为什么比传统虚拟 DOM 快、<code>setup</code> 只跑一次带来的组合式函数优势，以及 Vue 为什么不需要引入 Fiber。
+</div>
+
+<!-- V5 · 有了依赖追踪 → 派生和监听天然成立 -->
+<div class="wb-card" id="v5-computed-watch" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> V5 · 有了依赖追踪 → 派生和监听天然成立：computed 脏标志位缓存与 watch / watchEffect 边界</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 04.1 V5：computed 惰性脏检查缓存机制与 watch / watchEffect 选型边界</h3>
+
+  <p>
+    <strong>特点与解法：</strong>在 React 里写派生值或副作用，你必须手动把依赖项敲进 <code>[a, b]</code> 数组里；而在 Vue 里，既然已经有了一套能自动感知「谁读了谁」的 <code>track / trigger</code> 底座，<strong>计算属性（<code>computed</code>）和监听器（<code>watch / watchEffect</code>）本质上只是带不同调度策略的特殊 <code>effect</code></strong>：
+  </p>
+
+  <ul style="margin:8px 0 12px;">
+    <li><strong><code>computed</code> 缓存原理（惰性求值 + <code>dirty</code> 脏标志位）：</strong>创建 <code>computed(getter)</code> 时并不会立刻执行 <code>getter</code>，而是内部维护一个布尔值 <code>dirty = true</code>（Vue 3.4+ 升级为更精细的依赖版本号比对）。只有当模板或代码<strong>真正去读 <code>total.value</code> 时</strong>，才跑一遍 <code>getter</code> 把结果存进缓存 <code>_value</code> 并把 <code>dirty</code> 设为 <code>false</code>；此后只要上游依赖没变，读一百次都直接返回 <code>_value</code>。一旦上游依赖变化触发 <code>scheduler</code>，也只是把 <code>dirty</code> 重新标回 <code>true</code>（若计算出新旧值相等，Vue 3.4+ 还会直接拦截下游无效组件更新），等到下次有人真正读取时再按需重算。</li>
+  </ul>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">API</th>
+          <th style="width:22%">依赖收集与首跑时机</th>
+          <th style="width:22%">能否拿旧值 / 有无缓存</th>
+          <th>核心职责与常见配置项</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>computed</code></strong></td>
+          <td>自动收集 <code>getter</code> 内读到的属性；<strong>惰性（首次被读取时才算）</strong></td>
+          <td>无旧值参数；<strong>有缓存</strong></td>
+          <td><strong>纯同步数据派生</strong>（如购物车总价、筛选后的列表）。严禁在里面发网络请求、改 DOM 或修改其他状态。</td>
+        </tr>
+        <tr>
+          <td><strong><code>watch</code></strong></td>
+          <td><strong>显式指定</strong>第 1 参数数据源（<code>ref</code>、<code>() =&gt; obj.id</code> 或数组）；<strong>默认惰性</strong>（变了才跑）</td>
+          <td><strong>能拿到 <code>(newVal, oldVal)</code></strong>；无返回值缓存</td>
+          <td><strong>数据变化驱动副作用</strong>（如切页码拉接口、路由参数变化重置图表）。支持 <code>immediate: true</code>（挂载即跑一次）、<code>deep: true</code>（深层监听）、<code>once: true</code>（Vue 3.4+ 只触发一次）。</td>
+        </tr>
+        <tr>
+          <td><strong><code>watchEffect</code></strong></td>
+          <td><strong>自动收集</strong>回调在同步执行期间读到的所有响应式属性；<strong>创建时立即先跑一次</strong></td>
+          <td>拿不到旧值；无返回值缓存</td>
+          <td>适合联动依赖较多、且一挂载就要按当前参数跑一次的场景（注意：<code>await</code> 语句<strong>之后</strong>才读取的属性不会被自动收集进依赖）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> <strong><code>flush</code> 刷新时机三档区别：</strong><code>watch</code> 与 <code>watchEffect</code> 默认都是 <code>flush: 'pre'</code>（在组件自身 DOM 更新<strong>之前</strong>执行，防止回调里又改状态引发二次 DOM 刷新）；如果需要在回调里访问<strong>更新后的最新真实 DOM</strong>，传 <code>flush: 'post'</code>（或直接用别名 <code>watchPostEffect</code>）；<code>flush: 'sync'</code> 则在每次赋值时同步立即触发，不走批处理合并，非特殊场景慎用。
+  </p>
+</div>
+
+<!-- V6 · 组件级精确，组件内仍是虚拟 DOM → 还是要 diff -->
+<div class="wb-card" id="v6-vue-diff" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> V6 · 组件级精确推送 + 组件内虚拟 DOM：Vue 2 双端四指针 Diff 到 Vue 3 最长递增子序列</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 04.2 V6：Vue 2 双端 Diff 与 Vue 3 快速 Diff（LIS）的核心演进</h3>
+
+  <p>
+    <strong>特点与问题：</strong>前面总纲提到，Vue 靠响应式精确知道了「需要更新的是哪一个组件」，从而免去了整棵组件树自上而下盲跑；但在<strong>该组件内部</strong>，当一个列表从 <code>[A, B, C, D, E, F]</code> 变成 <code>[A, D, B, C, G, F]</code> 时，依然要靠同层虚拟 DOM 的 <code>key</code> 比对，找出怎样用<strong>尽量少次数的原生 <code>insertBefore</code> 移动操作</strong>把真实 DOM 排对顺序。
+  </p>
+
+  <div class="wb-grid-2" style="margin:12px 0;">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <span class="plop-tag periwinkle" style="margin-bottom:6px;">Vue 2 · 双端比较算法（四指针）</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink-text); margin-bottom:6px;">头头 → 尾尾 → 旧头新尾 → 旧尾新头</div>
+      <p style="font-size:12.9px; margin:0; color:var(--plop-ink-soft); line-height:1.62;">
+        同时维护新旧两个列表的头尾共 4 个游标（<code>oldStart / oldEnd / newStart / newEnd</code>），每轮循环依次尝试「头比头、尾比尾、旧头比新尾（把头移到尾）、旧尾比新头（把尾移到头）」四种快捷命中；四种都没中时，才去旧节点 <code>key</code> 哈希表里找对应项移过来。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <span class="plop-tag mint" style="margin-bottom:6px;">Vue 3 · 快速 Diff 算法（前后缀 + LIS）</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink-text); margin-bottom:6px;">掐头去尾 + 最长递增子序列最少移动</div>
+      <p style="font-size:12.9px; margin:0; color:var(--plop-ink-soft); line-height:1.62;">
+        借鉴纯文本编辑器对比思路：① 先从头同步跳过相同前缀（如开头的 <code>A</code>）；② 再从尾同步跳过相同后缀（如末尾的 <code>F</code>）；③ 若只剩纯新增或纯删除直接一把处理；④ 若中间存在乱序区间，记录新节点在旧列表中的位置下标数组，求出<strong>最长递增子序列（<code>LIS</code>，Longest Increasing Subsequence）</strong>。
+      </p>
+    </div>
+  </div>
+
+  <p style="margin:8px 0 0;">
+    <strong>为什么求 LIS 就能让 DOM 移动次数最少？</strong>以上面乱序中间段旧 <code>[B(1), C(2), D(3), E(4)]</code> → 新 <code>[D, B, C, G]</code> 为例：新段各元素在旧列表中的原位置下标依次记为 <code>[3, 1, 2, 0(新增哨兵)]</code>（注：Vue 3 源码实际存储 <code>旧下标 + 1</code>，把 <code>0</code> 专留给全新待挂载节点且在计算递增序列时跳过 <code>0</code>）。其中保持原相对先后顺序的最长递增子序列是 <strong><code>[1, 2]</code>（对应 <code>B, C</code>）</strong>——这意味着让 <code>B</code> 和 <code>C</code> 原地保持不动，只需删掉 <code>E</code>、挂载新节点 <code>G</code>、再把 <code>D</code> 移动一次插到 <code>B</code> 前面即可完成更新。在 JS 内存里跑一遍二分贪心求 LIS（复杂度 <code>O(n log n)</code>）极快，却省掉了昂贵的真实浏览器 DOM 挪动。
+  </p>
+</div>
+
+<!-- V7 · 模板可以静态分析 → 编译期优化 -->
+<div class="wb-card" id="v7-compile-opt" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> V7 · 模板可以静态分析 → 编译期优化：静态提升、PatchFlags、Block Tree 与模板 vs JSX</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 04.3 V7：模板静态分析红利——静态提升、PatchFlags 与 Block Tree 靶向更新</h3>
+
+  <p>
+    <strong>特点与问题：</strong>传统虚拟 DOM 有一个明显浪费——一个组件里哪怕有 20 个纯静态说明标签和 1 个动态价格数字 <code>{{ price }}</code>，每次组件重渲染时，依然要遍历整棵 21 个节点的树挨个比标签名、比静态属性。既然 Vue 默认使用语法受限的 HTML <strong>模板（Template）</strong>，编译器在打包阶段把模板解析成抽象语法树（<code>AST</code>，Abstract Syntax Tree）时，其实一眼就能看穿「哪些节点一辈子不会变、哪些节点只有文字会变」。
+  </p>
+
+  <!-- Vue 3 编译期 Block Tree 与 PatchFlags 示意图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 296" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="block-tree-title block-tree-desc">
+        <title id="block-tree-title">Vue 3 传统全树遍历与 Block Tree + PatchFlags 靶向比对对比图</title>
+        <desc id="block-tree-desc">左半区展示无编译标记时需要逐层遍历静态标题、静态段落与动态节点；右半区展示静态节点被提升到渲染函数外部，根 Block 通过 dynamicChildren 数组直接指向带 TEXT 与 CLASS 补丁标志的两个动态节点。</desc>
+        <defs>
+          <marker id="bt-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="bt-arrow-green" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1E7043"/>
+          </marker>
+        </defs>
+
+        <!-- Zones -->
+        <rect x="20" y="24" width="420" height="248" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.22)" stroke-width="1.3"/>
+        <rect x="36" y="16" width="276" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="174" y="28" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">传统 VDOM：更新时与整棵模板总节点数成正比</text>
+
+        <rect x="456" y="24" width="444" height="248" rx="8" fill="rgba(30,112,67,0.03)" stroke="#1E7043" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <rect x="472" y="16" width="328" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="636" y="28" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">Vue 3 Block Tree：耗时仅与动态绑定数量成正比</text>
+
+        <!-- Orthogonal Rounded Connectors with Fanned Attach Points (drawn BEFORE boxes) -->
+        <path d="M 176,100 V 124 Q 176,132 168,132 H 98 Q 90,132 90,140 V 164" fill="none" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#bt-arrow)"/>
+        <line x1="216" y1="100" x2="216" y2="164" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#bt-arrow)"/>
+        <path d="M 256,100 V 124 Q 256,132 264,132 H 350 Q 358,132 358,140 V 164" fill="none" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#bt-arrow)"/>
+
+        <path d="M 656,116 V 140 Q 656,148 648,148 H 580 Q 572,148 572,156 V 172" fill="none" stroke="#1E7043" stroke-width="1.8" marker-end="url(#bt-arrow-green)"/>
+        <path d="M 736,116 V 140 Q 736,148 744,148 H 780 Q 788,148 788,156 V 172" fill="none" stroke="#1E7043" stroke-width="1.8" marker-end="url(#bt-arrow-green)"/>
+
+        <!-- Left Tree Nodes -->
+        <rect x="136" y="56" width="160" height="44" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="216" y="83" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">&lt;div class="card"&gt;</text>
+
+        <rect x="28" y="164" width="124" height="60" rx="6" fill="#FBF8F0" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="90" y="188" text-anchor="middle" fill="#5a6580" font-size="10.4">&lt;h2&gt;静态标题&lt;/h2&gt;</text>
+        <text x="90" y="208" text-anchor="middle" fill="#bf4520" font-size="9.8">每次仍白跑比对</text>
+
+        <rect x="160" y="164" width="112" height="60" rx="6" fill="#FBF8F0" stroke="#2d3142" stroke-width="1.4"/>
+        <text x="216" y="188" text-anchor="middle" fill="#5a6580" font-size="10.4">&lt;p&gt;静态说明&lt;/p&gt;</text>
+        <text x="216" y="208" text-anchor="middle" fill="#bf4520" font-size="9.8">每次仍白跑比对</text>
+
+        <rect x="280" y="164" width="152" height="60" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="1.6"/>
+        <text x="356" y="188" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.6" font-weight="700">&lt;span&gt;{{price}}&lt;/span&gt;</text>
+        <text x="356" y="208" text-anchor="middle" fill="#2d3142" font-size="9.8">真正变化的节点</text>
+
+        <!-- Right Block Tree Nodes -->
+        <rect x="472" y="52" width="144" height="56" rx="6" fill="#FBF8F0" stroke="#5a6580" stroke-width="1.3" stroke-dasharray="4,3"/>
+        <text x="544" y="76" text-anchor="middle" fill="#5a6580" font-size="11" font-weight="700">静态提升到外部</text>
+        <text x="544" y="95" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">_hoisted_1 (只建1次)</text>
+
+        <rect x="632" y="52" width="252" height="64" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="758" y="76" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">Root Block 根节点</text>
+        <text x="758" y="96" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="9.8" font-weight="700">dynamicChildren: [span1, span2]</text>
+
+        <rect x="472" y="172" width="200" height="68" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="2"/>
+        <text x="572" y="196" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="10.8" font-weight="700">&lt;span&gt;{{ price }}&lt;/span&gt;</text>
+        <text x="572" y="216" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.6">PatchFlag: 1 /* TEXT */</text>
+        <text x="572" y="232" text-anchor="middle" fill="#4f5d75" font-size="9.8">只改 textContent，跳过属性</text>
+
+        <rect x="688" y="172" width="196" height="68" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="2"/>
+        <text x="786" y="196" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="10.8" font-weight="700">&lt;span :class="cls"&gt;</text>
+        <text x="786" y="216" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.6">PatchFlag: 2 /* CLASS */</text>
+        <text x="786" y="232" text-anchor="middle" fill="#4f5d75" font-size="9.8">只比对 class，其余跳过</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（V7）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>Vue 3 编译器做了哪四项核心优化？</strong>① <strong>静态提升（Static Hoisting）</strong>：纯静态标签与属性对象被提到 <code>render()</code> 函数外部常量，只创建一次永久复用（连续大量静态节点还会直接合并为静态 HTML 字符串）；② <strong>补丁标志（<code>PatchFlags</code>）</strong>：给动态节点打上按位运算标记（<code>1</code> 代表动态文本、<code>2</code> 代表动态 <code>class</code>、<code>8</code> 代表指定动态属性），比对时用位与 <code>&amp;</code> 精准只检查那一项；③ <strong>区块树（<code>Block Tree</code>）</strong>：把子树里所有深浅不一的动态节点拍平收集进根 Block 的 <code>dynamicChildren</code> 数组（遇到改变结构的 <code>v-if</code> / <code>v-for</code> 则自成子 Block），让 Diff 耗时从「正比于模板总节点数」降为「仅正比于动态绑定个数」；④ <strong>内联事件缓存（<code>cacheHandlers</code>）</strong>：自动把 <code>@click="count++"</code> 缓存在实例上，不会像手写未优化的 React 那样每次重渲染造出新函数导致子组件跟着重跑。</li>
+      <li><strong>模板（Template）和 JavaScript 语法扩展（<code>JSX</code>，JavaScript XML）怎么权衡？</strong>这是一个典型的「<strong>静态可预测性 vs 动态表达力</strong>」权衡：Template 语法有明确规矩，编译器容易做上面的靶向静态分析，且贴近传统 HTML/CSS 协作；JSX 拥有完整的 JavaScript 编程能力（一文件多小组件、动态递归树、复杂条件组装极顺手），但因为太灵活，传统上很难在编译期猜透哪些引用没变（React 19 推出 React Compiler 正是为了补上编译期数据流静态分析这一环；而 Vue 里写高度动态的递归菜单或表格列渲染器时，也可以局部选用 JSX）。</li>
+      <li><strong><code>v-if</code> 与 <code>v-show</code> 怎么选？<code>v-for</code> 与 <code>v-if</code> 同写在一个标签上为什么有问题？</strong>
+        <br>• <code>v-if</code> 是真正的<strong>条件挂载与销毁</strong>（初始为假时压根不实例化子组件也不跑它的生命周期，切换开销大，适合权限块等低频切换场景）；<code>v-show</code> 无论真假<strong>首屏一律挂载</strong>，仅切换内联 CSS <code>display: none</code>（初始开销大、切换极快，适合高频折叠面板）。
+        <br>• <strong>优先级反转易错点：</strong>在 <strong>Vue 2</strong> 中 <code>v-for</code> 优先级高于 <code>v-if</code>（每次渲染都要先把整个列表循环一遍再挨个判断，浪费性能）；而在 <strong>Vue 3</strong> 中反过来<strong><code>v-if</code> 优先级高于 <code>v-for</code></strong>。如果同写在一行 <code>&lt;li v-for="item in list" v-if="item.active"&gt;</code>，<code>v-if</code> 先执行时根本读不到 <code>v-for</code> 声明的局部变量 <code>item</code>，会直接抛出未定义错误。正确做法是：按列表项属性过滤时先写一个 <strong><code>computed</code> 过滤数组</strong>再循环；按外层布尔开关控制整段列表显隐时，把 <code>v-if</code> 提到外层容器或 <code>&lt;template&gt;</code> 上。</li>
+    </ul>
+  </div>
+
+  <div class="plop-callout tip" id="vue3-perf-memory" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 面试秒记口诀：「Vue 3 相比 Vue 2 快在哪」——顺着页面跑起来的「打包 → 挂载 → 更新」三关走一遍，7 点一个不漏：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>第一关 · 打包下载期（少下代码）：<code>ESM Tree-Shaking</code></strong> —— 全局 API 与内置组件（<code>Transition / KeepAlive</code>）全改具名导出，没用到的打包直接摇掉。</li>
+      <li><strong>第二关 · 首屏挂载期（少建代理）：<code>Proxy</code> 按需懒代理</strong> —— 不再像 <code>defineProperty</code> 启动即全树深层递归，读到哪层嵌套对象才代理哪层。</li>
+      <li><strong>第三关 · 状态更新期（少建、少连带、少逛树、少比属性、少挪 DOM —— 五步削减）：</strong>
+        ① <strong>静态提升 + 预字符串化</strong>（不变标签不重建）；② <strong><code>cacheHandlers</code> 事件缓存</strong>（不变回调不换引用，防子组件连带重跑）；③ <strong><code>Block Tree</code></strong>（跳过整棵静态树，只扫动态数组）；④ <strong><code>PatchFlags</code></strong>（单个动态节点按位运算只改变化项）；⑤ <strong>前后缀 + <code>LIS</code> 快速 Diff</strong>（同层乱序列表最少次数移动 DOM）。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- V8 · setup 只跑一次 → 逻辑复用不受顺序限制 -->
+<div class="wb-card" id="v8-composition" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-puzzle"></use></svg> V8 · setup 只跑一次 → 逻辑复用不受顺序束缚：Composition API vs Hooks 与父子生命周期顺序</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-puzzle"></use></svg> 04.4 V8：Vue 组合式函数（Composable）与 React Hooks 的本质差异</h3>
+
+  <p>
+    <strong>特点与解法：</strong>很多人第一次看 Vue 3 的 <code>const { x, y } = useMouse()</code> 和 React 的 <code>useMouse()</code> 长得一模一样，以为底层机制也一样。其实完全不同——React 函数组件每次状态更新都要把整个函数重跑一遍；而 Vue 组件的 <strong><code>&lt;script setup&gt;</code>（即 <code>setup()</code> 函数）在组件挂载时只执行唯一的一次</strong>，它的任务只是把响应式引用与副作用关系「组装接线」好，后续状态更新只触发 <code>effect</code> 重跑，<strong>绝不会重跑 <code>setup</code> 本身</strong>。
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">对比维度</th>
+          <th style="width:39%">Vue 3 组合式函数（<code>Composable</code>）</th>
+          <th style="width:39%">React 自定义 Hook</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>宿主函数执行次数</strong></td>
+          <td>组件挂载时 <strong><code>setup()</code> 只跑 1 次</strong>。</td>
+          <td>每次状态或属性更新时<strong>重跑整个组件函数</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong>调用顺序与条件限制</strong></td>
+          <td>不靠链表下标认状态，<strong>可以写在 <code>if</code> 条件分支里</strong>（但仍需在 <code>setup</code> 同步阶段内调用，以便挂到当前组件实例上自动随卸载清理监听器）。</td>
+          <td>依赖 Fiber 单链表顺序，<strong>严禁写在条件或循环中</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong>心智负担差异</strong></td>
+          <td>没有「第 1 帧闭包锁死旧值」的困扰，不需要手写依赖数组，也不需要到处套 <code>useCallback</code> 保函数引用。</td>
+          <td>每次都是干净的新帧快照，但需要留意闭包旧值、手动维护或由编译器推导依赖数组。</td>
+        </tr>
+        <tr>
+          <td><strong>对比 Vue 2 <code>mixins</code></strong></td>
+          <td colspan="2">Vue 2 的 <code>mixins</code> 混入存在三大痛点：① <strong>数据与方法来源不透明</strong>（打开组件搜不到 <code>this.loading</code> 到底来自哪个 mixin）；② <strong>属性同名静默冲突覆盖</strong>；③ 多个 mixin 之间隐式互相读写状态。而 <code>const { loading } = usePagination()</code> 通过显式导入与解构重命名彻底根治了这三个问题，同时比 Options API（同一功能被切碎分散在 <code>data / methods / computed / watch</code> 四处）更利于按业务功能聚合代码。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 常考必背细节：父子组件挂载、更新与卸载的完整钩子顺序</strong>
+    <br>记住一个画面——「<strong>外壳先搭架子，里层子组件彻底装完后，外层父组件才算装完</strong>」（类似洋葱进栈出栈）：
+    <br>• <strong>首次挂载（Mount）：</strong><code>父 setup</code> → <code>父 onBeforeMount</code> → <code>子 setup</code> → <code>子 onBeforeMount</code> → <strong><code>子 onMounted</code> → <code>父 onMounted</code></strong>（所以在 <code>父 onMounted</code> 里一定能安全拿到已挂载完毕的子组件实例引用）；
+    <br>• <strong>联动更新（Update）：</strong><code>父 onBeforeUpdate</code> → <code>子 onBeforeUpdate</code> → <strong><code>子 onUpdated</code> → <code>父 onUpdated</code></strong>；
+    <br>• <strong>销毁卸载（Unmount）：</strong><code>父 onBeforeUnmount</code> → <code>子 onBeforeUnmount</code> → <strong><code>子 onUnmounted</code> → <code>父 onUnmounted</code></strong>。
+  </div>
+</div>
+
+<!-- V9 · 响应式能脱离组件单独用 → 全局状态就是共享的响应式对象 -->
+<div class="wb-card" id="v9-pinia-no-fiber" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> V9 · 响应式可脱离组件独立运行：Pinia vs Vuex 演进与「为什么 Vue 不需要 Fiber」</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-db"></use></svg> 04.5 V9：Pinia 的极简设计与 Vue 不做时间切片（Fiber）的根本原因</h3>
+
+  <p>
+    <strong>特点与解法：</strong>Vue 3 把整个响应式引擎抽成了零 DOM 依赖的独立包 <code>@vue/reactivity</code>。只要在一个普通 <code>.ts</code> 文件里导出一个 <code>ref</code> 或 <code>reactive</code>，十个不同组件同时导入读取它，就天然实现了跨组件细粒度共享。官方状态库 <strong>Pinia</strong> 正是顺着这一特性生长出来的轻量级封装（加上了服务端渲染状态隔离、DevTools 时间线追踪与插件扩展）：
+  </p>
+
+  <ul style="margin:8px 0 12px;">
+    <li><strong>Pinia 相比 Vuex 4 的核心进化：</strong>① <strong>砍掉了冗余的同步 <code>mutations</code></strong>（以前改个布尔值都要先 <code>dispatch</code> 再 <code>commit('SET_LOADING', true)</code>，现在无论同步还是异步统一写在 <code>actions</code> 甚至直接改属性，DevTools 照样能通过响应式拦截记录变更轨迹）；② <strong>扁平化多 Store 代替嵌套 <code>modules</code></strong>（不再需要拼长长的字符串命名空间 <code>'user/profile/update'</code>，Store 之间直接像调普通函数一样互相引入，天然支持构建工具按路由代码分割）；③ <strong>原生完整的 TypeScript 自动类型推导</strong>，且运行包体积仅约 <code>1.5 KB</code>（注意：解构 Pinia Store 的状态与计算属性时需使用 <code>storeToRefs(store)</code> 以防丢响应式，而方法 <code>actions</code> 可直接解构）。</li>
+    <li><strong>压轴追问：为什么 React 费尽心力做了 Fiber 时间切片，而 Vue 3 却明确选择不做 Fiber？</strong>因为 Fiber 解决的是<strong>拉模型（Pull）特有的痛点</strong>——React 状态一变默认要重跑大面积组件子树并全树 Diff，单次同步 JS 计算很容易突破 <code>16.6ms</code> 卡住主线程，所以才被迫引入复杂的单链表双缓冲与时间切片来把一次长任务切碎（同时还要付出代码复杂度上升、并发第三方库撕裂防范等代价）。而在 <strong>Vue 的推模型 + 编译期优化</strong>下：① 组件级响应式追踪直接把更新锁定在真正用到该数据的极少数几个组件；② 组件内部又有静态提升与 <code>Block Tree</code> 靶向只比对动态节点。日常业务单次更新的纯框架 JS 耗时往往不到一两毫秒，根本达不到需要时间切片的门槛；而如果是「一次性往屏幕真实插入一万个重型 DOM 节点」导致的浏览器布局（Layout）与绘制（Paint）卡顿，由于 Commit/DOM 渲染本身在两个框架里都是同步不可中断的，Fiber 也救不了，两边同样都得靠第 06 章讲的<strong>虚拟滚动（Virtual List）或分页</strong>来解决。</li>
+  </ul>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="vue-compile-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小周写了一个 <code>watchEffect(async () =&gt; { const data = await fetchUser(orgId.value); renderDetail(data, tabKey.value); })</code>，为什么切换 <code>orgId</code> 会重新执行，但切换 <code>tabKey</code> 时这个 <code>watchEffect</code> 完全没反应？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 <code>watchEffect</code> 只在<strong>同步执行期间</strong>通过全局变量 <code>activeEffect</code> 收集依赖。遇到第一个 <code>await</code> 时，同步栈帧已经暂停退出了，<code>activeEffect</code> 随即恢复为空；等网络请求回来在微任务里继续执行下半段 <code>tabKey.value</code> 时，已经不在依赖收集窗口内了。修法很简单：<strong>把所有需要监听的响应式属性放在第一个 <code>await</code> 之前先同步读取到局部变量里</strong>（例如开头先写 <code>const id = orgId.value; const tab = tabKey.value;</code>），或者直接改用显式声明依赖数组的 <code>watch([orgId, tabKey], async ([id, tab]) =&gt; ...)</code>。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 把一段 Vue 2 老代码 <code>&lt;div v-for="u in users" v-if="u.isVip" :key="u.id"&gt;{{ u.name }}&lt;/div&gt;</code> 升级到 Vue 3 后页面直接报错，原因和推荐改法是什么？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">Vue 3 中 <code>v-if</code> 的编译优先级高于 <code>v-for</code>，先执行 <code>v-if="u.isVip"</code> 时循环变量 <code>u</code> 尚未定义，因此直接报错。推荐在脚本中定义 <code>const vipUsers = computed(() =&gt; users.value.filter(u =&gt; u.isVip))</code>，模板只写 <code>v-for="u in vipUsers"</code>——这样不仅合法，而且在无关状态触发组件重渲染时还能复用 <code>computed</code> 缓存结果，不用每次重新遍历整张原表。</p>
+    </div>
+  </details>
+</div>

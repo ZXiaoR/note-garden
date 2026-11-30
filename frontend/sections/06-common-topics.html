@@ -1,0 +1,263 @@
+<!-- ====================================================================
+     PART 06: 跨框架公共常考题：组件通信全景、前端路由与刷新 404、SSR 水合与虚拟列表
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="common-topics">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">跨框架公共常考题：组件通信全景、前端路由与刷新 404、SSR 水合与虚拟列表</span>
+  <span class="plop-tag tomato">COMMUNICATION × ROUTER × SSR HYDRATION × VIRTUAL LIST</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>拿下四道不论面 React 还是面 Vue 都高频必考的公共工程题——系统盘点六种组件通信方案，讲透 Hash 与 History 路由底层事件与线上刷新 404 的静态回退机制，排查服务端渲染水合不匹配（Hydration Mismatch）的常见根因，并手算带缓冲区的万行虚拟列表滚动偏移量。
+</div>
+
+<!-- 06.1 · 组件通信全景梳理 -->
+<div class="wb-card" id="comm-patterns" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 06.1 · 组件通信全景：按组件树距离选对最轻量的传值渠道</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 06.1 六类组件通信场景与 React / Vue 对照清单</h3>
+
+  <p>
+    回答「组件通信有哪些方式」时，按<strong>组件在树上的拓扑关系（父子 → 跨层 → 兄弟/全局）</strong>归类作答，既不容易漏项，又能体现工程选型的分寸感：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">拓扑关系</th>
+          <th style="width:31%">React 标准写法</th>
+          <th style="width:31%">Vue 3 标准写法</th>
+          <th>适用边界与工程提醒</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 父 → 子</strong></td>
+          <td><code>props</code>（含 <code>children</code> 插槽节点）</td>
+          <td><code>defineProps()</code> + <code>&lt;slot&gt;</code>（含作用域插槽向父回传行数据）</td>
+          <td>严格遵守<strong>单向数据流</strong>：子组件绝不直接修改父传入的对象属性，避免数据流向失控。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 子 → 父</strong></td>
+          <td>父传回调函数 <code>onConfirm={fn}</code>，子调用传参</td>
+          <td><code>defineEmits(['confirm'])</code> 派发自定义事件，或 <code>defineModel()</code> 双向语法糖</td>
+          <td>表单输入或弹窗确认首选；Vue 3.4+ 的 <code>defineModel()</code> 大幅简化了受控双绑模板代码。</td>
+        </tr>
+        <tr>
+          <td><strong>3. 父调子实例方法</strong></td>
+          <td><code>useImperativeHandle(ref, () =&gt; ({ focus, validate }))</code>（React 19 起 <code>ref</code> 可直接作为普通 prop 接收，免包 <code>forwardRef</code>）</td>
+          <td>子组件显式调用 <code>defineExpose({ focus, validate })</code>，父通过模板 <code>ref</code> 调用</td>
+          <td><strong>仅用于命令式动作</strong>（如手动触发输入框聚焦、表单校验、播放器控制），不要拿它代替常规状态流转。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 跨多层祖先 → 后代</strong></td>
+          <td><code>createContext</code> + <code>useContext</code></td>
+          <td><code>provide(key, val)</code> + <code>inject(key, defaultVal)</code>（建议配 <code>Symbol</code> 键与 <code>readonly</code> 防误改）</td>
+          <td>适合主题、国际化、表单组（<code>&lt;Form&gt;</code> 与深层 <code>&lt;FormItem&gt;</code> 联动）等公共组件库开发。</td>
+        </tr>
+        <tr>
+          <td><strong>5. 近邻兄弟组件</strong></td>
+          <td colspan="2"><strong>状态提升（Lifting State Up）</strong>：把共享状态提到最近的公共父组件，一边传值一边传更新回调。</td>
+          <td>只要共同父组件不远（1～2 层内），状态提升永远比引入全局 Store 或事件总线（<code>mitt</code>）更好维护。</td>
+        </tr>
+        <tr>
+          <td><strong>6. 跨页面 / 全局共享</strong></td>
+          <td>URL 参数 / TanStack Query / Zustand / Redux Toolkit</td>
+          <td>URL 参数 / Pinia / 独立模块导出的 <code>ref</code>（仅限纯客户端渲染）</td>
+          <td>注意：若开启了 SSR 服务端渲染，<strong>不能</strong>用模块顶层单例变量存用户数据（会导致多请求共享同一份状态），应使用 Pinia 或请求级 Context。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 06.2 · 前端路由原理与刷新 404 -->
+<div class="wb-card" id="spa-router" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 06.2 · 前端路由原理：Hash 与 History 底层 API、popstate 触发边界与刷新 404 回退</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 06.2 单页应用（SPA）路由机制：Hash 与 History 模式对比及刷新 404 回退</h3>
+
+  <p>
+    单页应用（<code>SPA</code>，Single-Page Application）的核心体验是：点击导航栏从首页切到订单详情时，浏览器<strong>不重新请求整张 HTML</strong>，而是由前端路由库（React Router 或 Vue Router）更新地址栏里的 <code>URL</code>，并同步切换页面组件。浏览器原生提供了两套机制：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">对比维度</th>
+          <th style="width:41%">Hash 模式（如 <code>/#/orders/42</code>）</th>
+          <th style="width:41%">History 模式（如 <code>/orders/42</code>）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>修改地址栏 API</strong></td>
+          <td>修改 <code>location.hash = '#/orders/42'</code> 或点击带 <code>#</code> 的锚点链接。</td>
+          <td>调用 HTML5 <code>history.pushState(state, '', '/orders/42')</code>（压入新记录）或 <code>history.replaceState(...)</code>（替换当前记录）。</td>
+        </tr>
+        <tr>
+          <td><strong>监听前进与后退</strong></td>
+          <td><code>window.addEventListener('hashchange', callback)</code></td>
+          <td><code>window.addEventListener('popstate', callback)</code><br><strong>高频考点：</strong>代码调用 <code>pushState / replaceState</code> 时<strong>浏览器不会触发 <code>popstate</code></strong>。只有点击浏览器前进/后退按钮或调用 <code>history.back() / go()</code> 才会触发；编程式跳转是由路由库在 <code>router.push</code> 内部直接更新当前路由状态来驱动组件切换的。</td>
+        </tr>
+        <tr>
+          <td><strong>按刷新键的表现</strong></td>
+          <td><strong>天然不报 404</strong>：标准规定 <code>#</code> 号及其后面的片段仅用于客户端定位，<strong>不会随 HTTP 请求发往服务端</strong>，服务端收到的始终是根路径。</td>
+          <td><strong>未配回退会报 404</strong>：刷新时浏览器会按字面路径请求 <code>/orders/42</code>，而前端构建目录 <code>dist/</code> 下只有入口文件 <code>index.html</code>，静态服务器找不到对应文件就会返回 404。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    <strong>History 模式刷新 404 的标准解法（完整网关配置见 <a href="../deploy/index.html">《网站部署与安全实战》</a> 与 <a href="../browser/index.html#production">《浏览器篇 · 07 上线防线》</a>）：</strong>在 Web 服务器（如 Nginx）配置回退规则 <code>try_files $uri $uri/ /index.html;</code>——当请求路径匹配不到真实静态文件时，统一返回 <code>/index.html</code> 交由前端路由解析路径；同时对带哈希指纹的构建资源目录（如 <code>/assets/</code>）保持找不到直接返回 404，避免误将 HTML 当作脚本文件返回。
+  </p>
+</div>
+
+<!-- 06.3 · SSR 与水合不匹配（Hydration Mismatch） -->
+<div class="wb-card" id="ssr-hydration" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.3 · SSR 服务端渲染与水合（Hydration）：静态标记激活流程与 Mismatch 排障</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.3 服务端渲染（SSR）水合激活（Hydration）流程与不匹配排障</h3>
+
+  <p>
+    在纯客户端渲染（<code>CSR</code>，Client-Side Rendering）中，首屏需等待 JS 包下载执行后才生成内容，不利于搜索引擎优化（<code>SEO</code>，Search Engine Optimization）。Next.js（React）与 Nuxt（Vue）通过<strong>服务端渲染（<code>SSR</code>，Server-Side Rendering）</strong>分两步加速首屏：
+  </p>
+
+  <ol style="margin:8px 0 12px;">
+    <li><strong>服务端输出 HTML 字符串：</strong>Node.js 服务先拉好业务数据，把组件树渲染为完整的 HTML 标记连同初始状态数据发给浏览器。浏览器收到即可直接绘制首屏画面，但此时的 DOM 节点上<strong>还没有绑定交互事件</strong>。</li>
+    <li><strong>客户端水合激活（Hydration）：</strong>前端同构脚本加载完成后，框架<strong>不会销毁重建页面已有的真实 DOM</strong>，而是在内存生成对应的虚拟 DOM，与现有真实 DOM 逐节点比对匹配并挂载事件监听器，使其具备完整交互能力。</li>
+  </ol>
+
+  <div class="plop-callout warn" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 高频排障：触发 Hydration Mismatch（水合不匹配）的四类常见原因与修法</strong>
+    <br>水合要求<strong>客户端首帧渲染出的节点结构与文本，必须与服务端输出的 HTML 完全一致</strong>。常见不一致根因如下：
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>① 渲染期使用了非确定性数值或时区敏感时间：</strong>如 <code>Math.random()</code> 生成组件 ID（应改用双端一致的 React / Vue 3.5 <code>useId()</code>），或 <code>toLocaleTimeString()</code> 在 UTC 服务器与东八区客户端输出不同文本。</li>
+      <li><strong>② 渲染逻辑直接读取仅客户端存在的环境状态：</strong>如根据 <code>window.innerWidth</code> 或本地持久化的主题字段在首帧渲染不同标签。<strong>修法：</strong>客户端首帧先按与服务端一致的默认状态完成水合，挂载后在 <code>useEffect / onMounted</code> 中再切换客户端专属视图（或使用 <code>&lt;ClientOnly&gt;</code> 组件）。</li>
+      <li><strong>③ HTML 标签嵌套不合规范被浏览器解析器自动修正：</strong>例如在 <code>&lt;p&gt;</code> 内嵌套块级 <code>&lt;div&gt;</code>，或 <code>&lt;table&gt;&lt;tr&gt;</code> 漏写 <code>&lt;tbody&gt;</code>——浏览器解析 HTML 时会自动拆分标签或补全 <code>&lt;tbody&gt;</code>，导致真实 DOM 树与虚拟 DOM 层级错位。</li>
+      <li><strong>④ 外部阅读辅助工具改动了页面节点：</strong>例如网页自动翻译功能往文本外包裹了额外的字体标签。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 06.4 · 长列表卡顿与虚拟滚动（Virtual List） -->
+<div class="wb-card" id="virtual-list" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 06.4 · 万行长列表与虚拟滚动：可视区切片数学公式、上下缓冲区与不定高测量回填</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-ruler"></use></svg> 06.4 万行长列表虚拟滚动（Virtual List）：可视切片计算与不定高回填</h3>
+
+  <p>
+    <strong>问题根因：</strong>一次性往页面挂载 10,000 行复杂组件时，成千上万个真实 DOM 节点的样式计算与布局重排会严重阻塞主线程（注意：触底懒加载只能推迟压力，越往下滑累积的 DOM 节点只增不减，滑到几千条同样会掉帧）。
+  </p>
+
+  <p>
+    <strong>核心解法——虚拟滚动（Virtual List）：</strong>既然高度 <code>400px</code> 的视口同一时刻最多只看得见 10 行，那就<strong>始终只在真实 DOM 中渲染「当前可视区的 10 行 + 上下各多留几行防闪白缓冲区（Overscan）」</strong>，同时用一个占位容器撑出完整的原生滚动条高度：
+  </p>
+
+  <!-- 虚拟滚动几何结构与偏移计算图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 296" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="vlist-title vlist-desc">
+        <title id="vlist-title">虚拟列表（Virtual List）三层 DOM 结构与偏移坐标计算图</title>
+        <desc id="vlist-desc">展示固定高度可视区视口（overflow-y: auto）、撑开真实滚动条的占位总高容器（totalHeight = N * itemHeight），以及通过 transform: translateY(offsetY) 平移到当前可视区的少量渲染节点与上下 overscan 缓冲区。</desc>
+        <defs>
+          <marker id="vl-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="vl-arrow-rev" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+            <polygon points="8 0, 0 3, 8 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- 1. Left side: Phantom Full Height Track -->
+        <rect x="88" y="24" width="320" height="248" rx="6" fill="rgba(45,49,66,0.03)" stroke="#5a6580" stroke-width="1.4" stroke-dasharray="5,4"/>
+        <text x="248" y="42" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2" font-weight="700">② 占位撑高层：height = 10000 × 40px = 400000px</text>
+
+        <!-- 2. Dimension arrow for offsetY (from track top y=24 to rendered slice top y=76, label beside vertical stroke) -->
+        <line x1="68" y1="24" x2="68" y2="76" stroke="#bf4520" stroke-width="1.6" marker-start="url(#vl-arrow-rev)" marker-end="url(#vl-arrow)"/>
+        <rect x="8" y="42" width="52" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="34" y="53" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">offsetY</text>
+
+        <!-- 3. Viewport Frame (Focal) & Rendered Slice (no overlapping text/rects) -->
+        <rect x="104" y="76" width="288" height="22" rx="4" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="248" y="91" text-anchor="middle" fill="#2e5aa8" font-size="10" font-weight="700">上方缓冲区 Overscan（防快速上滑闪白）</text>
+
+        <rect x="80" y="102" width="336" height="136" rx="8" fill="#FFE8E5" stroke="#bf4520" stroke-width="2.2"/>
+        <text x="248" y="119" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.2" font-weight="700">① 滚动视口容器（clientHeight = 400px）</text>
+
+        <rect x="104" y="126" width="288" height="30" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="248" y="145" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">真实 DOM 行 #250（startIndex）</text>
+
+        <rect x="104" y="162" width="288" height="30" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="248" y="181" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">真实 DOM 行 #251 ... #259（仅十余个节点）</text>
+
+        <rect x="104" y="198" width="288" height="30" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="248" y="217" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">真实 DOM 行 #260（endIndex）</text>
+
+        <rect x="104" y="242" width="288" height="22" rx="4" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="248" y="257" text-anchor="middle" fill="#2e5aa8" font-size="10" font-weight="700">下方缓冲区 Overscan（防快速下滑闪白）</text>
+
+        <!-- 4. Right side: Formula & Dynamic Height Card -->
+        <rect x="440" y="24" width="456" height="116" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="668" y="48" text-anchor="middle" fill="#2d3142" font-size="12.4" font-weight="700">定高虚拟列表 · 四行核心计算公式</text>
+        <text x="460" y="72" fill="#1E7043" font-family="ui-monospace,monospace" font-size="10.4" font-weight="700">startIndex   = Math.floor(scrollTop / itemHeight)</text>
+        <text x="460" y="92" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.4">visibleCount = Math.ceil(clientHeight / itemHeight)</text>
+        <text x="460" y="112" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10.4" font-weight="700">offsetY      = Math.max(0, startIndex - overscan) * itemHeight</text>
+        <text x="460" y="130" fill="#4f5d75" font-size="10">③ 渲染层设置 transform: translateY(offsetY) 平移至当前可视区</text>
+
+        <rect x="440" y="156" width="456" height="116" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="1.6"/>
+        <text x="668" y="180" text-anchor="middle" fill="#1E7043" font-size="12.2" font-weight="700">进阶追问：每行文字折行高度不固定（不定高）处理步骤</text>
+        <text x="460" y="204" fill="#2d3142" font-size="10.5">1. 按预估高度（如 60px）建前缀和表 positions[i] = { top, bottom }</text>
+        <text x="460" y="226" fill="#2d3142" font-size="10.5">2. 滚动时对有序 bottom 数组做 O(log n) 二分查找定位 startIndex</text>
+        <text x="460" y="248" fill="#2d3142" font-size="10.5">3. 节点上屏后用 ResizeObserver 实测高度，累加修正后续偏移与总高</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> virtual-list-math.js — 面试常考的虚拟列表可视切片纯函数（框架无关）</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-c4-vlist', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-c4-vlist"><code><span class="c-kw">export function</span> <span class="c-fn">calcVirtualSlice</span>(allItems, scrollTop, clientHeight, itemHeight = <span class="c-num">40</span>, overscan = <span class="c-num">4</span>) {
+  <span class="c-kw">const</span> totalHeight = allItems.length * itemHeight;
+  <span class="c-kw">const</span> startIdx = Math.<span class="c-fn">floor</span>(scrollTop / itemHeight);
+  <span class="c-kw">const</span> visibleCount = Math.<span class="c-fn">ceil</span>(clientHeight / itemHeight);
+
+  <span class="c-kw">const</span> renderStart = Math.<span class="c-fn">max</span>(<span class="c-num">0</span>, startIdx - overscan);
+  <span class="c-kw">const</span> renderEnd = Math.<span class="c-fn">min</span>(allItems.length, startIdx + visibleCount + overscan);
+
+  <span class="c-kw">return</span> {
+    totalHeight,                                 <span class="c-cm">// 赋给占位空容器 style.height</span>
+    offsetY: renderStart * itemHeight,           <span class="c-cm">// 赋给渲染层 transform: translate3d(0, ${offsetY}px, 0)</span>
+    visibleItems: allItems.<span class="c-fn">slice</span>(renderStart, renderEnd),
+  };
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>为什么要用 <code>transform: translateY(offsetY)</code> 而不是改 <code>margin-top</code> 或 <code>top</code>？</strong>修改 <code>top</code> / <code>margin-top</code> 每次滚动都会触发主线程几何布局重排（Layout），而 <code>transform</code> 交由浏览器合成线程直接做图层位移，滚动帧率稳定得多（渲染合成流水线详见 <a href="../browser/principles.html">《浏览器核心原理篇》</a>；此外纯静态长文档也可了解 CSS <code>content-visibility: auto</code> 跳过屏外子树渲染，但万级数据列表仍以虚拟滚动为主，需注意未挂载行无法被浏览器原生 <code>Ctrl+F</code> 页内搜索命中）。
+  </p>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="common-topics-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 配置 SPA 路由回退后，刷新子路由正常了；但某次重新打包发布后，停留在旧页面的用户点击异步懒加载菜单却白屏报错 <code>Uncaught SyntaxError: Unexpected token '&lt;'</code>，原因是什么？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">旧版页面尝试按旧文件名加载异步分包（如 <code>/assets/Order-oldhash.js</code>），若旧构建文件已被删除，而静态资源目录又被全局回退规则兜底返回了 HTML 内容（首字符为 <code>&lt;!DOCTYPE</code>），JS 引擎解析到 <code>&lt;</code> 便会立即抛语法错误。应确保静态资源目录找不到文件时直接返回 404，并采用非覆盖式增量发布配合前端资源加载异常监听刷新。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 在 History 路由模式下，为什么用户点击页面内的 <code>&lt;Link to="/orders"&gt;</code> 跳转时，<code>window.onpopstate</code> 回调完全没有执行？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">根据 HTML5 History 规范，调用 <code>history.pushState()</code> 或 <code>history.replaceState()</code> 只会更新历史栈与地址栏，不会触发 <code>popstate</code>；只有用户点击浏览器前进/后退按钮或调用 <code>history.back() / forward() / go()</code> 在已有历史记录间移动时，浏览器才会派发 <code>popstate</code>。<code>&lt;Link&gt;</code> 点击之所以能切页面，是路由库在调完 <code>pushState</code> 后主动通知了内部的路由 Context / 响应式状态。</p>
+    </div>
+  </details>
+</div>

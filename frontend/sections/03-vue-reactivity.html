@@ -1,0 +1,409 @@
+<!-- ====================================================================
+     PART 03: Vue 响应式追踪内核（V1–V4）
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="vue-reactivity">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">Vue 响应式追踪内核（V1–V4）：Proxy 懒代理、WeakMap 依赖图、nextTick 队列与防丢响应</span>
+  <span class="plop-tag tomato">PROXY × WEAKMAP TRACK/TRIGGER × NEXTTICK × REF</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>现在切换到「Excel 公式联动」的推模型视角——讲清 Vue 从 <code>Object.defineProperty</code> 升级到 <code>Proxy</code> 的真实收益，亲手写出可直接运行的最小响应式内核（含分支清理、嵌套代理缓存与防死循环），看懂微任务异步更新队列与 <code>nextTick</code> 原理，并彻底避开 <code>ref</code> / <code>reactive</code> 解构与整对象覆盖导致的丢响应陷阱。
+</div>
+
+<!-- V1 · 要拦截读写 → 用什么拦 -->
+<div class="wb-card" id="v1-proxy" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> V1 · 要拦截读写 → 用什么拦：Object.defineProperty 历史局限与 Vue 3 Proxy 懒代理升级</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 03.1 V1：从 Object.defineProperty 到 Vue 3 Proxy + Reflect 懒代理演进</h3>
+
+  <p>
+    <strong>特点与问题：</strong>推模型的第一步是「谁读了我的属性，我就记在小本本上；谁改了我的属性，我就按小本本挨个发通知」。要做到无感记账，就必须在 JavaScript 语言层面<strong>拦截对象属性的读取与写入</strong>。Vue 2 受限于当年需要兼容 IE9，只能选用 ES5 的 <code>Object.defineProperty</code>；而 Vue 3 全面转向了 ES6 的 <code>Proxy</code> 配合 <code>Reflect</code>。两者的核心差距在于「<strong>劫持的是单个已知属性，还是整个对象外壳</strong>」：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">对比维度</th>
+          <th style="width:40%">Vue 2：<code>Object.defineProperty(obj, key, desc)</code></th>
+          <th style="width:40%">Vue 3：<code>new Proxy(target, handler)</code> + <code>Reflect</code></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>拦截粒度</strong></td>
+          <td>只能针对对象上<strong>初始化时已经存在的特定属性名</strong>逐个改装 <code>getter / setter</code>。</td>
+          <td>直接包住<strong>整个目标对象</strong>，提供多达 13 种底层元操作拦截（<code>get / set / deleteProperty / has / ownKeys</code> 等）。</td>
+        </tr>
+        <tr>
+          <td><strong>新增 / 删除属性</strong></td>
+          <td><strong>无法自动感知</strong> <code>this.user.age = 18</code> 或 <code>delete this.user.age</code>，必须手动调 <code>this.$set(this.user, 'age', 18)</code> 或 <code>this.$delete</code> 补绑响应式并手动派发更新。</td>
+          <td><strong>原生支持</strong>动态新增属性、<code>delete</code> 删除属性以及 <code>'age' in user</code> 判断，无需额外补丁 API。</td>
+        </tr>
+        <tr>
+          <td><strong>数组变化处理</strong></td>
+          <td>出于性能代价放弃对数组每个下标调 <code>defineProperty</code>（虽技术上可行，但万长数组初始化太慢），导致<strong>按索引赋值 <code>arr[0] = 'x'</code> 和改 <code>arr.length = 0</code> 不响应</strong>；只能通过原型链切片<strong>重写 7 个变更方法</strong>（<code>push / pop / shift / unshift / splice / sort / reverse</code>）手动通知。</td>
+          <td><code>Proxy</code> 拦截数组索引写入与 <code>length</code> 隐式/显式修改跟普通对象一样自然，无需单独篡改数组原型方法。</td>
+        </tr>
+        <tr>
+          <td><strong>深层嵌套对象开销</strong></td>
+          <td><strong>启动即全量深层递归</strong>：组件创建时哪怕某个 5 层深的字段页面根本没渲染，也要一次性遍历挂完所有 <code>getter / setter</code>，大对象首屏初始化慢。</td>
+          <td><strong>按需懒代理（Lazy Proxy）</strong>：外层只创建一个 Proxy；只有当渲染真正读取到 <code>state.detail</code> 且发现值是对象时，才在 <code>get</code> 拦截器里递归调用 <code>reactive(res)</code>，没用到的深层分支零开销。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>为什么 Vue 3 的 Proxy 里一定要搭配 <code>Reflect.get(target, key, receiver)</code>？</strong>设想目标对象里有个访问器属性 <code>get fullName() { return this.first + this.last }</code>。如果直接写 <code>target[key]</code>，里面的 <code>this</code> 会指向<strong>未被代理的原始对象 <code>target</code></strong>，导致读取 <code>this.first</code> 时绕过了外层 Proxy，漏收依赖。传入第三个参数 <code>receiver</code>（即当前 Proxy 实例）后，<code>Reflect.get</code> 会把内部 <code>this</code> 正确绑定回代理对象，保证链式读取不漏网。
+  </p>
+</div>
+
+<!-- V2 · 依赖怎么存、怎么通知 -->
+<div class="wb-card" id="v2-track-trigger" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> V2 · 依赖存储与派发：WeakMap → Map → Set 三级映射、分支清理与最小响应式内核实现</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 03.2 V2：三级依赖图结构与最小 reactive + effect 手写实现</h3>
+
+  <p>
+    <strong>特点与解法：</strong>当组件渲染函数（或 <code>computed</code> / <code>watchEffect</code>）开始执行前，Vue 会先把它自身包装成一个副作用对象 <code>ReactiveEffect</code>，放到模块顶层的全局变量 <code>activeEffect</code> 上。随后函数内部只要读了代理对象的任意字段（如 <code>order.price</code>），<code>Proxy</code> 的 <code>get</code> 拦截器就会执行 <strong><code>track(target, key)</code></strong>，把当前的 <code>activeEffect</code> 登记进下面这张三级哈希表；等将来某处执行 <code>order.price = 199</code> 时，<code>set</code> 拦截器执行 <strong><code>trigger(target, key)</code></strong>，顺藤摸瓜把登记过的副作用全部拎出来重跑：
+  </p>
+
+  <!-- WeakMap -> Map -> Set 三级查表与 track/trigger 闭环图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 504" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="vue-dep-title vue-dep-desc">
+        <title id="vue-dep-title">Vue 3 三级查表结构（WeakMap → Map → Set）与读写触发闭环全视图</title>
+        <desc id="vue-dep-desc">上半区展示三级嵌套表：第一级 WeakMap 按对象分抽屉（order 对象、user 对象），从 order 行拉出指针指向第二级 Map（按字段分格：price 行与 title 行），再分别从每一行指向第三级 Set 函数集合；下半区并排展示读属性挂牌登记（track）与改属性精准叫号（trigger）的三步动作。</desc>
+        <defs>
+          <marker id="vd-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="vd-arrow-blue" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+          <marker id="vd-arrow-green" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1E7043"/>
+          </marker>
+          <marker id="vd-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+        </defs>
+
+        <!-- ==================== 1. Zone Containers ==================== -->
+        <rect x="20" y="24" width="880" height="256" rx="8" fill="rgba(30,112,67,0.03)" stroke="#1E7043" stroke-width="1.4" stroke-dasharray="5,4"/>
+        <rect x="36" y="16" width="496" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="284" y="28" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700" letter-spacing="0.05em">VIEW 1 · 三级依赖映射表（先按对象查 WeakMap → 再按字段查 Map → 定位订阅函数 Set）</text>
+
+        <rect x="20" y="300" width="880" height="184" rx="8" fill="rgba(46,90,168,0.03)" stroke="#2e5aa8" stroke-width="1.4"/>
+        <rect x="36" y="292" width="496" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="284" y="304" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700" letter-spacing="0.05em">VIEW 2 · 读写闭环流程（左：读属性挂牌登记 track ｜ 右：改属性按格叫号 trigger）</text>
+        <line x1="460" y1="320" x2="460" y2="468" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="4,4"/>
+
+        <!-- ==================== 2. All Connectors (drawn BEFORE node boxes) ==================== -->
+        <!-- Band 1 Connectors: Col 1 -> Col 2, Col 2 -> Col 3a / Col 3b -->
+        <line x1="256" y1="124" x2="316" y2="124" stroke="#2e5aa8" stroke-width="2" marker-end="url(#vd-arrow-blue)"/>
+        <rect x="260" y="100" width="52" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="286" y="112" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">.get()</text>
+
+        <path d="M 536,124 H 560 Q 568,124 568,116 V 108 Q 568,100 576,100 H 592" fill="none" stroke="#1E7043" stroke-width="2" marker-end="url(#vd-arrow-green)"/>
+        <path d="M 536,184 H 560 Q 568,184 568,192 V 204 Q 568,212 576,212 H 592" fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#vd-arrow)"/>
+
+        <!-- Band 2 Connectors (Track & Trigger) -->
+        <line x1="160" y1="388" x2="180" y2="388" stroke="#2e5aa8" stroke-width="1.7" marker-end="url(#vd-arrow-blue)"/>
+        <line x1="308" y1="388" x2="328" y2="388" stroke="#2e5aa8" stroke-width="1.7" marker-end="url(#vd-arrow-blue)"/>
+
+        <line x1="596" y1="388" x2="616" y2="388" stroke="#bf4520" stroke-width="1.7" marker-end="url(#vd-arrow-coral)"/>
+        <line x1="744" y1="388" x2="764" y2="388" stroke="#bf4520" stroke-width="1.7" marker-end="url(#vd-arrow-coral)"/>
+
+        <!-- ==================== 3. Band 1: Level 1 -> Level 2 -> Level 3 ==================== -->
+        <!-- Col 1: targetMap (WeakMap) -->
+        <rect x="36" y="48" width="220" height="212" rx="8" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.7"/>
+        <text x="146" y="70" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">① 先找「哪个对象」</text>
+        <text x="146" y="88" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="10" font-weight="700">targetMap = new WeakMap()</text>
+
+        <rect x="48" y="100" width="196" height="44" rx="6" fill="#FFFFFF" stroke="#2e5aa8" stroke-width="1.8"/>
+        <rect x="56" y="109" width="80" height="26" rx="4" fill="#EEF3FF" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="96" y="126" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="10" font-weight="700">order 对象</text>
+        <text x="188" y="126" text-anchor="middle" fill="#2d3142" font-size="10.2" font-weight="700">字段表</text>
+
+        <rect x="48" y="156" width="196" height="40" rx="6" fill="#FFFDF7" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="3,2"/>
+        <rect x="56" y="164" width="80" height="24" rx="4" fill="#F1F5F9" stroke="#64748b" stroke-width="1"/>
+        <text x="96" y="180" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="10">user 对象</text>
+        <text x="188" y="180" text-anchor="middle" fill="#5a6580" font-size="10">user 字段表…</text>
+
+        <text x="146" y="218" text-anchor="middle" fill="#bf4520" font-size="9.8" font-weight="700">弱引用键：组件销毁、对象无引用时</text>
+        <text x="146" y="236" text-anchor="middle" fill="#bf4520" font-size="9.8">整行自动被 GC 回收，避免内存泄漏</text>
+
+        <!-- Col 2: depsMap (Map for order) -->
+        <rect x="316" y="48" width="220" height="212" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.7"/>
+        <text x="426" y="70" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">② 再找「order 的哪个字段」</text>
+        <text x="426" y="88" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="10" font-weight="700">depsMap = new Map()</text>
+
+        <rect x="328" y="100" width="196" height="46" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="1.8"/>
+        <rect x="336" y="110" width="72" height="26" rx="4" fill="#FFFFFF" stroke="#1E7043" stroke-width="1.3"/>
+        <text x="372" y="127" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="10.6" font-weight="700">'price'</text>
+        <text x="464" y="127" text-anchor="middle" fill="#1E7043" font-size="10.2" font-weight="700">名单 Set #1</text>
+
+        <rect x="328" y="160" width="196" height="46" rx="6" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.4"/>
+        <rect x="336" y="170" width="72" height="26" rx="4" fill="#FFFFFF" stroke="#4f5d75" stroke-width="1.2"/>
+        <text x="372" y="187" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.6" font-weight="700">'title'</text>
+        <text x="464" y="187" text-anchor="middle" fill="#4f5d75" font-size="10.2">名单 Set #2</text>
+
+        <text x="426" y="228" text-anchor="middle" fill="#4f5d75" font-size="10">每个属性各自维护独立集合</text>
+        <text x="426" y="244" text-anchor="middle" fill="#4f5d75" font-size="10">改 price 不会误触 title</text>
+
+        <!-- Col 3a: Set #1 for order.price -->
+        <rect x="592" y="48" width="292" height="104" rx="8" fill="#E9F9F1" stroke="#1E7043" stroke-width="2"/>
+        <text x="738" y="69" text-anchor="middle" fill="#1E7043" font-size="11.8" font-weight="700">③ 用到 order.price 的函数名单 (Set #1)</text>
+        <rect x="608" y="79" width="260" height="28" rx="5" fill="#FFFFFF" stroke="#1E7043" stroke-width="1.3"/>
+        <text x="738" y="97" text-anchor="middle" fill="#2d3142" font-size="10.4" font-weight="700">价格卡片组件的渲染函数 (render effect)</text>
+        <rect x="608" y="113" width="260" height="28" rx="5" fill="#FFFFFF" stroke="#1E7043" stroke-width="1.3"/>
+        <text x="738" y="131" text-anchor="middle" fill="#1E7043" font-size="10.4" font-weight="700">totalPrice 计算属性 (computed effect)</text>
+
+        <!-- Col 3b: Set #2 for order.title -->
+        <rect x="592" y="166" width="292" height="94" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="738" y="187" text-anchor="middle" fill="#2d3142" font-size="11.8" font-weight="700">用到 order.title 的函数名单 (Set #2)</text>
+        <rect x="608" y="198" width="260" height="28" rx="5" fill="#FFFDF7" stroke="#4f5d75" stroke-width="1.2"/>
+        <text x="738" y="216" text-anchor="middle" fill="#4f5d75" font-size="10.4">顶部标题栏组件的渲染函数 (render effect)</text>
+        <text x="738" y="246" text-anchor="middle" fill="#5a6580" font-size="9.8">Set 自动去重：同一函数读 10 次 price 也只记 1 份</text>
+
+        <!-- ==================== 4. Band 2: Dynamic Track & Trigger Steps ==================== -->
+        <text x="244" y="328" text-anchor="middle" fill="#2e5aa8" font-size="11.6" font-weight="700">动作 A · 读属性收集依赖（track）</text>
+
+        <rect x="36" y="344" width="124" height="88" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="98" y="366" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">1. 先挂全局胸牌</text>
+        <text x="98" y="387" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">activeEffect = fn</text>
+        <text x="98" y="408" text-anchor="middle" fill="#4f5d75" font-size="9.8">准备执行渲染函数</text>
+
+        <rect x="180" y="344" width="128" height="88" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="244" y="366" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">2. 读属性被拦截</text>
+        <text x="244" y="387" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.6" font-weight="700">读 order.price</text>
+        <text x="244" y="408" text-anchor="middle" fill="#4f5d75" font-size="9.8">触发 Proxy get</text>
+
+        <rect x="328" y="344" width="120" height="88" rx="6" fill="#EEF3FF" stroke="#2e5aa8" stroke-width="1.8"/>
+        <text x="388" y="366" text-anchor="middle" fill="#2e5aa8" font-size="11" font-weight="700">3. 登记进 Set #1</text>
+        <text x="388" y="387" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">set1.add(胸牌)</text>
+        <text x="388" y="408" text-anchor="middle" fill="#4f5d75" font-size="9.8">跑完摘下胸牌</text>
+
+        <text x="244" y="454" text-anchor="middle" fill="#4f5d75" font-size="10.2">函数只要读过一次 price，名字就自动躺进了上面绿色的 Set #1</text>
+
+        <!-- Right Half: Trigger Steps -->
+        <text x="680" y="328" text-anchor="middle" fill="#bf4520" font-size="11.6" font-weight="700">动作 B · 改属性精准派发（trigger）</text>
+
+        <rect x="476" y="344" width="120" height="88" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="536" y="366" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">1. 写属性被拦截</text>
+        <text x="536" y="387" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">order.price = 199</text>
+        <text x="536" y="408" text-anchor="middle" fill="#4f5d75" font-size="9.8">触发 Proxy set</text>
+
+        <rect x="616" y="344" width="128" height="88" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="680" y="366" text-anchor="middle" fill="#2d3142" font-size="11" font-weight="700">2. 顺着三级表查出</text>
+        <text x="680" y="387" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.6" font-weight="700">order → 'price'</text>
+        <text x="680" y="408" text-anchor="middle" fill="#1E7043" font-size="9.8" font-weight="700">直接定位 Set #1</text>
+
+        <rect x="764" y="344" width="120" height="88" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="1.9"/>
+        <text x="824" y="366" text-anchor="middle" fill="#bf4520" font-size="11" font-weight="700">3. 点名入队重跑</text>
+        <text x="824" y="387" text-anchor="middle" fill="#2d3142" font-size="9.8" font-weight="700">只唤醒那 2 个函数</text>
+        <text x="824" y="408" text-anchor="middle" fill="#1E7043" font-size="9.8" font-weight="700">Set #2 完全不动</text>
+
+        <text x="680" y="454" text-anchor="middle" fill="#4f5d75" font-size="10.2">不用重跑无关父子组件做比对，点到谁的名字谁才去排队更新</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    手写响应式是面试高频代码题。下面这段代码可直接粘贴进浏览器开发者工具控制台（DevTools Console）运行验证，并补齐了简易版容易遗漏的三个关键细节——<strong>分支切换依赖清理</strong>、<strong>嵌套对象代理缓存</strong>与<strong>自增防死循环保护</strong>：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> mini-reactivity.js — 可直接粘贴进控制台验证的 Vue 3 最小响应式内核（含分支清理、代理缓存与防重入）</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-v2-mini', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-v2-mini"><code><span class="c-kw">const</span> targetMap = <span class="c-kw">new</span> <span class="c-fn">WeakMap</span>();
+<span class="c-kw">const</span> proxyMap = <span class="c-kw">new</span> <span class="c-fn">WeakMap</span>(); <span class="c-cm">// 缓存已创建的 Proxy，保证 state.nested === state.nested 为 true</span>
+<span class="c-kw">let</span> activeEffect = <span class="c-kw">null</span>;
+<span class="c-kw">const</span> effectStack = []; <span class="c-cm">// 调用栈：支持组件嵌套渲染时正确恢复外层 activeEffect</span>
+
+<span class="c-kw">function</span> <span class="c-fn">cleanup</span>(effectFn) {
+  <span class="c-kw">for</span> (<span class="c-kw">const</span> dep <span class="c-kw">of</span> effectFn.deps) dep.<span class="c-fn">delete</span>(effectFn);
+  effectFn.deps.length = <span class="c-num">0</span>;
+}
+
+<span class="c-kw">function</span> <span class="c-fn">effect</span>(fn) {
+  <span class="c-kw">const</span> effectFn = () =&gt; {
+    <span class="c-fn">cleanup</span>(effectFn); <span class="c-cm">// 每次重跑前先从旧集合退订，防止 ok ? a : b 分支切换后遗留死依赖</span>
+    activeEffect = effectFn;
+    effectStack.<span class="c-fn">push</span>(effectFn);
+    <span class="c-kw">try</span> { <span class="c-fn">fn</span>(); } <span class="c-kw">finally</span> {
+      effectStack.<span class="c-fn">pop</span>();
+      activeEffect = effectStack[effectStack.length - <span class="c-num">1</span>] || <span class="c-kw">null</span>;
+    }
+  };
+  effectFn.deps = [];
+  <span class="c-fn">effectFn</span>();
+}
+
+<span class="c-kw">function</span> <span class="c-fn">track</span>(target, key) {
+  <span class="c-kw">if</span> (!activeEffect) <span class="c-kw">return</span>;
+  <span class="c-kw">let</span> depsMap = targetMap.<span class="c-fn">get</span>(target);
+  <span class="c-kw">if</span> (!depsMap) targetMap.<span class="c-fn">set</span>(target, (depsMap = <span class="c-kw">new</span> <span class="c-fn">Map</span>()));
+  <span class="c-kw">let</span> dep = depsMap.<span class="c-fn">get</span>(key);
+  <span class="c-kw">if</span> (!dep) depsMap.<span class="c-fn">set</span>(key, (dep = <span class="c-kw">new</span> <span class="c-fn">Set</span>()));
+  dep.<span class="c-fn">add</span>(activeEffect);
+  activeEffect.deps.<span class="c-fn">push</span>(dep); <span class="c-cm">// 反向记录，供下次 cleanup 清理</span>
+}
+
+<span class="c-kw">function</span> <span class="c-fn">trigger</span>(target, key) {
+  <span class="c-kw">const</span> dep = targetMap.<span class="c-fn">get</span>(target)?.<span class="c-fn">get</span>(key);
+  <span class="c-kw">if</span> (!dep) <span class="c-kw">return</span>;
+  <span class="c-cm">// 1. 拷贝新 Set 遍历，防止边 delete 边 add 陷入 Set 无限遍历；2. 跳过正在执行自身的 activeEffect 防止 state.n++ 无限递归</span>
+  <span class="c-kw">const</span> effectsToRun = [...dep].<span class="c-fn">filter</span>(fn =&gt; fn !== activeEffect);
+  effectsToRun.<span class="c-fn">forEach</span>(fn =&gt; <span class="c-fn">fn</span>());
+}
+
+<span class="c-kw">function</span> <span class="c-fn">reactive</span>(target) {
+  <span class="c-kw">if</span> (proxyMap.<span class="c-fn">has</span>(target)) <span class="c-kw">return</span> proxyMap.<span class="c-fn">get</span>(target);
+  <span class="c-kw">const</span> proxy = <span class="c-kw">new</span> <span class="c-fn">Proxy</span>(target, {
+    <span class="c-fn">get</span>(obj, key, receiver) {
+      <span class="c-fn">track</span>(obj, key);
+      <span class="c-kw">const</span> res = Reflect.<span class="c-fn">get</span>(obj, key, receiver);
+      <span class="c-kw">return</span> res !== <span class="c-kw">null</span> &amp;&amp; <span class="c-kw">typeof</span> res === <span class="c-str">'object'</span> ? <span class="c-fn">reactive</span>(res) : res;
+    },
+    <span class="c-fn">set</span>(obj, key, val, receiver) {
+      <span class="c-kw">const</span> oldVal = Reflect.<span class="c-fn">get</span>(obj, key, receiver);
+      <span class="c-kw">const</span> ok = Reflect.<span class="c-fn">set</span>(obj, key, val, receiver);
+      <span class="c-kw">if</span> (!Object.<span class="c-fn">is</span>(oldVal, val)) <span class="c-fn">trigger</span>(obj, key);
+      <span class="c-kw">return</span> ok;
+    }
+  });
+  proxyMap.<span class="c-fn">set</span>(target, proxy);
+  <span class="c-kw">return</span> proxy;
+}
+
+<span class="c-cm">// 最小验证闭环：粘贴后依次打印 "渲染: 99" -> "渲染: 129" -> "渲染: 降噪耳机"（最后改 price 因已退订不再触发）</span>
+<span class="c-kw">const</span> order = <span class="c-fn">reactive</span>({ showPrice: <span class="c-kw">true</span>, price: <span class="c-num">99</span>, title: <span class="c-str">'降噪耳机'</span> });
+<span class="c-fn">effect</span>(() =&gt; console.<span class="c-fn">log</span>(<span class="c-str">'渲染:'</span>, order.showPrice ? order.price : order.title));
+order.price = <span class="c-num">129</span>;
+order.showPrice = <span class="c-kw">false</span>;
+order.price = <span class="c-num">199</span>;</code></pre>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（V2）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>为什么最外层 <code>targetMap</code> 必须用 <code>WeakMap</code>，而不能用普通 <code>Map</code>？</strong>普通 <code>Map</code> 对键名保持的是<strong>强引用</strong>——哪怕某个业务组件已经卸载、它内部创建的响应式对象 <code>user</code> 在业务代码里早已没有任何变量指向它了，只要全局 <code>Map</code> 还把它当键存着，垃圾回收器（<code>GC</code>，Garbage Collection）就永远不敢释放这块内存，跑久了必然内存泄漏。而 <code>WeakMap</code> 的键是<strong>弱引用</strong>，一旦外部没有其他引用指向原始对象，GC 随时可以自动连同对应的 <code>depsMap</code> 一并回收。</li>
+      <li><strong>为什么要做依赖清理（分支切换问题）？</strong>假设模板里写着 <code>{{ state.showDetail ? state.detailText : '已折叠' }}</code>。初始 <code>showDetail = true</code> 时，组件同时订阅了 <code>showDetail</code> 和 <code>detailText</code>；随后用户把 <code>showDetail</code> 改成 <code>false</code>，页面展示「已折叠」，此时不管怎么改 <code>detailText</code> 页面都不可能变。如果不做重跑前清理并重新收集（Vue 3.2+ 进一步用二进制位标记优化了清理开销），每次改 <code>detailText</code> 仍会白白触发组件重渲染。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- V3 · 一次改多个值会触发多次 → 异步更新队列 -->
+<div class="wb-card" id="v3-nexttick" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> V3 · 一次改多个字段会触发多次 → 异步更新队列：Job 去重缓冲与 nextTick 微任务原理</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 03.3 V3：微任务异步更新队列、Job 去重排序与 nextTick 原理</h3>
+
+  <p>
+    <strong>特点与问题：</strong>如果完全照上面手写版那样「在 <code>trigger</code> 里同步立刻重跑组件渲染函数」，只要你在点击事件里写一个循环 <code>for (let i = 0; i &lt; 100; i++) count.value++</code>，组件就会在同一毫秒内连续重绘 100 次，前 99 次纯属浪费（这和 React 自动批处理要解决的是同一个工程问题）。
+  </p>
+
+  <p>
+    <strong>框架解法：</strong>Vue 为组件的渲染副作用配了一个调度器（<code>scheduler</code>）。数据变化触发 <code>trigger</code> 时，并不直接重跑渲染，而是把该组件的更新任务 <code>job</code> 塞进一个<strong>按任务 ID 去重并按父先子后排序的缓冲队列</strong>，同时用 <code>Promise.resolve().then(flushJobs)</code> 开启一个<strong>微任务（Microtask）</strong>。在当前同步代码跑完后、浏览器进入渲染前，微任务队列一次性清空并完成真实 DOM 更新。
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> nexttick-demo.vue — 同步修改合并入队与 nextTick 读取新 DOM</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-v3-nexttick', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-v3-nexttick"><code><span class="c-kw">import</span> { ref, nextTick } <span class="c-kw">from</span> <span class="c-str">'vue'</span>;
+
+<span class="c-kw">const</span> count = <span class="c-fn">ref</span>(<span class="c-num">0</span>);
+<span class="c-kw">const</span> boxRef = <span class="c-fn">ref</span>(<span class="c-kw">null</span>);
+
+<span class="c-kw">async function</span> <span class="c-fn">handleBatchAdd</span>() {
+  count.value = <span class="c-num">1</span>;
+  count.value = <span class="c-num">2</span>;
+  count.value = <span class="c-num">3</span>; <span class="c-cm">// 同一个组件更新 job 在队列中自动去重，最终只会渲染一次 3</span>
+
+  console.<span class="c-fn">log</span>(boxRef.value.textContent); <span class="c-cm">// 输出旧值 "0"：此时微任务 flushJobs 尚未执行</span>
+  <span class="c-kw">await</span> <span class="c-fn">nextTick</span>();                      <span class="c-cm">// 排在 flushJobs 微任务之后，等本轮 DOM 更新落定</span>
+  console.<span class="c-fn">log</span>(boxRef.value.textContent); <span class="c-cm">// 输出新值 "3"：安全执行滚动到底部、输入框聚焦或高度测量</span>
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>面试小细节：如果把 <code>nextTick(cb)</code> 写在修改数据 <code>count.value = 3</code> 之前会怎样？</strong>如果写在改数据之前，你的回调微任务就会排在 <code>flushJobs</code> 微任务<strong>前面</strong>执行，读到的依然是旧 DOM。所以务必「<strong>先改响应式数据，再调 / <code>await nextTick()</code></strong>」。（Vue 2 曾为了兼容老旧浏览器做过 <code>Promise → MutationObserver → setImmediate → setTimeout</code> 四级降级；Vue 3 不再支持 IE，内部直接固定基于 <code>Promise.then</code> 微任务实现。）
+  </p>
+</div>
+
+<!-- V4 · 响应式依赖「通过代理访问」→ 离开代理就丢 -->
+<div class="wb-card" id="v4-reactivity-loss" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> V4 · 响应式依赖「通过代理访问」→ 离开代理就丢：ref(.value)、解构陷阱与 shallowRef</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 03.4 V4：ref(.value) 包装机制、四类丢响应式场景与 shallowRef 边界</h3>
+
+  <p>
+    <strong>特点与问题：</strong>推模型省掉了开发者手动写 <code>memo</code> 的烦恼，但它有一个先决条件——<strong>每一次读取和修改都必须经过代理对象的大门</strong>。而在 JavaScript 语言规范里，基本数据类型（<code>number / string / boolean</code>）是<strong>按值传递</strong>而非按引用传递的，<code>new Proxy(0, ...)</code> 会直接报语法错误，而且把一个数字赋给别的变量时只是拷走了一个死数字，根本拦不住后续读写。
+  </p>
+
+  <p>
+    <strong>框架解法：</strong>Vue 提供了 <code>ref(0)</code>，在底层包成一个带有 <code>get value()</code> 和 <code>set value(newVal)</code> 访问器的对象实例（<code>RefImpl</code>；若 <code>ref</code> 里传的是对象，内部会自动转调 <code>reactive</code>）。在脚本逻辑里必须写 <code>.value</code> 才能触发访问器拦截；而在 <code>&lt;template&gt;</code> 模板顶层读取时，编译器会自动帮你补上解包，免写 <code>.value</code>。
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> reactivity-pitfalls.js — 四种高频「丢响应式」写法与正统修法对照</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-v4-loss', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-v4-loss"><code><span class="c-kw">import</span> { reactive, ref, toRefs, shallowRef, markRaw } <span class="c-kw">from</span> <span class="c-str">'vue'</span>;
+
+<span class="c-kw">let</span> state = <span class="c-fn">reactive</span>({ count: <span class="c-num">0</span>, title: <span class="c-str">'订单'</span> });
+
+<span class="c-cm">// 坑 1：直接解构 reactive 普通属性 —— 等价于 let count = 0，完全脱离了 state 的 Proxy 拦截</span>
+<span class="c-kw">let</span> { count } = state;
+count++; <span class="c-cm">// state.count 仍是 0，视图不会更新！</span>
+<span class="c-cm">// 正解：用 toRefs 把每个属性转成内部转发回 state[key] 的同步 ref 引用</span>
+<span class="c-kw">const</span> { count: countRef } = <span class="c-fn">toRefs</span>(state);
+countRef.value++; <span class="c-cm">// 双向联动 state.count 并触发视图更新</span>
+
+<span class="c-cm">// 坑 2：直接把整个 reactive 变量重新赋值为新对象 —— 模板还绑在旧 Proxy 上，新对象跟旧引用断联</span>
+state = <span class="c-fn">reactive</span>({ count: <span class="c-num">99</span>, title: <span class="c-str">'新单'</span> }); <span class="c-cm">// 旧订阅失效！</span>
+<span class="c-cm">// 正解：需要整对象替换（如接口返回新列表/表单重置）统一用 ref(...)，写 list.value = newList</span>
+
+<span class="c-cm">// 坑 3：把响应式属性值直接当参数传给组合式函数 useFetch(state.id) —— 传进去的只是当下的死数值</span>
+<span class="c-cm">// 正解：传 getter 函数 useFetch(() =&gt; state.id) 或传 Ref 对象（Vue 3.3+ 内部可用 toValue 统一取值）</span>
+
+<span class="c-cm">// 坑 4（反向性能与报错坑）：把万行只读大表格或 ECharts / Monaco 编辑器实例塞进深层 ref / reactive</span>
+<span class="c-cm">// 正解：复杂第三方类实例用 shallowRef 或 markRaw 跳过深层 Proxy，既省内存又防访问类私有字段 #prop 报错</span>
+<span class="c-kw">const</span> chartInstance = <span class="c-fn">shallowRef</span>(<span class="c-kw">null</span>);
+chartInstance.value = <span class="c-fn">markRaw</span>(echarts.<span class="c-fn">init</span>(domEl));</code></pre>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 版本演进补充（面试加分项）：解构 <code>defineProps()</code> 还会丢响应式吗？</strong>
+    <br>• 在 <strong>Vue 3.4 及以前</strong>，直接写 <code>const { title } = defineProps(['title'])</code> 同样会脱离 <code>props</code> 代理导致父组件更新时拿不到新值，必须用 <code>toRefs(props)</code>；
+    <br>• 从 <strong>Vue 3.5 起</strong>，官方正式内置了<strong>响应式 Props 解构（Reactive Props Destructure）</strong>编译器特性：当你在 <code>&lt;script setup&gt;</code> 里写 <code>const { title = '默认' } = defineProps&lt;Props&gt;()</code> 时，编译器会自动把后续代码里对 <code>title</code> 的读取编译改写成 <code>__props.title</code>，既能直接用 JS 原生默认值语法，又不会丢失响应式（若要把解构出的 prop 传进 <code>watch</code> 或外部 <code>useXxx</code> 函数，仍需包一层 <code>() =&gt; title</code>）。而普通 <code>reactive()</code> 对象不在编译器特判范围内，直接解构依然会丢响应。
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="vue-reactivity-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 团队新项目定代码规范时，纠结平时统一优先用 <code>ref</code> 还是优先用 <code>reactive</code>，该怎么选？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">Vue 3 官方文档与主流工程规范目前都推荐<strong>优先把 <code>ref</code> 作为默认主推 API</strong>：一方面它既能存基本类型又能存对象/数组，且支持 <code>list.value = await fetchList()</code> 整块无缝替换；另一方面代码里看到 <code>.value</code> 一眼就能分辨哪些是响应式变量、哪些是普通局部变量，从源头杜绝了「不小心解构 <code>reactive</code> 丢响应却排查半天」的问题。<code>reactive</code> 则适合一组强内聚且从不整块替换的表单字段集合。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 小林把一个第三方地图软件开发工具包（<code>SDK</code>，Software Development Kit）实例存进了 <code>const map = ref(null); map.value = new MapSDK()</code>，结果调用地图内部某个缩放方法时控制台报 <code>TypeError: Cannot read private member #viewport from an object whose class did not declare it</code>，为什么会这样？怎么一行修好？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为普通 <code>ref()</code> 收到对象值时，内部会自动调用 <code>reactive()</code> 给它套上深层 <code>Proxy</code>。而 ES2022 原生类私有字段（<code>#viewport</code>）存储在对象内部槽位上，不走 <code>Proxy</code> 转发——当方法内部通过代理后的 <code>this</code> 访问 <code>this.#viewport</code> 时，引擎判定当前 Proxy 不是原始类实例而直接抛错。只需把 <code>ref(null)</code> 换成<strong>只监听 <code>.value</code> 本身替换、不代理内部属性</strong>的 <code>shallowRef(null)</code>（或包一层 <code>markRaw(new MapSDK())</code>）即可立刻解决。</p>
+    </div>
+  </details>
+</div>

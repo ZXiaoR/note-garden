@@ -1,0 +1,150 @@
+<!-- ====================================================================
+     PART 03: 语法转译、构建提速与产物体积瘦身：Babel/SWC、缓存加速与三层拆包强缓存
+     ==================================================================== -->
+<div class="wb-sec-header" id="optimize-build" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">03</span>
+  <span class="wb-sec-title">语法转译、构建提速与产物体积瘦身：Babel/SWC 分工、缓存加速与三层拆包强缓存</span>
+  <span class="plop-tag mint">BABEL/SWC × BUILD SPEED × CODE SPLITTING</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清「新语法转换」与「新 API 垫片」两件完全不同的事，明白为什么 Vite 不在开发编译期做 TypeScript 类型报错拦截，并拿出一套可直接搬进简历的「构建耗时从 90s 降到 10s」与「单包 4MB 拆成三层长效缓存分包」实战落地方案。
+</div>
+
+<!-- 03.1 · 语法转译与垫片：Babel、SWC 与 TypeScript 分工 -->
+<div class="wb-card" id="babel-swc-ts" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 03.1 · 向下兼容底座：AST 三步转译、语法降级 vs Polyfill 垫片、以及 tsc 与 esbuild/SWC 的分工</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 03.1 语法降级与 Polyfill 垫片分工，以及 esbuild / SWC 纯类型擦除机制</h3>
+
+  <p>
+    当我们写下 <code>const name = user?.profile?.name ?? '匿名'</code> 和 <code>arr.includes('x')</code> 时，想让它在低版本移动端 WebView 里跑起来，工具链其实要分头处理两类完全不同的兼容问题：
+  </p>
+
+  <div class="wb-grid-2" style="margin:12px 0;">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <span class="plop-tag periwinkle" style="margin-bottom:6px;">第一类 · 新语法转换（Syntax Transform）</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink-text); margin-bottom:6px;">把老引擎会报语法错的符号改写成等价旧语法</div>
+      <p style="font-size:12.9px; margin:0; color:var(--plop-ink-soft); line-height:1.62;">
+        比如箭头函数 <code>() =&gt; {}</code>、可选链 <code>?.</code>、<code>async/await</code>、JSX。老引擎一读到这些字符就会直接抛 <code>SyntaxError</code>，根本没法靠引一个外部 JS 库补救，必须由编译器（Babel / SWC / esbuild）经过 <strong>解析成抽象语法树（Parse）→ 遍历节点改写（Transform）→ 重新生成代码与源码映射（Generate）</strong> 三步改写成 ES5/ES6 等价语句。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <span class="plop-tag mint" style="margin-bottom:6px;">第二类 · 新内置对象与方法垫片（Polyfill）</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink-text); margin-bottom:6px;">用普通 JS 函数把缺失的全局对象与原型方法补齐</div>
+      <p style="font-size:12.9px; margin:0; color:var(--plop-ink-soft); line-height:1.62;">
+        比如 <code>Promise</code>、<code>Object.assign</code>、<code>Array.prototype.at</code>、<code>structuredClone</code>。它们的调用语法本身完全合法，只是老浏览器全局环境里没这个函数。通过结合根目录 <code>.browserslistrc</code> 目标浏览器范围与 <code>@babel/preset-env</code>（配置 <code>useBuiltIns: 'usage'</code> + <code>core-js@3</code>），编译器会扫描你的代码<strong>真正用到了哪个新方法，才自动按需引入对应的几 KB 垫片</strong>（开发公共组件库时则配 <code>@babel/plugin-transform-runtime</code> 以免污染宿主项目的全局原型链）。
+      </p>
+    </div>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股：为什么在 Vite 里把 TypeScript 类型写错了，本地页面依然能照常编译渲染出来？</strong>
+    <br>因为官方 <code>tsc</code> 编译器干的最慢的一件事是<strong>跨全项目几百个文件做完整的类型推导与检查</strong>；而 Vite（底层用 <code>esbuild</code>）和 <code>SWC</code> 为了追求极致的单文件编译速度，采用的是<strong>纯剥离类型（Type Stripping）</strong>策略——它只把每个 <code>.ts</code> 文件单独看作文本语法树，直接把 <code>: string</code>、<code>interface Order {}</code> 擦除掉就输出 JS，<strong>完全不看隔壁文件的类型定义</strong>（因此你在 TS 里写可能跨文件关联的语法时，建议开启 <code>isolatedModules: true</code>，避免用了 <code>const enum</code> 等单文件无法独立编译的特性报错）。而真正的全量类型门禁，则交给编辑器实时提示，以及打包和 CI 流水线里并行跑一句 <code>tsc --noEmit</code>（Vue 项目为 <code>vue-tsc --noEmit</code>）兜底。
+  </div>
+</div>
+
+<!-- 03.2 · 构建提速与产物体积瘦身实战处方 -->
+<div class="wb-card" id="speed-and-split" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 03.2 · 实战重点：构建提速三步法与「按库族与变更频率拆包 + 强缓存」瘦身方案</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 03.2 构建提速三步法与分层哈希拆包瘦身实战</h3>
+
+  <p>
+    面试问构建优化，不要一上来罗列十几个插件名。第一步始终是<strong>先跑分析工具拿量化证据</strong>：耗时瓶颈用 <code>speed-measure-webpack-plugin</code> 或 Vite 的 <code>vite --debug</code> 看卡在哪个阶段；体积瓶颈装上 <strong><code>rollup-plugin-visualizer</code>（Vite）或 <code>webpack-bundle-analyzer</code></strong>，生成一张矩形树状面积图——哪几个大体积依赖占了 70% 面积一眼就能定位出来。接着分两条线推进：
+  </p>
+
+  <h4 style="margin-top:14px;">一、构建速度优化（从每次构建 90s 压到 10s 级）</h4>
+  <ul style="margin:6px 0 12px;">
+    <li><strong>1. 开启持久化磁盘缓存（收益最高、零副作用）：</strong>Webpack 5 直接开启内置 <code>cache: { type: 'filesystem' }</code>，把首次构建解析好的 AST 与模块转换结果落盘到 <code>node_modules/.cache</code>；二次构建和 CI 命中缓存（配合 <a href="../cicd/index.html">《CI/CD 篇》</a> 缓存目录）只需重编改动过的几个文件，耗时往往大幅下降。</li>
+    <li><strong>2. 缩小转译扫描半径：</strong>给 JS/TS 转译规则明确写上 <code>include: path.resolve('src')</code> 或 <code>exclude: /node_modules/</code>——第三方发布上来的包已经是标准 ES5/ES6 产物，避免让 Babel 重复扫描数万个 <code>node_modules</code> 文件。</li>
+    <li><strong>3. 替换原生编译压缩工具链：</strong>把单线程 JS 编写的 <code>babel-loader</code> 和 <code>TerserPlugin</code>，替换为 Rust / Go 编写的多核原生实现（如 <code>swc-loader</code>、<code>esbuild-loader</code>，或整体平滑迁移至 Rspack / Vite）。</li>
+  </ul>
+
+  <h4 style="margin-top:14px;">二、产物体积瘦身与「分层分包策略」（直接决定首屏加载与发版缓存命中率）</h4>
+  <p>
+    如果不做任何分包配置，所有第三方依赖和业务代码揉成一个 <code>index.a1b2c3.js</code>（4MB），会导致两个问题：① 用户第一次进登录页，被迫连后台报表页才用的 1MB 图表库一起下载解析；② 下午只改了一处文案重新发版，整包文件名哈希改变，老用户本地缓存的 4MB 框架和组件库全部失效重下。工程上最稳健的是<strong>路由懒加载 + 按变更频率与库族精细分包</strong>：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> vite.config.ts — 路由懒加载与防循环引用的三层 manualChunks 分包配置（Webpack splitChunks 同理）</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-b3-split', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-b3-split"><code><span class="c-cm">// 第一步（代码侧）：所有非首屏路由与重型弹窗（如导出 Excel、富文本编辑器）一律改用动态 import() 按需分包</span>
+<span class="c-kw">const</span> ReportPage = <span class="c-fn">lazy</span>(() =&gt; <span class="c-kw">import</span>(<span class="c-str">'./pages/ReportPage'</span>)); <span class="c-cm">// Vue Router 同理: () =&gt; import(...)</span>
+
+<span class="c-cm">// 第二步（构建配置侧）：按「变更频率 + 库族边界」切分，配合 [hash] 文件名吃满一年期 immutable 强缓存</span>
+<span class="c-kw">export default</span> <span class="c-fn">defineConfig</span>({
+  build: {
+    rollupOptions: {
+      output: {
+        <span class="c-fn">manualChunks</span>(id) {
+          <span class="c-kw">if</span> (!id.<span class="c-fn">includes</span>(<span class="c-str">'node_modules'</span>)) <span class="c-kw">return</span>;
+          <span class="c-cm">// 第 1 层（核心框架底座 · 半年不变）：务必连同内部紧耦合依赖（如 react-dom 依赖的 scheduler）一并归入，防循环分包</span>
+          <span class="c-kw">if</span> (<span class="c-str">/[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|@remix-run[\\/]router|vue|@vue|vue-router|pinia)[\\/]/</span>.<span class="c-fn">test</span>(id)) {
+            <span class="c-kw">return</span> <span class="c-str">'vendor-core'</span>;
+          }
+          <span class="c-cm">// 第 2 层（低频重型大库 · 按库族各自独立成包）：避免把不相关的编辑器和图表绑死在同一个巨型包里互相拖累</span>
+          <span class="c-kw">if</span> (<span class="c-str">/[\\/]node_modules[\\/](echarts|zrender)[\\/]/</span>.<span class="c-fn">test</span>(id)) <span class="c-kw">return</span> <span class="c-str">'vendor-echarts'</span>;
+          <span class="c-kw">if</span> (<span class="c-str">/[\\/]node_modules[\\/]monaco-editor[\\/]/</span>.<span class="c-fn">test</span>(id)) <span class="c-kw">return</span> <span class="c-str">'vendor-monaco'</span>;
+          <span class="c-kw">if</span> (<span class="c-str">/[\\/]node_modules[\\/]xlsx[\\/]/</span>.<span class="c-fn">test</span>(id)) <span class="c-kw">return</span> <span class="c-str">'vendor-xlsx'</span>;
+          <span class="c-cm">// 第 3 层（高频公共组件与基础工具层）：显式聚合全站共用的 UI 与请求库；</span>
+          <span class="c-cm">// 注意：其余零散依赖不写一刀切兜底 return 'vendor-common'，保留 Rollup 按路由动态 import() 自动拆出异步子包的能力</span>
+          <span class="c-kw">if</span> (<span class="c-str">/[\\/]node_modules[\\/](antd|@ant-design|element-plus|@element-plus|axios|dayjs|lodash-es)[\\/]/</span>.<span class="c-fn">test</span>(id)) {
+            <span class="c-kw">return</span> <span class="c-str">'vendor-ui-utils'</span>;
+          }
+        },
+      },
+    },
+  },
+});</code></pre>
+  </div>
+
+  <div class="table-wrap" style="margin-top:12px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">常见体积虚胖元凶</th>
+          <th style="width:36%">症状（Bundle Analyzer 里的特征）</th>
+          <th>立竿见影的瘦身动作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>全量语言包或图标库</strong></td>
+          <td><code>moment.js</code> 自带全球几十国语言包占 300KB；或图标库整包打入。</td>
+          <td>用 <code>2KB</code> 的 <code>dayjs</code> 替代 <code>moment</code>；图标库只按具名组件导入或使用按需自动导入插件 <code>unplugin-icons</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>重型可视化库全量引入</strong></td>
+          <td>只画了一张折线图，却写了 <code>import * as echarts from 'echarts'</code> 打进近 1MB。</td>
+          <td>改用 <code>echarts/core</code> 按需只注册 <code>LineChart</code>、<code>GridComponent</code> 和 <code>CanvasRenderer</code>，体积直降 65%+。</td>
+        </tr>
+        <tr>
+          <td><strong>未开启传输压缩与现代图片格式</strong></td>
+          <td>JS 文本明文传输；首屏大图仍是几兆的 PNG。</td>
+          <td>构建期预生成 <code>.gz</code> / <code>.br</code>（Brotli 比 Gzip 再小约 15%～20%）配合网关开启静态压缩；大图转 <code>WebP / AVIF</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>Webpack 文件指纹用错</strong></td>
+          <td>改了 CSS，连带同一个入口的 JS 文件哈希也跟着变导致缓存失效。</td>
+          <td>区分三种哈希：不用全局同变的 <code>[hash]</code>，也不用同入口连坐的 <code>[chunkhash]</code>，静态产物统一使用只随自身内容变化的 <strong><code>[contenthash:8]</code></strong>。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="optimize-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 既然拆包能利用缓存，那我干脆把 <code>node_modules</code> 里每一个 npm 包都单独拆成一个独立 JS 文件（150 个小 chunk），是不是比拆成 3 层更好？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><strong>过犹不及，反而会让首屏变慢且增大总体积。</strong>原因有二：① <strong>压缩率显著下降</strong>：Gzip / Brotli 依赖滑动窗口寻找重复字符串字典，拆成 150 个几 KB 的碎片后，跨文件的重复语法模式无法共享压缩字典，加起来的总传输字节数反而更大；② <strong>解析与请求开销</strong>：即便在 HTTP/2 多路复用下，同时并发请求、校验缓存、在浏览器主线程创建 150 个模块作用域依然有不小的调度损耗。一般把分包粒度控制在单包 <code>30KB ～ 250KB</code>（压缩后）、首屏并发脚本控制在十几个以内是工程上的合理区间。</p>
+    </div>
+  </details>
+</div>

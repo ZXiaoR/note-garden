@@ -1,0 +1,117 @@
+<!-- ====================================================================
+     PART 05: 五种定位与层叠上下文排障
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="position-stacking">
+  <span class="wb-sec-num">05</span>
+  <span class="wb-sec-title">五种定位与层叠上下文排障：sticky / fixed 失效陷阱与 z-index: 99999 被遮挡根因</span>
+  <span class="plop-tag tomato">STICKY/FIXED GOTCHAS × STACKING CONTEXT × Z-INDEX</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>一分钟排查线上 <code>position: sticky</code> 吸顶失灵与 <code>position: fixed</code> 弹窗跑偏的两大隐藏诱因，并通过层叠上下文（Stacking Context）图解彻底搞懂为什么 <code>z-index: 99999</code> 还会被 <code>z-index: 2</code> 压在底下。
+</div>
+
+<!-- 05.1 · 五种 position 参照基准与两大定位失灵事故 -->
+<div class="wb-card" id="position-gotchas" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 05.1 · 定位参照物与线上失灵排障：relative / absolute / fixed / sticky 的隐藏前提条件</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pin"></use></svg> 05.1 五种定位参照基准及 sticky 吸顶、fixed 弹窗失效排障</h3>
+
+  <p>
+    常规概念一句话带过：<code>static</code> 是默认文档流（<code>top / z-index</code> 均无效）；<code>relative</code> 相对<strong>自身原位置</strong>偏移且<strong>保留原坑位</strong>；<code>absolute</code> 脱离文档流，相对<strong>往上找最近一个 <code>position</code> 不为 <code>static</code> 的祖先内边距框（padding-box）</strong>定位。实际项目中最容易踩坑的是下面两个隐式规范细节：
+  </p>
+
+  <div class="wb-grid-2" style="margin:12px 0 0;">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <span class="plop-tag tomato" style="margin-bottom:6px;">排障 ① · position: sticky 吸顶完全没反应</span>
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink-text); margin-bottom:6px;">按顺序排查这 3 个前提条件：</div>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.62;">
+        1. <strong>没写阈值</strong>：忘了写 <code>top: 0</code>（不指定距离哪条边多远开始吸住，它永远只是普通相对定位）；<br>
+        2. <strong>祖先截胡了 overflow（头号诱因）</strong>：从 sticky 元素往外到真正滚动条容器之间，<strong>任何一层祖先写了 <code>overflow: hidden / auto / scroll</code></strong>，都会把滚动监听绑死在那个没滚动条的中间祖先上，导致外层页面怎么滚它都不吸顶（可把 <code>overflow: hidden</code> 换成 <code>overflow: clip</code>，后者只裁剪不创建滚动容器，天然兼容 sticky）；<br>
+        3. <strong>父盒子跟它一样高</strong>：sticky 只能在<strong>直接父容器的内部高度范围内</strong>滑动，父容器一滑出屏幕，它也会跟着被带走。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px 15px;">
+      <span class="plop-tag periwinkle" style="margin-bottom:6px;">排障 ② · position: fixed 不再相对浏览器视口定位</span>
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink-text); margin-bottom:6px;">祖先加了 transform / filter 会降级包含块</div>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.62;">
+        很多人以为「<code>fixed</code> 永远相对浏览器窗口视口定位」。其实 CSS 规范明确规定：<strong>只要任意一层祖先元素设置了非 <code>none</code> 的 <code>transform</code>、<code>filter</code>、<code>perspective</code>、<code>backdrop-filter</code>（毛玻璃）或 <code>will-change: transform</code>，该祖先就会立刻变成内部所有 <code>fixed</code> 后代的定位包含块。</strong><br>
+        <strong>典型场景：</strong>路由切换加了 <code>transform: translateX(0)</code> 过渡动画，里面子组件写的全屏遮罩 <code>fixed</code> 瞬间缩到了局部卡片里——这也是组件库弹窗统一使用 React <code>createPortal</code> 或 Vue <code>&lt;Teleport to="body"&gt;</code> 挂到根节点下的原因。
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- 05.2 · 层叠上下文（Stacking Context）：为什么 z-index: 99999 还是输了 -->
+<div class="wb-card" id="stacking-context" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-layers"></use></svg> 05.2 · 层叠上下文父级约束：z-index 只在同一个层叠上下文内比大小</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-layers"></use></svg> 05.2 层叠上下文父级约束机制与 z-index 被遮挡根因拆解</h3>
+
+  <p>
+    在 CSS 的 Z 轴世界里，<strong><code>z-index</code> 并不是全页面统一排名的全局分数，而是「只在同一个层叠上下文（Stacking Context）房间内部有效」的局部排名</strong>。一旦父容器自己形成了一个独立的层叠上下文，它肚子里所有子孙元素的层叠上限就被父容器锁死了：
+  </p>
+
+  <!-- 层叠上下文父级约束机制对比图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 272" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="stack-ctx-title stack-ctx-desc">
+        <title id="stack-ctx-title">CSS 层叠上下文跨父级 z-index 比较机制示意图</title>
+        <desc id="stack-ctx-desc">左侧展示根层叠上下文下的两个兄弟容器：容器 A（position: relative; z-index: 1）与容器 B（position: relative; z-index: 2）。即使容器 A 内部的子菜单设了 z-index: 99999，在跨容器比较时浏览器只比容器 A(1) 小于容器 B(2)，导致子菜单右侧依然被容器 B 遮挡在下方；右侧列出常见隐式创建新层叠上下文的 CSS 属性。</desc>
+
+        <!-- Left Visual Scene -->
+        <rect x="20" y="24" width="452" height="228" rx="10" fill="rgba(46,90,168,0.03)" stroke="#2e5aa8" stroke-width="1.4" stroke-dasharray="5,4"/>
+        <rect x="32" y="16" width="296" height="16" rx="3" fill="#FFFDF7"/>
+        <text x="180" y="28" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">根层叠上下文（html）内先让两个父容器比大小</text>
+
+        <!-- Container A (z-index: 1) -->
+        <rect x="36" y="50" width="216" height="140" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.7"/>
+        <text x="144" y="72" text-anchor="middle" fill="#2d3142" font-size="11.4" font-weight="700">父卡片 A（独立层叠上下文）</text>
+        <text x="144" y="92" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="9.8" font-weight="700">position: relative; z-index: 1</text>
+
+        <!-- Child Tooltip inside A (z-index: 99999, right side intentionally covered by B) -->
+        <rect x="116" y="110" width="184" height="58" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="186" y="133" text-anchor="middle" fill="#bf4520" font-size="11" font-weight="700">A 的子菜单</text>
+        <text x="186" y="152" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.8" font-weight="700">z-index: 99999</text>
+
+        <!-- Container B (z-index: 2) drawn after Tooltip so its left border visibly covers Tooltip's right tail -->
+        <rect x="256" y="64" width="200" height="136" rx="8" fill="#EEF3FF" stroke="#2e5aa8" stroke-width="2"/>
+        <text x="356" y="90" text-anchor="middle" fill="#2e5aa8" font-size="11.4" font-weight="700">兄弟卡片 B（盖在上方）</text>
+        <text x="356" y="112" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="9.8" font-weight="700">position: relative; z-index: 2</text>
+        <text x="356" y="140" text-anchor="middle" fill="#2d3142" font-size="10.2">因父级 A(1) 小于 B(2)</text>
+        <text x="356" y="160" text-anchor="middle" fill="#bf4520" font-size="10.2" font-weight="700">A 的子菜单无法越级盖过 B</text>
+
+        <text x="246" y="226" text-anchor="middle" fill="#4f5d75" font-size="9.8">修法：① 调高或移除父卡片 A 的 z-index；② 子菜单 Teleport 挂到 body</text>
+
+        <!-- Right Cheat Card: What silently creates a Stacking Context -->
+        <rect x="492" y="24" width="408" height="228" rx="10" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="696" y="48" text-anchor="middle" fill="#2d3142" font-size="11.8" font-weight="700">常见隐式创建新「层叠上下文」的 CSS 属性</text>
+        <rect x="506" y="62" width="380" height="36" rx="5" fill="#F8FAFC" stroke="#4f5d75" stroke-width="1.2"/>
+        <text x="696" y="84" text-anchor="middle" fill="#2d3142" font-size="10">① relative / absolute / fixed / sticky 且 z-index 非 auto</text>
+        <rect x="506" y="106" width="380" height="36" rx="5" fill="#F8FAFC" stroke="#4f5d75" stroke-width="1.2"/>
+        <text x="696" y="128" text-anchor="middle" fill="#2d3142" font-size="10">② Flex / Grid 直接子项且 z-index 非 auto（无需 position）</text>
+        <rect x="506" y="150" width="380" height="36" rx="5" fill="#FFF6E5" stroke="#bf4520" stroke-width="1.3"/>
+        <text x="696" y="172" text-anchor="middle" fill="#bf4520" font-size="10" font-weight="700">③ opacity &lt; 1 · transform · filter · backdrop-filter</text>
+        <rect x="506" y="194" width="380" height="36" rx="5" fill="#E9F9F1" stroke="#1E7043" stroke-width="1.3"/>
+        <text x="696" y="216" text-anchor="middle" fill="#1E7043" font-size="10" font-weight="700">④ 专职无副作用新建层叠结界：isolation: isolate;</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>同一个层叠上下文内部的「七层涂色先后顺序」（从最底下到最顶面）：</strong><code>① 容器自身的背景与边框 → ② 负 z-index 子层叠上下文（如 z-index: -1）→ ③ 普通流块级盒子（block）→ ④ 浮动盒子（float）→ ⑤ 普通流行内盒子/文字（inline，所以文字天然浮在浮动图片和块背景之上）→ ⑥ z-index: 0 或 z-index: auto 的定位元素 → ⑦ 正 z-index 子层叠上下文（如 z-index: 1+）</code>。
+  </p>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="stacking-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 同事给卡片列表加了一个淡入显现效果，动画结束后卡片上留下了 <code>opacity: 0.99</code>，结果第一张卡片里的下拉选择器展开后突然被第二张卡片的文字盖住了，为什么改个透明度会影响前后遮挡关系？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为任何 <strong><code>opacity &lt; 1</code> 的元素都会自动创建一个全新的层叠上下文（等效于和同级兄弟站在 <code>z-index: 0</code> 同一档按 DOM 先后排座次）</strong>。第一张卡片在 HTML 里写在前面，第二张卡片写在后面，同处第 6 层时后出现的节点盖在前面节点之上，于是第一张卡片内部哪怕设了 <code>z-index: 1000</code> 的下拉菜单也冲不出第一张卡片的层叠封锁。动画跑完务必恢复为 <code>opacity: 1</code>（且不设多余 <code>transform</code>），或者让浮层走 Portal 挂到根节点。</p>
+    </div>
+  </details>
+</div>

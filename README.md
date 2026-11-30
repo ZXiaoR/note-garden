@@ -8,6 +8,7 @@
 
 | 专题 | 状态 | 内容概览 |
 |---|---|---|
+| [🧱 前端八股](frontend/index.html)（[框架篇](frontend/index.html) / [JS·TS篇](frontend/js-ts.html) / [CSS布局篇](frontend/css-layout.html) / [工程化篇](frontend/engineering.html)） | ✅ 已完成 | **框架篇**：React/Vue 推拉模型 · 九维对照与三步答题法；**JS·TS篇**：内存与GC · 闭包/this/原型链 · Promise 并发与事件循环 · TS 收窄与工具类型；**CSS篇**：盒模型与 BFC · Flex/Grid 排障 · 层叠上下文与 GPU 合成层；**工程化篇**：ESM 摇树 · Vite/Webpack · pnpm · 微前端与性能监控 |
 | [🧠 Gemini 4 Carbon 开发者指南](ai/index.html) | ✅ 已完成 | Carbon vs Argon 选型 · 1M 统一窗口超长解码 · Interactions API 变更 · 长程基线验证闭环与 `/swarm` 多智能体 |
 | [🌙 Anthropic Agent 记忆架构](ai/memory.html) | ✅ 已完成 | 极小常驻目录 · Wiki 双链真值库 · RRF 混合检索 · 离线做梦 (Dreaming) 整理 · 91.3 万次会话分心税 |
 | [🧩 Agent 上下文工程与记忆架构](ai/context-memory.html) | ✅ 已完成 | RAM vs Disk 边界 · 上下文腐烂 4 类故障 · 7 层 KV Cache 友好上下文栈 · 双水位线与 4 级超限兜底 · SQL/Vector 双轨异步记忆与推理底座协同 |

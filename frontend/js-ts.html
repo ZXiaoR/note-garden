@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="前端八股专栏第二篇（JS / TS 核心与异步实战篇）：围绕动态单线程语言的核心主线，串起数据类型与栈堆内存泄漏排障、词法闭包与 this 五级绑定优先级、原型委托链与 class 继承、Promise 并发编排与事件循环、现代 ES6+ 特性及 TypeScript 工程实战，附 6 大高频手写题折叠附录与 10 道综合真题。" />
+  <title>前端八股专栏 · JS / TS 篇：运行时机制与类型实战 · note-garden 技术知识花园</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <script src="../assets/plop-garden.js"></script>
+  <script defer src="../assets/analytics.js"></script>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部固定导航与手账桌面材质切换栏
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="前端八股专栏分篇导航" style="margin-left:6px;">
+        <a href="index.html" title="第一篇：从声明式 UI 核心矛盾推导出 React 与 Vue 全部高频面试题"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> ① 框架篇</a>
+        <a href="js-ts.html" class="active" aria-current="page" title="第二篇：栈堆内存、闭包与 this、原型链、Promise 并发与 TypeScript 工程实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> ② JS/TS 篇</a>
+        <a href="css-layout.html" title="第三篇：盒模型与 BFC、Flex/Grid 实战、层叠上下文、响应式与合成层动画"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> ③ CSS 篇</a>
+        <a href="engineering.html" title="第四篇：模块化摇树、Webpack vs Vite、分包提速、pnpm、微前端与性能监控实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> ④ 工程化篇</a>
+        <a href="../browser/index.html" title="联动已完结专题：浏览器网络、DOM、事件循环、缓存与跨域"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 浏览器篇 ↗</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸栏：阅读进度贴 + 章节书签耳标 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与高频考点速查">
+      <div class="rail-sticky-cluster">
+        <!-- 1. 吉祥物模切贴纸 + 实时阅读进度条 -->
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 手账章节书签耳标 (Scroll-Spy 自动高亮当前章节) -->
+        <nav class="plop-index-tabs" id="toc-tabs" aria-label="JS 与 TS 篇章节书签">
+          <a href="#overview" class="plop-ear-tab active" data-toc="overview">
+            <span class="ear-dot"></span>
+            <span>00 语言底座全景</span>
+          </a>
+          <a href="#types-memory" class="plop-ear-tab" data-toc="types-memory">
+            <span class="ear-dot mint"></span>
+            <span>01 类型·内存·GC排障</span>
+          </a>
+          <a href="#scope-closure" class="plop-ear-tab" data-toc="scope-closure">
+            <span class="ear-dot pink"></span>
+            <span>02 闭包与 this 规则</span>
+          </a>
+          <a href="#prototype-oop" class="plop-ear-tab" data-toc="prototype-oop">
+            <span class="ear-dot periwinkle"></span>
+            <span>03 原型链与继承</span>
+          </a>
+          <a href="#async-loop" class="plop-ear-tab" data-toc="async-loop">
+            <span class="ear-dot mustard"></span>
+            <span>04 异步并发与循环</span>
+          </a>
+          <a href="#esnext-runtime" class="plop-ear-tab" data-toc="esnext-runtime">
+            <span class="ear-dot mint"></span>
+            <span>05 现代 ES6+ 实战</span>
+          </a>
+          <a href="#ts-practice" class="plop-ear-tab" data-toc="ts-practice">
+            <span class="ear-dot periwinkle"></span>
+            <span>06 TypeScript 实战</span>
+          </a>
+          <a href="#quiz" class="plop-ear-tab" data-toc="quiz">
+            <span class="ear-dot mustard"></span>
+            <span>07 手写附录与自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="content">
+      <!-- 窄屏/平板横向章节导航栏 (< 1080px 自动显示) -->
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#overview" class="active">00 语言总纲</a>
+        <a href="#types-memory">01 类型与内存</a>
+        <a href="#scope-closure">02 闭包与this</a>
+        <a href="#prototype-oop">03 原型与继承</a>
+        <a href="#async-loop">04 异步并发</a>
+        <a href="#esnext-runtime">05 ES6+实战</a>
+        <a href="#ts-practice">06 TS工程实战</a>
+        <a href="#quiz">07 手写与自测</a>
+      </nav>
+
+      <div class="wb-sheet plop-journal-book">
+        <div class="washi-tape periwinkle"></div>
+
+        <!-- 左侧金属活页线圈书脊 (Spiral Ring Binder Spine) -->
+        <div class="journal-spine-rings" aria-hidden="true"></div>
+
+        <!-- 响应式手账刊头：左侧印章卡 + 右侧大标题 + 三阶段阅读车票 -->
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card" style="background:var(--plop-periwinkle);">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-tomato);">FE INTERVIEW / EP.02</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:30px; font-weight:900; color:var(--plop-ink); line-height:1.08; margin:6px 0;">JS × TS</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 前端八股 · 语言篇</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag periwinkle"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 前端八股专栏 · 第二篇</span>
+              <span class="plop-tag mint">栈堆内存 · 闭包 · 原型委托</span>
+              <span class="plop-tag">Promise 并发控制 · 事件循环</span>
+              <span class="plop-tag tomato">TypeScript 实战 · 手写附录</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 34px); font-weight:900; color:var(--plop-ink-text); line-height:1.22; margin:0 0 8px;">
+              JavaScript 运行时机制与 TypeScript 工程实战：把零散语法串成清晰的执行模型
+            </h1>
+            <p style="font-size:14.6px; color:var(--plop-ink-soft); margin:0 0 14px; font-weight:600; line-height:1.64;">
+              JavaScript 的面试考点看似五花八门，底层其实由「动态弱类型、函数一等公民、原型对象委托、单线程事件驱动」四个语言基因决定；而 TypeScript 则是在编译阶段为这套高度灵活的动态底座补上静态结构契约。本篇聚焦真实业务开发中的内存排障、闭包与上下文绑定、异步并发限流及类型收窄设计，并将常考的防抖节流、深拷贝与并发池手写代码统一收纳在末尾附录以便考前速查。
+            </p>
+
+            <!-- 三阶段手账小票卡片 -->
+            <div class="wb-kpi-grid">
+              <a href="#types-memory" class="plop-ticket-kpi" style="background:var(--plop-mint);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">① 内存、作用域与对象模型</div>
+                <div style="font-size:12px; font-weight:700;">章节 01—03：类型与内存泄漏排障、词法闭包与 this 优先级、原型链与继承</div>
+              </a>
+              <a href="#async-loop" class="plop-ticket-kpi" style="background:var(--plop-mustard);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">② 异步并发与现代语法底座</div>
+                <div style="font-size:12px; font-weight:700;">章节 04—05：Promise 组合器与取消控制、事件循环读题法、WeakMap 与安全运算符</div>
+              </a>
+              <a href="#ts-practice" class="plop-ticket-kpi" style="background:var(--plop-periwinkle);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">③ TS 类型实战与手写附录</div>
+                <div style="font-size:12px; font-weight:700;">章节 06—07：unknown/never 收窄、泛型工具类型、6 个高频手写附录与 10 题自测</div>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <noscript>
+          <div class="plop-callout warn" style="margin:14px 0;">
+            <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 静态阅读与无 JS 导航模式：</strong>当前环境未启用 JavaScript，下方已为您展示全篇 8 个章节的核心脉络摘要与独立章节 HTML 直达链接，点击任意章节即可直接阅读完整正文。
+          </div>
+        </noscript>
+
+        <div data-plop-section="js-ts-sections/00-overview.html">
+          <section class="wb-card" id="overview" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/00-overview.html">00 · 语言底座全景：动态单线程运行时四根支柱与编译期 TypeScript 契约</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">建立 JavaScript 与 TypeScript 的全局定位，看懂「动态弱类型单线程运行时」如何衍生出内存引用、闭包、原型链与事件循环四大核心题型，以及 TypeScript 在哪个阶段介入、解决了什么工程问题。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/01-types-memory.html">
+          <section class="wb-card" id="types-memory" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/01-types-memory.html">01 · 类型系统、栈堆内存与垃圾回收排障：精确类型判断、浮点金额坑与四类内存泄漏</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">准确区分 8 种标准数据类型及四种类型判断手段的适用边界，解释并规避 0.1 + 0.2 !== 0.3 的电商金额精度缺陷，选准浅拷贝与 structuredClone 深拷贝方案，并借助 Chrome Memory 面板排查四类常见线上内存泄漏。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/02-scope-closure-this.html">
+          <section class="wb-card" id="scope-closure" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/02-scope-closure-this.html">02 · 执行上下文、词法闭包与 this 绑定：暂时性死区、堆闭包存活机制与五级绑定优先级</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">说清 var 与 let / const 暂时性死区的底层差异，看懂外层函数出栈销毁后闭包变量如何在堆内存里继续存活，并用「定义时决定词法作用域 vs 调用时决定动态 this」一句话秒判所有作用域与指向题。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/03-prototype-oop.html">
+          <section class="wb-card" id="prototype-oop" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/03-prototype-oop.html">03 · 原型委托链与面向对象继承：三角指针图解、new 执行四步与 ES6 class 演进</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">不再背绕口的 prototype / __proto__ 文字绕口令，顺着内存指针一眼画出属性查找终点，讲透 new 运算符背后自动完成的四步操作，并理清从原型组合继承到 ES6 class extends 与 super() 的演进差异。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/04-async-eventloop.html">
+          <section class="wb-card" id="async-loop" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/04-async-eventloop.html">04 · 异步并发编排与事件循环实战：Promise 四大组合器、请求取消、并发限流与微任务时序</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">根据业务容错需求精准选用 Promise.all / allSettled / race / any，用 AbortController 消除搜索框新旧请求竞态覆盖，避开 forEach 里写 await 不生效的常见失误，并用三步分栏法稳拿事件循环代码输出题。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/05-esnext-runtime.html">
+          <section class="wb-card" id="esnext-runtime" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/05-esnext-runtime.html">05 · 现代 ES6+ 工程高频特性：Map vs WeakMap、空值合并 ?? 避坑、迭代器与非破坏性数组方法</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">答透 Map 与 WeakMap 的设计分工，彻底杜绝用 || 给表单默认值时误杀数字 0 的线上事故，理解 for...of 背后的可迭代协议，并熟练用现代非破坏性数组方法简化状态更新。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/06-typescript-practice.html">
+          <section class="wb-card" id="ts-practice" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/06-typescript-practice.html">06 · TypeScript 类型系统与工程实战：interface vs type、unknown/never 收窄与泛型工具类型</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">不陷入脱离业务的偏门类型体操，扎实讲清结构化类型、interface 与 type 的分工、any / unknown / never 的工程用法，并能手写和活用 Pick / Omit / ReturnType 等六大内置泛型工具类型。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="js-ts-sections/07-quiz.html">
+          <section class="wb-card" id="quiz" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="js-ts-sections/07-quiz.html">07 · 手写代码附录与综合场景自测：6 个高频手写模板、10 道排障真题与 15 题一句话速记</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">随时展开查阅面试白板最常考的 6 段精炼手写代码（防抖节流、带循环引用的深拷贝、call / bind、new / instanceof、异步并发限流池、Promise.all 与发布订阅），并通过 10 道综合真题与 15 题速记表完成自检。</p>
+          </section>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+</body>
+</html>

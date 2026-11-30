@@ -1,0 +1,195 @@
+<!-- ====================================================================
+     PART 06: 性能指标量化与前端监控闭环：LCP/INP/CLS 调优、异常捕获、sendBeacon 与 SourceMap
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="perf-monitor">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">性能指标量化与前端监控闭环：LCP/INP/CLS 对症调优、异常采集与 SourceMap 还原</span>
+  <span class="plop-tag mustard">CORE WEB VITALS × ERROR SDK × SOURCEMAP</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用 Google 最新三大核心网页体验指标（<code>LCP / INP / CLS</code>）取代含糊的「感觉页面有点卡」，针对每项指标给出构建与渲染层的精准优化手段；亲手写出涵盖同步运行时、未捕获 Promise 与静态资源加载失败的前端监控采集代码，并打通生产环境不暴露源码却能精确还原报错行列号的 SourceMap 闭环。
+</div>
+
+<!-- 06.1 · Core Web Vitals 指标量化与对症优化 -->
+<div class="wb-card" id="cwv-optimization" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.1 · 性能优化先立标尺：LCP、INP（取代旧版 FID）与 CLS 三大核心指标及对症处方</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 06.1 告别盲目调优：按三大核心指标对症下药</h3>
+
+  <p>
+    没有度量就没有优化。现代前端性能评估以万维网核心体验指标（<strong>Core Web Vitals</strong>，简称 <code>CWV</code>，可通过浏览器原生 <code>PerformanceObserver</code> 或官方约 <code>2KB</code> 的 <code>web-vitals</code> 库在真实用户端采集第 75 百分位值 P75）为统一标尺。特别注意：<strong>从 2024 年 3 月起，Google 已正式用衡量全生命周期交互延迟的 <code>INP</code> 取代了仅看首次点击输入延迟的旧指标 <code>FID</code>（First Input Delay，首次输入延迟）</strong>：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">核心指标与优秀阈值</th>
+          <th style="width:28%">它到底在衡量用户的什么体感</th>
+          <th>工程化与代码层高收益优化动作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>LCP</code></strong><br>（Largest Contentful Paint，最大内容绘制）<br><span class="plop-tag mint" style="margin-top:4px;">优秀 ≤ 2.5s</span></td>
+          <td><strong>首屏加载快不快：</strong>视口内面积最大的那张主图或标题文本块真正画出来的时间点。</td>
+          <td>① <strong>构建分包瘦身</strong>（第 03 章路由懒加载 + 三层拆包减小阻塞首屏的包体积）；② <strong>首屏关键大图严禁加懒加载</strong>，反而要加 <code>&lt;link rel="preload" as="image"&gt;</code> 与 <code>fetchpriority="high"</code> 提早拉取，并转 <code>WebP/AVIF</code>；③ 面向 C 端落地页结合 SSR 服务端直出 HTML。</td>
+        </tr>
+        <tr>
+          <td><strong><code>INP</code></strong><br>（Interaction to Next Paint，交互到下一次绘制）<br><span class="plop-tag mint" style="margin-top:4px;">优秀 ≤ 200ms</span></td>
+          <td><strong>点下去跟不跟手：</strong>页面存活期间用户每次点击、敲键盘后，到浏览器真正画出视觉反馈帧的耗时。</td>
+          <td>① <strong>拆分超过 <code>50ms</code> 的主线程长任务（Long Tasks）</strong>：大列表筛选用 React <code>startTransition</code> 或拆到后台 <a href="../browser/index.html#event-loop"><code>Web Worker</code></a> 算；② 万行列表上<strong>虚拟滚动</strong>（见篇一 06.4）；③ 高频滚动与搜索加节流/防抖，避免在点击回调里同步做重度数据格式化。</td>
+        </tr>
+        <tr>
+          <td><strong><code>CLS</code></strong><br>（Cumulative Layout Shift，累积布局偏移）<br><span class="plop-tag mint" style="margin-top:4px;">优秀 ≤ 0.1</span></td>
+          <td><strong>画面稳不稳、跳不跳：</strong>正准备点确认按钮，上面一张慢吞吞的图片突然加载出来把按钮往下顶走，导致误点广告。</td>
+          <td>① 所有 <code>&lt;img&gt;</code> 和视频容器<strong>必须显式声明 <code>width / height</code> 或 CSS <code>aspect-ratio</code></strong> 提前预留占位高度；② 顶部异步横幅与广告位预留固定骨架高度；③ 自定义 Web 字体加 <code>font-display: swap / optional</code> 防字体切换引发布局抖动；④ 动画一律走 <code>transform</code> 而非改宽高边距。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>资源提示指令易混辨析（<code>preload</code> vs <code>prefetch</code>）：</strong><code>&lt;link rel="preload"&gt;</code> 是告诉浏览器「<strong>当前这一页马上就要用</strong>这个深藏在 CSS 里的字体或首屏主图，立刻高优先级下载」；<code>&lt;link rel="prefetch"&gt;</code> 则是「<strong>用户下一跳很可能会点进</strong>订单详情页，趁现在网络空闲低优先级提前把那个路由分包下好缓存起来」。若误把非首屏资源标成 <code>preload</code>，反而会与首屏关键资源争抢带宽。
+  </p>
+</div>
+
+<!-- 06.2 · 前端异常监控采集与 SourceMap 安全还原闭环 -->
+<div class="wb-card" id="error-sourcemap" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 06.2 · 线上可观测闭环：三类异常无死角捕获、sendBeacon 可靠上报与 SourceMap 安全还原</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-radar"></use></svg> 06.2 前端异常采集、sendBeacon 可靠上报与 SourceMap（如 <code>index.8f2a.js:1:8392</code>）安全还原</h3>
+
+  <p>
+    生产打包混淆压缩后，几万行源码挤成了第 1 行的几万列，变量名全变成了 <code>e, t, n</code>。如果在打包时把源码映射文件 <code>index.8f2a.js.map</code> 一起发布到公网内容分发网络（<code>CDN</code>，Content Delivery Network）静态目录，任何人在控制台点开 Sources 都能把整套前端业务源码还原出来；如果干脆不生成 <code>.map</code>，线上偶发报错又难以定位。标准工程解法是<strong>「浏览器轻量采栈上报 + 构建期私密上传 <code>.map</code> 后剔除 + 监控中心解析可变长编码（<code>VLQ</code>，Variable-Length Quantity）离线还原」</strong>：
+  </p>
+
+  <!-- 前端监控与 SourceMap 离线还原闭环图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 280" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="mon-title mon-desc">
+        <title id="mon-title">前端监控采集上报与 CI 构建期 SourceMap 离线安全还原架构图</title>
+        <desc id="mon-desc">左侧用户浏览器捕获三类异常并通过 sendBeacon 将压缩后的报错文件名、行列号与版本号发往中间的监控服务；右侧 CI 流水线在打包生成 hidden-source-map 后，仅将 .js/.css 发布至公网 CDN，将 .js.map 内网上传至中间监控服务并立即删除构建目录中的 .map，最终在监控中心拼合还原出精确源码行。</desc>
+        <defs>
+          <marker id="mn-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="mn-arrow-green" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1E7043"/>
+          </marker>
+        </defs>
+
+        <!-- Zone 1: Browser SDK -->
+        <rect x="24" y="24" width="268" height="232" rx="8" fill="rgba(46,90,168,0.03)" stroke="#2e5aa8" stroke-width="1.3"/>
+        <rect x="36" y="17" width="188" height="15" rx="2" fill="#FFFDF7"/>
+        <text x="130" y="28" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.6" font-weight="700">1. 用户浏览器（无 .map 文件）</text>
+
+        <!-- Zone 2: Monitoring Center (Focal Center Hub) -->
+        <rect x="332" y="24" width="256" height="232" rx="8" fill="rgba(191,69,32,0.04)" stroke="#bf4520" stroke-width="1.5" stroke-dasharray="5,4"/>
+        <rect x="344" y="17" width="208" height="15" rx="2" fill="#FFFDF7"/>
+        <text x="448" y="28" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.6" font-weight="700">2. 监控分析后台（如 Sentry）</text>
+
+        <!-- Zone 3: CI Pipeline -->
+        <rect x="628" y="24" width="268" height="232" rx="8" fill="rgba(30,112,67,0.03)" stroke="#1E7043" stroke-width="1.3"/>
+        <rect x="640" y="17" width="196" height="15" rx="2" fill="#FFFDF7"/>
+        <text x="738" y="28" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="8.6" font-weight="700">3. CI 构建流水线（产物分流）</text>
+
+        <!-- Non-crossing Horizontal Arrows into Center Hub -->
+        <line x1="276" y1="196" x2="348" y2="196" stroke="#bf4520" stroke-width="1.8" marker-end="url(#mn-arrow-coral)"/>
+        <line x1="644" y1="196" x2="572" y2="196" stroke="#1E7043" stroke-width="1.8" marker-end="url(#mn-arrow-green)"/>
+
+        <!-- Left Boxes -->
+        <rect x="40" y="52" width="236" height="96" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="158" y="75" text-anchor="middle" fill="#2d3142" font-size="11.6" font-weight="700">全维度异常与指标采集</text>
+        <text x="158" y="96" text-anchor="middle" fill="#4f5d75" font-size="10.2">• 运行时错 + unhandledrejection</text>
+        <text x="158" y="114" text-anchor="middle" fill="#4f5d75" font-size="10.2">• 捕获阶段监听静态资源 404</text>
+        <text x="158" y="132" text-anchor="middle" fill="#4f5d75" font-size="10.2">• 框架 ErrorBoundary + 白屏采样</text>
+
+        <rect x="40" y="166" width="236" height="66" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="158" y="189" text-anchor="middle" fill="#2e5aa8" font-size="11.4" font-weight="700">sendBeacon 异步非阻塞上报</text>
+        <text x="158" y="209" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.5">release: v1.4.2 · line:1 col:8392</text>
+
+        <!-- Center Hub Boxes -->
+        <rect x="348" y="52" width="224" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="460" y="76" text-anchor="middle" fill="#2d3142" font-size="11.6" font-weight="700">按 release 版本号对齐符号表</text>
+        <text x="460" y="97" text-anchor="middle" fill="#4f5d75" font-size="10.2">使用 source-map 库解析 VLQ 编码</text>
+        <text x="460" y="116" text-anchor="middle" fill="#4f5d75" font-size="10.2">将压缩坐标反映射回原始文件</text>
+
+        <rect x="348" y="160" width="224" height="76" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="460" y="184" text-anchor="middle" fill="#bf4520" font-size="11.8" font-weight="700">精准还原告警卡片</text>
+        <text x="460" y="204" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="9.8">src/OrderCard.tsx · 第 47 行</text>
+        <text x="460" y="222" text-anchor="middle" fill="#4f5d75" font-size="10">聚合去重 + 按错误率阈值钉钉/飞书告警</text>
+
+        <!-- Right CI Boxes -->
+        <rect x="644" y="52" width="232" height="84" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="760" y="76" text-anchor="middle" fill="#2d3142" font-size="11.6" font-weight="700">开启 hidden-source-map 构建</text>
+        <text x="760" y="97" text-anchor="middle" fill="#4f5d75" font-size="10.2">生成 .map 文件，但不在 .js 末尾写</text>
+        <text x="760" y="116" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">//# sourceMappingURL=... 注释</text>
+
+        <rect x="644" y="160" width="232" height="76" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="1.8"/>
+        <text x="760" y="184" text-anchor="middle" fill="#1E7043" font-size="11.4" font-weight="700">内网上传 .map 后立即清理</text>
+        <text x="760" y="204" text-anchor="middle" fill="#2d3142" font-size="10.2">rm dist/**/*.map 后再推公网 CDN</text>
+        <text x="760" y="222" text-anchor="middle" fill="#4f5d75" font-size="10">公网零源码暴露 · 内部排障丝滑</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    面试常问「<strong>如果让你自己设计一个轻量前端异常监控采集器，需要监听哪些事件、用什么接口上报？</strong>」下面这段 31 行实战代码把所有关键边界（尤其是<strong>资源加载失败不冒泡需走捕获阶段</strong>与<strong>跨域上报免预检</strong>）串在了一起：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> monitor-sdk-core.js — 三类前端异常采集、白屏采样与 sendBeacon 无阻塞上报</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-o2-sdk', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-o2-sdk"><code><span class="c-kw">export function</span> <span class="c-fn">initErrorMonitor</span>({ reportUrl, release }) {
+  <span class="c-kw">function</span> <span class="c-fn">send</span>(payload) {
+    <span class="c-kw">const</span> body = JSON.<span class="c-fn">stringify</span>({ ...payload, release, url: location.href, ts: Date.<span class="c-fn">now</span>() });
+    <span class="c-cm">// 优先用 navigator.sendBeacon + text/plain：既保证页面卸载时后台可靠发完，又避免跨域 application/json 触发 OPTIONS 预检</span>
+    <span class="c-kw">if</span> (navigator.sendBeacon) {
+      <span class="c-kw">const</span> blob = <span class="c-kw">new</span> <span class="c-fn">Blob</span>([body], { type: <span class="c-str">'text/plain;charset=UTF-8'</span> });
+      navigator.<span class="c-fn">sendBeacon</span>(reportUrl, blob);
+    } <span class="c-kw">else</span> {
+      <span class="c-fn">fetch</span>(reportUrl, { method: <span class="c-str">'POST'</span>, body, keepalive: <span class="c-kw">true</span> }).<span class="c-fn">catch</span>(() =&gt; {});
+    }
+  }
+
+  <span class="c-cm">// 1. 捕获阶段 (第 3 参数为 true) 监听：既能抓同步 JS 运行时错，又能抓 &lt;img&gt;/&lt;script&gt; 静态资源 404</span>
+  <span class="c-cm">//    原因：资源加载 error 事件不会向 window 冒泡，只写 window.onerror 抓不到资源加载失败</span>
+  window.<span class="c-fn">addEventListener</span>(<span class="c-str">'error'</span>, (e) =&gt; {
+    <span class="c-cm">// 同步 JS 报错时 e.target 为 window，需显式排除 window 后再读取资源节点地址</span>
+    <span class="c-kw">if</span> (e.target &amp;&amp; e.target !== window &amp;&amp; (e.target.src || e.target.href)) {
+      <span class="c-fn">send</span>({ type: <span class="c-str">'resource_error'</span>, resource: e.target.src || e.target.href, tag: e.target.tagName });
+    } <span class="c-kw">else</span> {
+      <span class="c-fn">send</span>({ type: <span class="c-str">'js_error'</span>, msg: e.message, file: e.filename, line: e.lineno, col: e.colno, stack: e.error?.stack });
+    }
+  }, <span class="c-kw">true</span>);
+
+  <span class="c-cm">// 2. 捕获未写 catch 的 Promise 异步拒绝（window.onerror 同样抓不到未处理的 Promise 异常）</span>
+  window.<span class="c-fn">addEventListener</span>(<span class="c-str">'unhandledrejection'</span>, (e) =&gt; {
+    <span class="c-fn">send</span>({ type: <span class="c-str">'promise_rejection'</span>, reason: String(e.reason?.stack || e.reason) });
+  });
+
+  <span class="c-cm">// 3. 白屏检测思路：页面 load 后利用 elementsFromPoint 在屏幕十字中心采样十几个坐标点，</span>
+  <span class="c-cm">//    若取回来的顶层元素全是 html / body / #app 空壳容器，则判定为疑似白屏并上报</span>
+}</code></pre>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>补充：框架内部渲染报错为什么还要单配一层？</strong>因为 React 的 <code>&lt;ErrorBoundary&gt;</code> 和 Vue 的 <code>app.config.errorHandler</code> 会在框架内部捕获组件渲染期的异常以展示降级兜底界面（捕获后默认不再抛到全局 <code>window.onerror</code>），所以监控 SDK 通常会同时接入框架提供的错误钩子并带上当前报错的组件树名称栈。此外，如果外链 CDN 脚本域名与主站不同源，<code>window.onerror</code> 默认只会拿到一句脱敏的 <code>"Script error."</code>（行列号全为 0），需要给 <code>&lt;script crossorigin="anonymous"&gt;</code> 加上跨域属性且 CDN 返回 <code>Access-Control-Allow-Origin</code> 才能拿到完整错误栈。
+  </p>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="perf-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 为什么前端监控上报在用户关闭标签页或跳出外站时，不能直接发普通的异步 <code>axios.post('/log')</code>，而要用 <code>navigator.sendBeacon</code>（或 <code>fetch(..., { keepalive: true })</code>）？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">当页面进入卸载（<code>visibilitychange: hidden</code> / <code>pagehide</code>）流程时，浏览器为了加速释放资源并立刻跳转新页面，会<strong>直接取消当前文档里尚未完成的常规异步 <code>XMLHttpRequest</code>（简称 <code>XHR</code>）/ <code>Fetch</code> 请求</strong>，导致最关键的跳出率、停留时长与崩溃前最后一条日志大面积丢失。而 <code>navigator.sendBeacon</code> 会把数据移交给浏览器底层网络进程排队异步发送，脱离了当前页面销毁的生命周期，既不拖慢用户跳转，又能保证数据可靠送达。</p>
+    </div>
+  </details>
+</div>

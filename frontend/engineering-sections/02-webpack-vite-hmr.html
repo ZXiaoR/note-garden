@@ -1,0 +1,167 @@
+<!-- ====================================================================
+     PART 02: 构建双路线与热更新：Webpack 全量打包 vs Vite 按需编译、Loader/Plugin 与 HMR
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="bundlers">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">构建双路线与热更新：Webpack 全量打包 vs Vite 按需编译、Loader/Plugin 与 HMR 保态</span>
+  <span class="plop-tag tomato">BUNDLE VS NATIVE ESM × LOADER/PLUGIN × HMR</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>说清 Webpack 与 Vite 在本地开发态的架构分叉与复杂度差异，解释 Vite 依赖预构建到底解决了哪两个硬伤以及 Vite 在什么场景下也会变慢，用三句话分清 Loader 与 Plugin，并串通「改一行代码不刷新浏览器也能保住弹窗表单状态」的模块热替换（HMR）完整通信链路。
+</div>
+
+<!-- 02.1 · Webpack vs Vite 开发态与生产态路线 -->
+<div class="wb-card" id="webpack-vs-vite" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 02.1 · 开发态构建路线对比：Webpack 全量预打包与 Vite 原生 ESM 按需编译</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 02.1 Vite 冷启动加速原理、深层瀑布流短板与生产打包必要性</h3>
+
+  <p>
+    <strong>痛点起源：</strong>当后台项目积累到 300 个路由页面、3000 个组件文件时，基于传统打包思路的 Webpack 本地敲下 <code>npm run dev</code> 往往要等三四十秒才能打开网页——哪怕当天只想调整登录页上那一个按钮的颜色。根源在于两代工具对「<strong>开发服务器何时编译代码</strong>」的路线完全不同：
+  </p>
+
+  <!-- Webpack Bundle-based vs Vite Native-ESM 架构对比图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 312" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="wv-title wv-desc">
+        <title id="wv-title">Webpack 全量预打包开发服务器与 Vite 原生 ESM 按需编译开发服务器对比图</title>
+        <desc id="wv-desc">左半区展示 Webpack 必须先从入口遍历编译全部路由与组件生成内存 Bundle 后才能就绪服务；右半区展示 Vite 用 esbuild 预构建第三方依赖后毫秒级启动 HTTP 服务，仅在浏览器访问当前路由发起模块请求时按需编译对应文件。</desc>
+        <defs>
+          <marker id="wv-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="wv-arrow-green" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1E7043"/>
+          </marker>
+        </defs>
+
+        <!-- Zones -->
+        <rect x="20" y="24" width="424" height="264" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.24)" stroke-width="1.3"/>
+        <rect x="36" y="16" width="296" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="184" y="28" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">ROUTE A · WEBPACK DEV（全量预打包后再启动服务）</text>
+
+        <rect x="468" y="24" width="432" height="264" rx="8" fill="rgba(30,112,67,0.03)" stroke="#1E7043" stroke-width="1.4" stroke-dasharray="5,4"/>
+        <rect x="484" y="16" width="296" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="632" y="28" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">ROUTE B · VITE DEV（先启动服务，按请求即时编译）</text>
+
+        <!-- Connectors -->
+        <line x1="232" y1="104" x2="232" y2="132" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#wv-arrow)"/>
+        <line x1="232" y1="196" x2="232" y2="224" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#wv-arrow)"/>
+
+        <line x1="684" y1="104" x2="684" y2="132" stroke="#1E7043" stroke-width="1.7" marker-end="url(#wv-arrow-green)"/>
+        <line x1="684" y1="196" x2="684" y2="224" stroke="#1E7043" stroke-width="1.7" marker-end="url(#wv-arrow-green)"/>
+
+        <!-- Left Nodes -->
+        <rect x="40" y="50" width="384" height="54" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="232" y="73" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">① 从 Entry 入口递归抓取全项目 3000 个模块</text>
+        <text x="232" y="92" text-anchor="middle" fill="#bf4520" font-size="10.4" font-weight="700">哪怕没访问的 299 个路由也要先转译打包一遍</text>
+
+        <rect x="40" y="132" width="384" height="64" rx="6" fill="#FFF6E5" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="232" y="157" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">② 在内存中拼装出完整 Bundle 产物</text>
+        <text x="232" y="178" text-anchor="middle" fill="#4f5d75" font-size="10.4">启动耗时复杂度 = O(全项目总模块数)</text>
+
+        <rect x="40" y="224" width="384" height="46" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="232" y="252" text-anchor="middle" fill="#2d3142" font-size="11.8" font-weight="700">③ Dev Server 就绪 → 浏览器首屏请求现成包较快</text>
+
+        <!-- Right Nodes -->
+        <rect x="484" y="50" width="400" height="54" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="684" y="73" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">① esbuild（Go 语言编写）极速预构建 node_modules</text>
+        <text x="684" y="92" text-anchor="middle" fill="#4f5d75" font-size="10.4">CJS 转 ESM + 把数百个零散子文件合并为单文件并缓存</text>
+
+        <rect x="484" y="132" width="400" height="64" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="2"/>
+        <text x="684" y="157" text-anchor="middle" fill="#1E7043" font-size="11.6" font-weight="700">② 毫秒级启动服务，按需响应 &lt;script type="module"&gt;</text>
+        <text x="684" y="178" text-anchor="middle" fill="#2d3142" font-size="10.4">访问登录页只发 GET /src/Login.tsx → 拦截即时编译返回</text>
+
+        <rect x="484" y="224" width="400" height="46" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="1.6"/>
+        <text x="684" y="252" text-anchor="middle" fill="#bf4520" font-size="11.4" font-weight="700">③ 代价：首次打开超多组件的复杂页会有数百个请求瀑布流</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股三连问（讲清收益与工程边界）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>1. Vite 启动前的「依赖预构建（Dependency Pre-Bundling）」到底干了哪两件事？为什么不能省？</strong>
+        <br>① <strong>兼容转换模块格式</strong>：浏览器原生 <code>import</code> 只认识 ESM，不认识 <code>react</code> 等老牌包的 CommonJS 或通用模块定义（<code>UMD</code>，Universal Module Definition）格式，必须先用 Go 语言写的 <code>esbuild</code>（比纯 JS 打包器快 10～100 倍）统一转成标准 ESM 缓存在 <code>node_modules/.vite</code> 下；
+        <br>② <strong>合并海量细碎请求</strong>：像 <code>lodash-es</code> 内部拆成了 600 多个小文件，如果直接让浏览器裸加载一句 <code>import { debounce } from 'lodash-es'</code>，浏览器瞬间会并发发出 600 多个 HTTP 请求拖慢本地开发标签页。预构建把它提前合并成 1 个单文件，消除第三方库请求风暴。</li>
+      <li><strong>2. 面试反问：「Vite 在本地开发真的永远比 Webpack 快吗？遇到过 Vite 慢的情况吗？」</strong>
+        <br>Vite 快在「敲命令启动服务的那一刻」，但<strong>首次在浏览器打开重型路由页面时可能出现明显的白屏停顿</strong>：① 业务源码自身是不打包的，如果首页引了桶文件或嵌套了三四百个组件，浏览器要等上一层 JS 下载解析完才知道下一层还要发什么请求（深层网络请求瀑布流）；② 若懒加载路由里突然遇到一个首屏没扫出来的新第三方依赖，Vite 会在运行中途临时补做一次预构建并<strong>触发整页刷新（Full-page reload）</strong>。实战修法是在 <code>vite.config.ts</code> 的 <code>optimizeDeps.include</code> 里提前把这些深藏依赖显式列进去，并用 <code>server.warmup</code> 预热高频入口文件。</li>
+      <li><strong>3. 为什么 Vite 本地用 <code>esbuild</code>，生产打包（<code>vite build</code>）却换成了 Rollup（以及新一代 Rust 引擎 Rolldown）？</strong>
+        <br>因为早期 <code>esbuild</code> 虽然转译飞快，但在复杂的<strong>代码分割（Code Splitting）自定义控制与 CSS 拆分处理</strong>上不够精细灵活，容易导致跨分包重复代码；而 Rollup 拥有成熟的 ESM 摇树与细粒度 <code>manualChunks</code> 分包插件生态。不过两套引擎并存也带来了「开发与生产行为微小不一致」的隐患，因此 Vite 团队推出了用 Rust 重写且兼容 Rollup 插件接口的 <strong>Rolldown</strong>（Vite 新一代统一底层），目标是用一个原生高速引擎同时统管开发预构建与生产打包。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 02.2 · 构建核心概念：Loader vs Plugin（点到即止，重在实战分工） -->
+<div class="wb-card" id="loader-vs-plugin" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 02.2 · 构建管线分工：五步编译主干与 Loader（单文件翻译器）vs Plugin（全流程扩展器）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 02.2 Webpack 构建五阶段主干与 Loader / Plugin 职责分工</h3>
+
+  <p>
+    不论是维护公司存量 Webpack 项目，还是迁移到兼容 Webpack 配置的高性能 Rust 打包器 <strong>Rspack</strong>，核心流程都可以浓缩成五个阶段：<strong>① 初始化配置与插件挂载 → ② 从 <code>entry</code> 出发调用 <code>Loader</code> 把各种异构文件翻译成标准 JS 模块并解析抽象语法树（<code>AST</code>，Abstract Syntax Tree）找出依赖 → ③ 递归建好整张模块依赖图（Module Graph） → ④ 按入口与动态导入拆分成代码块（Chunk）并做摇树压缩 → ⑤ 输出最终静态文件（Assets）落盘</strong>。
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">维度</th>
+          <th style="width:40%">Loader（模块加载转换器）</th>
+          <th style="width:40%">Plugin（构建生命周期插件）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>本质与签名</strong></td>
+          <td>本质是一个<strong>转换函数 <code>source =&gt; newSource</code></strong>，只专注「怎么把单个非 JS 文件（如 <code>.less / .vue / .svg</code>）翻译成打包器读得懂的 JS 模块」。</td>
+          <td>本质是一个<strong>带有 <code>apply(compiler)</code> 方法的类或对象</strong>，通过 Tapable 事件流钩子订阅整个构建生命周期各阶段节点。</td>
+        </tr>
+        <tr>
+          <td><strong>执行顺序注意事项</strong></td>
+          <td>同一个规则数组里<strong>从右往左（从下往上）链式管道执行</strong>。例如 <code>['style-loader', 'css-loader', 'less-loader']</code>：必须先由最右边的 <code>less-loader</code> 把 Less 编译成 CSS，再由 <code>css-loader</code> 解析里面的 <code>@import</code> 和 <code>url()</code>，最后由 <code>style-loader</code> 生成挂载 <code>&lt;style&gt;</code> 标签的 JS 代码（生产环境通常把最左边换成 <code>MiniCssExtractPlugin.loader</code> 抽成独立 <code>.css</code> 文件以支持并行下载与缓存）。</td>
+          <td>按插件监听的生命周期钩子触发顺序执行，能做单文件翻译之外的一切全局工作：如自动把生成的带哈希 JS 塞进 HTML（<code>HtmlWebpackPlugin</code>）、注入环境变量（<code>DefinePlugin</code>）、打包完成后自动把 SourceMap 上传监控平台并删除本地 <code>.map</code> 文件（手写模板详见 <a href="#handwritten-appendix">07.2 附录</a>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 02.3 · HMR（模块热替换）保态更新原理 -->
+<div class="wb-card" id="hmr-mechanism" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 02.3 · 模块热替换（HMR）：WebSocket 变更推送、accept 接收边界与组件状态保留</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 02.3 HMR（Hot Module Replacement）从保存代码到局部换血的五步闭环</h3>
+
+  <p>
+    假设正在调试一个五步分步弹窗表单，填到第 4 步时发现按钮边距需要微调。如果开发服务器直接调用 <code>location.reload()</code> 整页刷新，弹窗会关闭，前 3 步表单数据全部清空。<strong>模块热替换（<code>HMR</code>，Hot Module Replacement）</strong>的作用就是在运行期「只替换修改过的模块，同时保留页面其余内存状态」：
+  </p>
+
+  <ol style="margin:8px 0 12px;">
+    <li><strong>文件监听与增量重编：</strong>开发服务器通过操作系统文件监听捕获到 <code>Step4Form.tsx</code> 保存变更，立即只重新编译这一个模块（Vite 中耗时与总项目大小无关，始终是毫秒级 <code>O(1)</code>）。</li>
+    <li><strong>WebSocket 双向通道推送通知：</strong>服务器启动时已在客户端网页里注入了一段轻量 HMR 客户端运行时，双方维持着一条长驻 <code>WebSocket</code> 连接。编译完成后，服务端向客户端发送一条 JSON 消息，告知 <code>Step4Form.tsx</code> 已变更及最新时间戳（如 <code>t=1709821</code>）。</li>
+    <li><strong>顺着导入链向上寻找「热更新接收边界（HMR Boundary）」：</strong>普通工具函数没有声明热替换逻辑时无法原地自替换——服务端会沿着模块依赖图往上冒泡，直到碰到一个调用了 <code>import.meta.hot.accept()</code>（Vite）或 <code>module.hot.accept()</code>（Webpack）的模块作为安全替换边界。日常开发中无需手写这句代码，是因为 <code>@vitejs/plugin-react</code>（底层接入 <strong>React Fast Refresh</strong>）和 <code>@vitejs/plugin-vue</code> 在编译每个组件文件时<strong>自动在产物尾部注入了接收代码</strong>。</li>
+    <li><strong>拉取新模块并保态重渲染：</strong>浏览器 HMR 客户端发起请求拉取带新时间戳的模块 <code>/src/Step4Form.tsx?import&amp;t=1709821</code>（绕过浏览器缓存），执行新模块代码，并通知 React Fast Refresh 或 Vue 运行时仅用新渲染函数重绘该组件——只要未改动 Hooks 的调用顺序或初始签名，组件挂在 Fiber 或实例上的 <code>state</code> 就会原样保留。</li>
+    <li><strong>兜底降级（触发整页刷新的边界）：</strong>如果修改的是入口文件 <code>main.ts</code>，或整条导入链向上走到根节点都没有任何模块声明 <code>accept</code> 的纯常量配置文件，HMR 无法安全局部替换，客户端便会自动降级执行 <code>window.location.reload()</code> 整页刷新以保证状态一致。</li>
+  </ol>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="bundlers-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小林在一个 React + Vite 组件文件里，除了默认导出组件 <code>export default OrderModal</code> 之外，还顺手在同一个文件里导出了一个给外部普通工具函数调用的常量 <code>export const MAX_LIMIT = 50</code>。结果他每次改组件 JSX 时，弹窗里的表单状态全被清空重置了，为什么？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">因为 <strong>React Fast Refresh 判定安全热替换边界有一条严格约束</strong>：一个文件只有当它<strong>仅导出 React 组件</strong>时，插件才敢把它自身标为自接收边界并保留内部 Hooks 状态。一旦该文件混杂导出了被非 React 组件引用的普通变量或工具函数，插件无法保证下游非组件模块拿到新常量后的副作用安全，就会沿着依赖链继续往上冒泡甚至触发整页重载重置。把 <code>MAX_LIMIT</code> 单独拆到 <code>constants.ts</code> 文件里，组件的无损保态热更新就立刻恢复了。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 面试官问：「公司有一个维护了 5 年的巨型 Webpack 4 老项目，构建一次要 3 分钟，直接切 Vite 改动太大（用了很多 require 和自定义 Webpack 插件），有什么低成本立竿见影的迁移方案？」</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">分两步最稳妥：① 短期低改动：升级 Webpack 5 开启内置磁盘持久化缓存 <code>cache: { type: 'filesystem' }</code>，并把耗时的 <code>babel-loader</code> 替换为 Rust 编写的 <code>swc-loader</code>；② 中期平滑演进：评估切换至字节开源的 <strong>Rspack / Rsbuild</strong>——它用 Rust 重写了打包内核，原生兼容绝大多数 Webpack 配置语法、CommonJS 动态加载与生态 Loader/Plugin，往往无需重写业务代码就能把冷启动与生产构建从几分钟压回十秒以内。</p>
+    </div>
+  </details>
+</div>

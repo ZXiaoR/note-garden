@@ -1,0 +1,387 @@
+<!-- ====================================================================
+     PART 01: React 渲染与调度模型（R1–R4）
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="react-render">
+  <span class="wb-sec-num">01</span>
+  <span class="wb-sec-title">React 渲染与调度模型（R1–R4）：启发式 Diff、Fiber 时间切片、引用稳定与不可变数据</span>
+  <span class="plop-tag tomato">VDOM DIFF × FIBER × MEMO × IMMUTABILITY</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>顺着「每次更新都要重跑函数」这一条起点，一口气推导虚拟 DOM 降维到 <code>O(n)</code> 的三个前提假设与 <code>key</code> 错位根因、Fiber 架构把递归改成单链表并引入 <code>MessageChannel</code> 时间切片的原因、<code>React.memo / useMemo / useCallback / React Compiler</code> 的真实分工，以及不可变数据与 Immer 的底层逻辑。
+</div>
+
+<!-- R1 · 不知道哪里变 → 只能比对 -->
+<div class="wb-card" id="r1-vdom-diff" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> R1 · 不知道哪里变 → 只能比对：虚拟 DOM 三个启发式假设、Diff 复杂度与 key 的真实作用</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 01.1 R1：虚拟 DOM 的存在价值、O(n) 三大启发式假设与列表 key 机制</h3>
+
+  <p>
+    <strong>特点与问题：</strong>在 React 里调用状态更新后，组件函数会重新执行并返回一棵描述界面结构的普通 JavaScript 对象树——也就是<strong>虚拟文档对象模型（<code>VDOM</code>，Virtual DOM）</strong>。因为框架事先不知道具体哪个文本或属性变了，只能拿新树和上一帧的旧树做比对（<code>Diff</code>）。但在计算机科学中，求任意两棵树的最小编辑距离，通用算法的时间复杂度高达 <code>O(n<sup>3</sup>)</code>（还包含寻找最优节点配对的开销）。如果页面有 1000 个节点，一次更新就要做十亿量级的运算，浏览器根本跑不动。
+  </p>
+
+  <p>
+    <strong>框架解法：</strong>React 放弃了数学上的「跨层级全局最优解」，结合真实业务界面的变化规律，立下了<strong>三个工程启发式假设（Heuristic Assumptions）</strong>，直接把单遍比对复杂度压到了线性的 <code>O(n)</code>：
+  </p>
+
+  <div class="wb-grid-3" style="margin:12px 0;">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
+      <span class="plop-tag mint" style="margin-bottom:6px;">假设一 · 只同层比较</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink); margin-bottom:5px;">不跨层级追踪节点移动</div>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        真实网页很少把一个弹窗从侧边栏挪到页脚。React 只在同一层级的兄弟节点之间做比对；如果节点真的跨层级移动了，就直接销毁旧子树、在目标层新建子树。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
+      <span class="plop-tag periwinkle" style="margin-bottom:6px;">假设二 · 类型不同直接重建</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink); margin-bottom:5px;">标签或组件变了不深挖内部</div>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        如果节点类型从 <code>&lt;div&gt;</code> 变成 <code>&lt;section&gt;</code>，或从 <code>&lt;OrderCard&gt;</code> 变成 <code>&lt;EmptyState&gt;</code>，React 不再去比对它们的后代，直接卸载旧组件整棵子树并挂载新子树。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:13px;">
+      <span class="plop-tag tomato" style="margin-bottom:6px;">假设三 · 用 key 识别身份</span>
+      <div style="font-weight:900; font-size:14.2px; color:var(--plop-ink); margin-bottom:5px;">同层列表靠唯一标记认人</div>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        同一层有多个相同类型的列表项时，开发者提供稳定的 <code>key</code>（如订单号 <code>order.id</code>），告诉 React「哪两个节点在新旧两帧里其实是同一个实体」。
+      </p>
+    </div>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（R1）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>虚拟 DOM 一定比直接操作原生 DOM 快吗？</strong>不一定，甚至在极致手写单点更新时更慢——因为虚拟 DOM 多了一层 JS 对象创建与比对开销，最终还是要调原生 DOM 接口。它真正买到的是两点：① <strong>声明式开发体验与性能下限保障</strong>（随便改状态也不会整页 <code>innerHTML</code> 推倒重来）；② <strong>跨平台宿主抽象</strong>（同一套组件模型可渲染到原生移动端 React Native、Canvas 或服务端 HTML 字符串）。</li>
+      <li><strong>React 同层列表 Diff 是怎么跑的？</strong>采用两轮遍历：第一轮从左往右逐个对比新旧同位置节点，<code>key</code> 与 <code>type</code> 都相同就复用并继续，一旦遇到 <code>key</code> 不同就跳出第一轮；第二轮把剩余旧节点放进以 <code>key</code> 为键的 <code>Map</code> 中，遍历剩余新节点去查表复用，并通过记录「已访问旧节点在原列表中的最大下标 <code>lastPlacedIndex</code>」判断节点是否需要向右移动。</li>
+      <li><strong>为什么列表渲染通常不能用数组下标 <code>index</code> 当 <code>key</code>？</strong>一旦在列表<strong>头部或中间插入、删除、排序或筛选</strong>，后面的元素下标会集体顺延。比如原列表 <code>[A(key=0), B(key=1)]</code> 头部插入 <code>X</code> 变成 <code>[X(key=0), A(key=1), B(key=2)]</code>：React 看到 <code>key=0</code> 还在，就会把原本属于 <code>A</code> 的组件实例和内部非受控 DOM（如输入框已敲入的文字、复选框勾选态、子组件 <code>useState</code>）张冠李戴地留给新来的 <code>X</code>，同时把后面每一项的文本全改一遍。<strong>例外边界：</strong>只有当列表是纯静态展示、不含任何内部状态或表单输入，且绝不会发生增删重排时，用 <code>index</code> 才不会引发错位问题，但工程习惯上仍优先使用业务唯一 ID。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- R2 · 重跑整棵子树工作量大 → 卡主线程 -->
+<div class="wb-card" id="r2-fiber" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> R2 · 重跑子树工作量大 → 卡主线程：Fiber 单链表、双缓冲两阶段、时间切片与并发渲染</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-clock"></use></svg> 01.2 R2：Fiber 单链表架构、双缓冲两阶段与时间切片并发调度</h3>
+
+  <p>
+    <strong>特点与问题：</strong>就算单次树比对降到了 <code>O(n)</code>，大型应用一棵组件树动辄有几千个节点。在 React 15 的栈调和器（Stack Reconciler）中，比对过程是<strong>基于函数调用栈的同步递归</strong>——一旦开始就停不下来，直到整棵子树算完才能交还浏览器主线程。而在浏览器里，JavaScript 执行与页面布局、绘制共用同一条主线程（详见 <a href="../browser/index.html#event-loop">《浏览器篇 · 04 异步调度》</a>）。按 60 帧每秒（<code>FPS</code>，Frames Per Second）计算，一帧只有约 <code>16.6ms</code>；如果一次递归重跑耗时 <code>80ms</code>，用户此时在输入框打字或滚动页面就会明显掉帧卡顿。
+  </p>
+
+  <p>
+    <strong>框架解法：</strong>React 把原本靠引擎调用栈维护的「树递归」，改造成了在堆内存里自己维护指针的<strong>Fiber 单链表树</strong>，并拆分为「可中断的内存计算（<code>Render</code>）」与「不可中断的真实提交（<code>Commit</code>）」两个阶段：
+  </p>
+
+  <!-- Fiber 时间切片与双缓冲指针切换架构图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 516" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="fiber-arch-title fiber-arch-desc">
+        <title id="fiber-arch-title">React Fiber 主线程时间切片与内存双缓冲指针切换全视图</title>
+        <desc id="fiber-arch-desc">上半区按主线程时间轴展示约 5ms 时间片推进链表、shouldYield 暂停让出主线程给浏览器响应输入与绘制、MessageChannel 唤醒后从游标续算，以及最后同步不可中断的 Commit；下半区按内存结构展示 FiberRootNode 的 root.current 指针在准备期指向 current 旧树，后台构建带 flags 的 workInProgress 草稿树并通过 alternate 复用节点，就绪后同步把变更打入唯一真实 DOM 树并切换 root.current 指针。</desc>
+        <defs>
+          <marker id="fb-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+          </marker>
+          <marker id="fb-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="fb-arrow-blue" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- ==================== 1. Zone Containers ==================== -->
+        <rect x="20" y="24" width="880" height="176" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <rect x="36" y="16" width="432" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="252" y="28" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700" letter-spacing="0.05em">VIEW 1 · 主线程时间轴视角（有空推进链表 · 到点暂停让位 · 算完同步提交）</text>
+
+        <rect x="20" y="224" width="880" height="272" rx="8" fill="rgba(46,90,168,0.03)" stroke="#2e5aa8" stroke-width="1.3"/>
+        <rect x="36" y="216" width="464" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="268" y="228" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700" letter-spacing="0.05em">VIEW 2 · 内存双缓冲与指针切换视角（两棵内存 Fiber 树 + 一棵唯一真实 DOM 树）</text>
+
+        <!-- ==================== 2. Connectors (drawn BEFORE boxes) ==================== -->
+        <!-- Band 1 Timeline connectors -->
+        <line x1="224" y1="100" x2="244" y2="100" stroke="#bf4520" stroke-width="1.8" marker-end="url(#fb-arrow-coral)"/>
+        <line x1="440" y1="100" x2="460" y2="100" stroke="#bf4520" stroke-width="1.8" marker-end="url(#fb-arrow-coral)"/>
+        <line x1="656" y1="100" x2="676" y2="100" stroke="#2e5aa8" stroke-width="1.8" marker-end="url(#fb-arrow-blue)"/>
+
+        <!-- Main thread time axis -->
+        <line x1="36" y1="168" x2="884" y2="168" stroke="#4f5d75" stroke-width="1.4" marker-end="url(#fb-arrow)"/>
+        <text x="130" y="186" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">t0：开启 Render 切片</text>
+        <text x="342" y="186" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.2" font-weight="700">shouldYield() 为真 → 记下游标暂停</text>
+        <text x="558" y="186" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">MessageChannel 唤醒 → 顺着游标续算</text>
+        <text x="782" y="186" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="9.2" font-weight="700">草稿就绪 → 同步一口气提交</text>
+
+        <!-- Band 2 Connectors: FiberRootNode -> current & workInProgress -->
+        <path d="M 240,292 V 316 Q 240,324 232,324 H 156 Q 148,324 148,332 V 348" fill="none" stroke="#2d3142" stroke-width="1.6" marker-end="url(#fb-arrow)"/>
+        <rect x="140" y="300" width="92" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="186" y="312" text-anchor="middle" fill="#4f5d75" font-size="9.5" font-weight="700">准备期指向旧树</text>
+
+        <path d="M 368,292 V 316 Q 368,324 376,324 H 456 Q 464,324 464,332 V 348" fill="none" stroke="#bf4520" stroke-width="2" stroke-dasharray="5,3" marker-end="url(#fb-arrow-coral)"/>
+        <rect x="376" y="300" width="136" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="444" y="312" text-anchor="middle" fill="#bf4520" font-size="9.5" font-weight="700">② Commit 切向新树</text>
+
+        <!-- Col 1 <-> Col 2 alternate -->
+        <line x1="264" y1="416" x2="340" y2="416" stroke="#2e5aa8" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#fb-arrow-blue)"/>
+        <rect x="268" y="392" width="68" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="302" y="404" text-anchor="middle" fill="#2e5aa8" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">alternate</text>
+        <text x="302" y="434" text-anchor="middle" fill="#5a6580" font-size="9.2">双向复用节点</text>
+
+        <!-- Col 2 -> Col 3 Commit DOM patch -->
+        <line x1="584" y1="416" x2="672" y2="416" stroke="#2e5aa8" stroke-width="2" marker-end="url(#fb-arrow-blue)"/>
+        <rect x="588" y="392" width="80" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="628" y="404" text-anchor="middle" fill="#2e5aa8" font-size="9.2" font-weight="700">① 同步打补丁</text>
+        <text x="628" y="434" text-anchor="middle" fill="#5a6580" font-size="9.2">仅改差异节点</text>
+
+        <!-- ==================== 3. Band 1 Timeline Nodes ==================== -->
+        <!-- Slice 1 -->
+        <rect x="36" y="52" width="188" height="96" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="130" y="75" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">切片 1 · 推进链表 (~5ms)</text>
+        <text x="130" y="96" text-anchor="middle" fill="#4f5d75" font-size="10.6">算完 App → Header</text>
+        <text x="130" y="115" text-anchor="middle" fill="#4f5d75" font-size="10.6">到点停在 List 节点</text>
+        <text x="130" y="135" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.2" font-weight="700">workInProgress = List</text>
+
+        <!-- Yield to Browser -->
+        <rect x="244" y="52" width="196" height="96" rx="6" fill="#FFF6E5" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="342" y="75" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">暂停让位（浏览器接管）</text>
+        <text x="342" y="96" text-anchor="middle" fill="#4f5d75" font-size="10.6">优先响应输入与 60fps 绘制</text>
+        <text x="342" y="115" text-anchor="middle" fill="#4f5d75" font-size="10.6">屏幕仍显示旧帧，无半途花屏</text>
+        <text x="342" y="135" text-anchor="middle" fill="#bf4520" font-size="9.6" font-weight="700">高优更新插队可丢弃草稿重算</text>
+
+        <!-- Slice 2 -->
+        <rect x="460" y="52" width="196" height="96" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="558" y="75" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">切片 2 · 游标续算 (~5ms)</text>
+        <text x="558" y="96" text-anchor="middle" fill="#4f5d75" font-size="10.6">从 List 接着算 Item → Footer</text>
+        <text x="558" y="115" text-anchor="middle" fill="#4f5d75" font-size="10.6">整棵草稿树构建完毕</text>
+        <text x="558" y="135" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">workInProgress === null</text>
+
+        <!-- Commit -->
+        <rect x="676" y="52" width="212" height="96" rx="6" fill="#EEF3FF" stroke="#2e5aa8" stroke-width="1.8"/>
+        <text x="782" y="75" text-anchor="middle" fill="#2e5aa8" font-size="12" font-weight="700">Commit 阶段（同步不中断）</text>
+        <text x="782" y="96" text-anchor="middle" fill="#2d3142" font-size="10.6">① 遍历 flags 批量改真实 DOM</text>
+        <text x="782" y="115" text-anchor="middle" fill="#2d3142" font-size="10.6">② root.current 指针切向新树</text>
+        <text x="782" y="135" text-anchor="middle" fill="#1E7043" font-size="9.2" font-weight="700">绘制前 LayoutEffect · 绘制后 Effect</text>
+
+        <!-- ==================== 4. Band 2 Double-Buffering Nodes ==================== -->
+        <!-- FiberRootNode -->
+        <rect x="180" y="244" width="248" height="48" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.8"/>
+        <text x="304" y="265" text-anchor="middle" fill="#2d3142" font-size="12.2" font-weight="700">FiberRootNode（全局根容器）</text>
+        <text x="304" y="283" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700">唯一入口指针：root.current</text>
+
+        <!-- Col 1: current Fiber Tree -->
+        <rect x="40" y="348" width="224" height="136" rx="8" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="152" y="368" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">current 树（内存旧帧）</text>
+        <text x="152" y="385" text-anchor="middle" fill="#4f5d75" font-size="10.2">暂停期间用户看到并交互的版本</text>
+
+        <!-- Mini Fiber Linked List inside Col 1 (connectors before mini-boxes, 60px gap for sibling) -->
+        <line x1="104" y1="422" x2="104" y2="448" stroke="#bf4520" stroke-width="1.4" marker-end="url(#fb-arrow-coral)"/>
+        <text x="122" y="438" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8" font-weight="700">child</text>
+        <line x1="80" y1="448" x2="80" y2="422" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="3,2" marker-end="url(#fb-arrow)"/>
+        <text x="64" y="438" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="7.6">return</text>
+        <line x1="120" y1="460" x2="180" y2="460" stroke="#bf4520" stroke-width="1.4" marker-end="url(#fb-arrow-coral)"/>
+        <text x="150" y="451" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8" font-weight="700">sibling</text>
+
+        <rect x="56" y="396" width="64" height="26" rx="4" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="88" y="413" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10" font-weight="700">App</text>
+        <rect x="56" y="448" width="64" height="26" rx="4" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="88" y="465" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10" font-weight="700">List</text>
+        <rect x="180" y="448" width="68" height="26" rx="4" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.3"/>
+        <text x="214" y="465" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10" font-weight="700">Footer</text>
+
+        <!-- Col 2: workInProgress Draft Fiber Tree (Single Coral Focal Card) -->
+        <rect x="340" y="348" width="244" height="136" rx="8" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="462" y="368" text-anchor="middle" fill="#bf4520" font-size="12" font-weight="700">workInProgress 树（内存草稿）</text>
+        <text x="462" y="385" text-anchor="middle" fill="#2d3142" font-size="10.2">后台分段计算，中途不改真实 DOM</text>
+        <rect x="352" y="396" width="220" height="34" rx="5" fill="#FFFDF7" stroke="#bf4520" stroke-width="1.3"/>
+        <text x="462" y="417" text-anchor="middle" fill="#bf4520" font-size="10.4" font-weight="700">有变更节点打上 Placement / Update</text>
+        <rect x="352" y="438" width="220" height="34" rx="5" fill="#FFFDF7" stroke="#2d3142" stroke-width="1.2"/>
+        <text x="462" y="459" text-anchor="middle" fill="#2d3142" font-size="10.2">指针切完即转正，旧树留给下帧复用</text>
+
+        <!-- Col 3: Single Real DOM Tree -->
+        <rect x="672" y="348" width="212" height="136" rx="8" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.7"/>
+        <text x="778" y="368" text-anchor="middle" fill="#1E7043" font-size="12" font-weight="700">真实 DOM 树（页面仅此一棵）</text>
+        <text x="778" y="385" text-anchor="middle" fill="#4f5d75" font-size="10.2">浏览器里不会同时维护两套 DOM</text>
+        <rect x="686" y="396" width="184" height="34" rx="5" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.2"/>
+        <text x="778" y="417" text-anchor="middle" fill="#2d3142" font-size="10.4" font-weight="700">Commit 期一口气打入差异补丁</text>
+        <rect x="686" y="438" width="184" height="34" rx="5" fill="#FFFFFF" stroke="#1E7043" stroke-width="1.2"/>
+        <text x="778" y="459" text-anchor="middle" fill="#1E7043" font-size="10.2" font-weight="700">同一帧原子上屏，零半成品撕裂</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    把每个 Fiber 节点看成「既保存组件状态，又记录待办工作」的单链表节点后，主循环就变成了一个极简的 <code>while (workInProgress !== null &amp;&amp; !shouldYield())</code>：每处理完一个节点，就看一眼当前时间片（默认约 <code>5ms</code>）用完了没有；用完了就把指针停在当前节点上，先让浏览器去响应用户的点击和绘制，下一轮事件循环回来顺着 <code>child / sibling / return</code> 指针接着往下走。
+  </p>
+
+  <div class="plop-callout info" style="margin:12px 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（R2）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>Render 与 Commit 两个阶段哪个可中断，为什么？</strong>只有 <strong>Render（调和）阶段</strong>在开启并发特性时可以暂停、恢复甚至被更高优先级的更新废弃重算，因为这阶段全程在内存的 <code>workInProgress</code> 树上打补丁标记（双缓冲机制），屏幕上的真实 DOM 纹丝不动；而 <strong>Commit（提交）阶段</strong>把变更真正写进 DOM，必须<strong>同步一口气跑完</strong>，否则页面会出现上半截是新数据、下半截是旧数据的视觉撕裂（UI Tearing）。</li>
+      <li><strong>为什么 React Scheduler 不用浏览器自带的 <code>requestIdleCallback</code>？</strong>主要有三点原因：① 历史兼容性欠佳（尤其早期 Safari 不支持）；② 触发频率太低且不稳定（受浏览器内部空闲判定影响，在繁忙或切后台时可能降到每秒 20 次即 <code>50ms</code> 甚至暂停，达不到流畅交互要求）；③ 缺乏精细的多级优先级抢占能力。因此 React 自己实现了 <code>scheduler</code> 包，优先用 <strong><code>MessageChannel</code></strong> 派发宏任务（没有 <code>setTimeout(fn, 0)</code> 嵌套超过 5 层后被浏览器强制钳制到 <code>4ms</code> 的延迟损耗；不支持时才降级 <code>setTimeout</code>），配合二进制位掩码 <strong>Lanes 模型</strong>管理不同紧急程度的更新赛道。</li>
+      <li><strong>并发渲染下的 <code>useTransition</code>、<code>useDeferredValue</code> 与 <code>Suspense</code> 怎么区分？</strong>注意 React 18+ 并非所有 <code>setState</code> 默认都走时间切片——普通点击更新依然是高优同步赛道；只有当你用并发应用程序接口（<code>API</code>，Application Programming Interface）显式标出「这件事不急」时，并发可中断调度才会介入：
+        <br>• <code>useTransition</code>：当你<strong>手里有修改状态的 <code>setState</code></strong> 时使用，如输入框打字同步改搜索词，同时用 <code>startTransition(() =&gt; setFilterQuery(val))</code> 把底下几千条结果的筛选标为低优过渡更新，并返回 <code>isPending</code> 提示加载中；
+        <br>• <code>useDeferredValue(value)</code>：当你<strong>拿不到 <code>setState</code>、只从父组件接了一个 <code>props</code> 值</strong>时使用，让派生的慢图表组件消费「延迟一拍跟上」的旧值副本，不挡住上游输入；
+        <br>• <code>Suspense</code>：声明式异步边界——当子组件在渲染期间读取未就绪的数据或懒加载代码包（<code>React.lazy</code>）并抛出 Promise（或调用 React 19 的 <code>use(promise)</code>）时，向上捕获并先展示 <code>fallback</code> 骨架屏，等 Promise 完成后再恢复子树渲染。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- R3 · 每帧重建对象和函数 → 引用变了，子组件无效重渲染 -->
+<div class="wb-card" id="r3-memo" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> R3 · 每帧重建对象与函数 → 引用变化：memo / useMemo / useCallback 分工与 React Compiler</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 01.3 R3：引用稳定性、React.memo / useMemo / useCallback 分工与 React Compiler</h3>
+
+  <p>
+    <strong>特点与问题：</strong>既然每次更新都是把组件函数从头到尾重新跑一遍，函数体内字面量写出的新对象 <code>const style = { color: 'blue' }</code> 和内联函数 <code>const onSave = () =&gt; {}</code>，在每一帧都会分配新的内存地址（<code>prevStyle !== nextStyle</code>）。更关键的是，<strong>React 默认行为是：只要父组件重渲染，它在自身 JavaScript 语法扩展（<code>JSX</code>，JavaScript XML）里直接创建的子组件就会无条件跟着重渲染</strong>——哪怕子组件根本没接收任何属性，因为 React 默认不替每个组件做属性比对。
+  </p>
+
+  <p>
+    <strong>框架与工程解法：</strong>先给昂贵的子组件套上 <code>React.memo</code> 开启属性浅比较（逐个属性跑 <code>Object.is</code>），再用 <code>useMemo</code> 稳住复杂对象/计算结果引用、用 <code>useCallback</code> 稳住回调函数引用；而在 React 19 生态中，<strong>React Compiler</strong> 直接在构建编译阶段分析数据流，自动插入等价的记忆化逻辑，减少手写心智负担。
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> OrderPage.jsx — 什么时候 useCallback 有用，什么时候是白忙活</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-r3-memo', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-r3-memo"><code><span class="c-kw">import</span> { memo, useState, useMemo, useCallback } <span class="c-kw">from</span> <span class="c-str">'react'</span>;
+
+<span class="c-cm">// 1. 子组件必须用 memo 包裹，才会对传入的 props 做逐字段 Object.is 浅比较</span>
+<span class="c-kw">const</span> ExpensiveChart = <span class="c-fn">memo</span>(<span class="c-kw">function</span> <span class="c-fn">ExpensiveChart</span>({ points, onSelect }) {
+  <span class="c-kw">return</span> &lt;div onClick={() =&gt; <span class="c-fn">onSelect</span>(points[<span class="c-num">0</span>])}&gt;共 {points.length} 个采样点&lt;/div&gt;;
+});
+
+<span class="c-kw">export function</span> <span class="c-fn">OrderDashboard</span>({ rawOrders }) {
+  <span class="c-kw">const</span> [keyword, setKeyword] = <span class="c-fn">useState</span>(<span class="c-str">''</span>); <span class="c-cm">// 搜索词高频变化</span>
+
+  <span class="c-cm">// 2. useMemo 缓存「计算结果 / 对象引用」：rawOrders 没变就不重算，且保持数组引用不变</span>
+  <span class="c-kw">const</span> chartPoints = <span class="c-fn">useMemo</span>(
+    () =&gt; rawOrders.<span class="c-fn">map</span>(item =&gt; ({ id: item.id, amount: item.total })),
+    [rawOrders]
+  );
+
+  <span class="c-cm">// 3. useCallback 缓存「函数本身的引用」：配合上面的 memo，keyword 变化时图表完全跳过重跑</span>
+  <span class="c-kw">const</span> handleSelect = <span class="c-fn">useCallback</span>((point) =&gt; {
+    console.<span class="c-fn">log</span>(<span class="c-str">'选中订单点:'</span>, point.id);
+  }, []);
+
+  <span class="c-cm">// 反例：传给原生 &lt;input&gt; 或未包 memo 的普通子组件，套 useCallback 省不下任何子组件渲染</span>
+  <span class="c-kw">return</span> (
+    &lt;section&gt;
+      &lt;input value={keyword} onChange={e =&gt; <span class="c-fn">setKeyword</span>(e.target.value)} /&gt;
+      &lt;ExpensiveChart points={chartPoints} onSelect={handleSelect} /&gt;
+    &lt;/section&gt;
+  );
+}</code></pre>
+  </div>
+
+  <div class="table-wrap" style="margin-top:12px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">API / 工具</th>
+          <th style="width:24%">作用层级与缓存目标</th>
+          <th>高频考点与避坑边界</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>React.memo(Comp)</code></strong></td>
+          <td>高阶组件，包裹<strong>子组件定义</strong></td>
+          <td>在重跑子组件前对新旧 <code>props</code> 做<strong>第一层浅比较</strong>；若某个 prop 是每次新建的对象或函数，浅比较直接失败，<code>memo</code> 形同虚设。</td>
+        </tr>
+        <tr>
+          <td><strong><code>useMemo(fn, deps)</code></strong></td>
+          <td>Hook，缓存<strong>函数执行后的返回值</strong></td>
+          <td>两大正经用途：① 跳过昂贵的同步计算（如上万条数据聚合排序）；② 为传给 <code>memo</code> 子组件或 <code>useEffect</code> 依赖的对象/数组保持引用稳定。</td>
+        </tr>
+        <tr>
+          <td><strong><code>useCallback(fn, deps)</code></strong></td>
+          <td>Hook，缓存<strong>函数引用本身</strong>（等价于 <code>useMemo(() =&gt; fn, deps)</code>）</td>
+          <td><strong>什么时候用它是白用？</strong>把缓存后的函数传给原生标签（如 <code>&lt;button&gt;</code>）或<strong>没包 <code>React.memo</code></strong> 的子组件，且该函数也没被下游放进 <code>useEffect</code> 依赖数组时，不但省不掉重渲染，反而多出每次创建依赖数组和比较的微小成本。</td>
+        </tr>
+        <tr>
+          <td><strong>状态自然下沉 / <code>children</code> 插槽</strong></td>
+          <td>组件树结构设计（零 Hook 成本）</td>
+          <td>把高频变化的 <code>keyword</code> 单独抽进小组件 <code>&lt;SearchBox /&gt;</code>，或把慢组件作为 <code>{children}</code> 从上层传入——因为父组件重跑时上层传入的 <code>children</code> JSX 对象引用没变，React 会天然跳过该子树重渲染。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> <strong>线上怎么定位无效重渲染？</strong>打开浏览器扩展 <strong>React DevTools → Profiler（性能分析器）</strong>，勾选设置里的 <em>"Record why each component rendered while profiling"</em>，录一次操作即可在火焰图（Flamegraph）里直观看到每个组件耗时多少毫秒、究竟是因为哪个 prop 引用变了还是父组件连带触发了重渲染。
+  </p>
+</div>
+
+<!-- R4 · 变化靠引用比较 → 数据必须不可变 -->
+<div class="wb-card" id="r4-immutable" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> R4 · 变化靠引用比较 → 数据必须不可变：Object.is 短路、结构共享与 Immer 原理</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 01.4 R4：不可变数据（Immutability）约束、Object.is 短路与 Immer 结构共享</h3>
+
+  <p>
+    <strong>特点与问题：</strong>既然 React 没有像 Vue 那样给状态对象套上深层 <code>Proxy</code> 监听属性修改，那它在收到 <code>setState(nextState)</code>、检查 <code>React.memo</code> 属性以及核对 <code>useEffect</code> 依赖数组时，怎样才能用 <code>O(1)</code> 的极低成本判断「数据到底变没变」？答案是直接调用 <strong><code>Object.is(prev, next)</code> 比较引用地址</strong>（对基本类型比值，对对象/数组只比内存指针）。如果你对原数组直接原地修改（Mutate），内存地址根本没变，React 一比发现 <code>Object.is(arr, arr) === true</code>，就会直接提前退出（Bailout）更新流程。
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> immutable-vs-immer.js — 原地修改失效 vs 展开运算符 vs Immer 草稿代理</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-r4-immer', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-r4-immer"><code><span class="c-cm">// 错误写法：原地 push 改了旧数组内容，但 list 引用指针没变，Object.is(list, list) 为 true，不触发重渲染</span>
+<span class="c-kw">function</span> <span class="c-fn">handleAddWrong</span>() {
+  list.<span class="c-fn">push</span>({ id: <span class="c-num">3</span>, title: <span class="c-str">'新待办'</span> });
+  <span class="c-fn">setList</span>(list);
+}
+
+<span class="c-cm">// 正确写法 A（浅层结构）：用展开运算符 / map / filter 返回全新引用，未改动的子项仍复用原对象引用</span>
+<span class="c-kw">function</span> <span class="c-fn">handleAddRight</span>() {
+  <span class="c-fn">setList</span>(prev =&gt; [...prev, { id: <span class="c-num">3</span>, title: <span class="c-str">'新待办'</span> }]);
+}
+
+<span class="c-cm">// 正确写法 B（深层嵌套结构）：借助 Immer 写起来像直接改属性，底层自动生成结构共享的新不可变树</span>
+<span class="c-kw">import</span> { produce } <span class="c-kw">from</span> <span class="c-str">'immer'</span>;
+<span class="c-fn">setOrder</span>(<span class="c-fn">produce</span>(draft =&gt; {
+  draft.shipping.address.city = <span class="c-str">'杭州'</span>; <span class="c-cm">// 只克隆 root -> shipping -> address 这条路径，其余兄弟分支原样复用</span>
+}));</code></pre>
+  </div>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> 高频八股拆解（R4）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>每次拷贝新对象不会把内存撑爆吗？Immer 的底层原理是什么？</strong>不可变更新并不是「全量深拷贝（<code>structuredClone</code>）」，而是<strong>写时复制（Copy-on-Write）+ 结构共享（Structural Sharing）</strong>：一棵对象树里，只有从根节点到被修改叶子节点的那一条祖先路径上的节点会浅拷贝出新引用，旁边未触碰的几千个兄弟分支依然直接指向原来的内存地址。<strong>Immer</strong> 的核心就是给原始状态包一层临时 <code>Proxy</code> 草稿（<code>draft</code>）：读到哪层才按需代理哪层，一旦拦截到写操作就把该节点及祖先链标记为 <code>modified</code> 并浅拷贝一份副本；回调结束时把未修改的原分支与修改后的新副本拼成一棵全新的不可变树返回（这也是 Redux Toolkit 内置 <code>createSlice</code> 允许直接写 <code>state.count += 1</code> 的原因）。</li>
+      <li><strong>为什么 Redux 的 <code>reducer(state, action)</code> 要求是纯函数？</strong>纯函数意味着「相同输入必定得到相同输出，且不产生网络请求、随机数或原地篡改入参等副作用」。这样不仅让外层订阅者能用 <code>===</code> 在纳秒级判断某个状态切片有没有变，还能把每一次 <code>action</code> 对应的不可变状态快照按顺序存下来，轻松实现回退到任意一步的<strong>时间旅行调试（Time-Travel Debugging）</strong>。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="react-render-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 小周写了一个评论列表，每条评论右边都有一个「展开回复草稿」输入框（内部用 <code>useState</code> 存草稿文字），列表用 <code>key={index}</code>。当他在第 1 条评论里敲了一半字，此时新发表的评论插入到了列表最顶部（下标 0），刚才敲的那半行字会跑到哪里去？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">那半行草稿字会<strong>留在最顶部的新评论下面</strong>。因为新评论占据了 <code>index = 0</code>，React 在同层比对时看到旧列表也有 <code>key = 0</code> 且组件类型相同，就认为「第 0 号组件还是原来那个人，只是传入的评论内容 props 变了」，于是直接复用了第 0 号组件实例及其内部的草稿 <code>state</code>。改成 <code>key={comment.id}</code> 后，草稿状态就会稳稳跟着原来的评论往下挪到第 2 行。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 02 · 小林为了优化性能，给页面里所有点击事件都包了一层 <code>useCallback</code>，但对应的子组件全都没包 <code>React.memo</code>，这样做真的能减少重渲染吗？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><strong>不能减少任何一次子组件重渲染。</strong>因为未包裹 <code>React.memo</code> 的子组件在父组件重跑时根本不会检查 <code>props</code> 引用有没有变，而是默认跟着重跑。此时单写 <code>useCallback</code>（且子组件也没把该回调放进 <code>useEffect</code> 依赖项里）纯属多做了一次数组分配和依赖对比。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 03 · 既然 Fiber 支持时间切片可中断渲染，如果在组件函数体里直接写一句 <code>fetch('/api/log')</code> 上报埋点，会发生什么问题？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">在并发渲染中，<code>Render</code> 阶段可能因为更高优先级的用户交互插队而被打断、丢弃，随后又从头重跑同一组件函数好几次，最终却只 Commit 一次（此外开发环境开启 <code>StrictMode</code> 也会故意调两次组件函数）。直接写在渲染函数体里的请求会被重复发送多次，这也正是下一章 R7「渲染必须保持纯函数，副作用必须单独放到事件回调或 <code>useEffect</code> 中」的直接原因。</p>
+    </div>
+  </details>
+</div>

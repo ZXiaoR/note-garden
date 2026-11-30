@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="前端八股专栏第一篇（框架篇）：从声明式框架共同问题 state → diff/track → DOM 出发，用一条主线串起 React 拉模型（虚拟 DOM、Fiber 调度、引用稳定、不可变数据、帧快照与闭包陷阱、Hooks 顺序链表、Effect 时机、Context 与外部状态）与 Vue 推模型（Proxy 懒代理、WeakMap 依赖收集、nextTick 异步队列、ref/reactive 防丢响应、computed 脏检查、LIS 快速 Diff、Block Tree 编译优化、Composition API 与 Pinia），配齐横向对比、跨框架公共常考题与三步答题法。" />
+  <title>前端八股专栏 · 框架篇：React vs Vue 推拉模型全解 · note-garden 技术知识花园</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <script src="../assets/plop-garden.js"></script>
+  <script defer src="../assets/analytics.js"></script>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部固定导航与手账桌面材质切换栏
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="前端八股专栏分篇导航" style="margin-left:6px;">
+        <a href="index.html" class="active" aria-current="page" title="第一篇：从声明式 UI 核心矛盾推导出 React 与 Vue 全部高频面试题"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> ① 框架篇</a>
+        <a href="js-ts.html" title="第二篇：栈堆内存、闭包与 this、原型链、Promise 并发与 TypeScript 工程实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> ② JS/TS 篇</a>
+        <a href="css-layout.html" title="第三篇：盒模型与 BFC、Flex/Grid 实战、层叠上下文、响应式与合成层动画"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> ③ CSS 篇</a>
+        <a href="engineering.html" title="第四篇：模块化摇树、Webpack vs Vite、分包提速、pnpm、微前端与性能监控实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> ④ 工程化篇</a>
+        <a href="../browser/index.html" title="联动已完结专题：浏览器网络、DOM、事件循环、缓存与跨域"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 浏览器篇 ↗</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸栏：阅读进度贴 + 章节书签耳标 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与高频考点速查">
+      <div class="rail-sticky-cluster">
+        <!-- 1. 吉祥物模切贴纸 + 实时阅读进度条 -->
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 手账章节书签耳标 (Scroll-Spy 自动高亮当前章节) -->
+        <nav class="plop-index-tabs" id="toc-tabs" aria-label="框架篇章节书签">
+          <a href="#overview" class="plop-ear-tab active" data-toc="overview">
+            <span class="ear-dot"></span>
+            <span>00 总纲与专栏地图</span>
+          </a>
+          <a href="#react-render" class="plop-ear-tab" data-toc="react-render">
+            <span class="ear-dot periwinkle"></span>
+            <span>01 React 渲染调度</span>
+          </a>
+          <a href="#react-hooks" class="plop-ear-tab" data-toc="react-hooks">
+            <span class="ear-dot pink"></span>
+            <span>02 React 快照与Hooks</span>
+          </a>
+          <a href="#vue-reactivity" class="plop-ear-tab" data-toc="vue-reactivity">
+            <span class="ear-dot mint"></span>
+            <span>03 Vue 响应式内核</span>
+          </a>
+          <a href="#vue-compile" class="plop-ear-tab" data-toc="vue-compile">
+            <span class="ear-dot mustard"></span>
+            <span>04 Vue 编译与复用</span>
+          </a>
+          <a href="#head-to-head" class="plop-ear-tab" data-toc="head-to-head">
+            <span class="ear-dot periwinkle"></span>
+            <span>05 同题双解大对照</span>
+          </a>
+          <a href="#common-topics" class="plop-ear-tab" data-toc="common-topics">
+            <span class="ear-dot mint"></span>
+            <span>06 跨框架公共常考</span>
+          </a>
+          <a href="#quiz" class="plop-ear-tab" data-toc="quiz">
+            <span class="ear-dot mustard"></span>
+            <span>07 答题法与自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="content">
+      <!-- 窄屏/平板横向章节导航栏 (< 1080px 自动显示) -->
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#overview" class="active">00 总纲地图</a>
+        <a href="#react-render">01 React渲染</a>
+        <a href="#react-hooks">02 React快照</a>
+        <a href="#vue-reactivity">03 Vue响应式</a>
+        <a href="#vue-compile">04 Vue编译</a>
+        <a href="#head-to-head">05 横向对照</a>
+        <a href="#common-topics">06 公共常考</a>
+        <a href="#quiz">07 答题自测</a>
+      </nav>
+
+      <div class="wb-sheet plop-journal-book">
+        <div class="washi-tape"></div>
+
+        <!-- 左侧金属活页线圈书脊 (Spiral Ring Binder Spine) -->
+        <div class="journal-spine-rings" aria-hidden="true"></div>
+
+        <!-- 响应式手账刊头：左侧印章卡 + 右侧大标题 + 三阶段阅读车票 -->
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card" style="background:var(--plop-bubblegum);">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-tomato);">FE INTERVIEW / EP.01</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:30px; font-weight:900; color:var(--plop-ink); line-height:1.08; margin:6px 0;">React × Vue</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 前端八股 · 框架篇</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag bubblegum"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 前端八股专栏 · 第一篇</span>
+              <span class="plop-tag periwinkle">React 拉模型（R1–R8）</span>
+              <span class="plop-tag mint">Vue 推模型（V1–V9）</span>
+              <span class="plop-tag tomato">同题双解 · 公共题 · 三步答题法</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 34px); font-weight:900; color:var(--plop-ink-text); line-height:1.22; margin:0 0 8px;">
+              声明式框架的「推」与「拉」：一条因果链串起 React 与 Vue 高频八股
+            </h1>
+            <p style="font-size:14.6px; color:var(--plop-ink-soft); margin:0 0 14px; font-weight:600; line-height:1.64;">
+              前端框架面试题看似零散，其实几乎都长在同一棵树上：<strong>状态变化后，怎么找出界面哪里要变，并用尽量少的代价更新真实节点</strong>。React 选择「重跑快照再比对（拉，Pull）」，Vue 选择「拦截读写精准通知（推，Push）」。顺着「<strong>底层模型特点 → 天然带来的问题 → 框架与工程解法 → 面试真题</strong>」这条因果链往下推，不用死记硬背也能把几十道高频题稳稳串起来。本页面同时作为<strong>前端八股专栏</strong>的总入口，与语言基础（JS/TS 篇）、样式布局（CSS 篇）及前端工程化篇共同组成完整四篇闭环。
+            </p>
+
+            <!-- 三阶段手账小票卡片 -->
+            <div class="wb-kpi-grid">
+              <a href="#react-render" class="plop-ticket-kpi" style="background:var(--plop-periwinkle);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">① React 拉模型（R1–R8）</div>
+                <div style="font-size:12px; font-weight:700;">章节 01—02：虚拟 DOM 与 Fiber、引用稳定与不可变、帧快照闭包、Hooks 链表与 Effect</div>
+              </a>
+              <a href="#vue-reactivity" class="plop-ticket-kpi" style="background:var(--plop-mint);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">② Vue 推模型（V1–V9）</div>
+                <div style="font-size:12px; font-weight:700;">章节 03—04：Proxy 与 WeakMap 追踪、nextTick、防丢响应、快速 Diff 与 Block Tree</div>
+              </a>
+              <a href="#head-to-head" class="plop-ticket-kpi" style="background:var(--plop-mustard);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">③ 横向对比、公共题与答题法</div>
+                <div style="font-size:12px; font-weight:700;">章节 05—07：9 维同题双解、通信/路由/服务端渲染/虚拟列表、三步答题模板与 10 题自测</div>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <noscript>
+          <div class="plop-callout warn" style="margin:14px 0;">
+            <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 静态阅读与无 JS 导航模式：</strong>当前环境未启用 JavaScript，下方已为您展示全篇 8 个章节的核心脉络摘要与独立章节 HTML 直达链接，点击任意章节即可直接阅读完整正文。
+          </div>
+        </noscript>
+
+        <div data-plop-section="sections/00-overview.html">
+          <section class="wb-card" id="overview" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/00-overview.html">00 · 总纲与专栏地图：声明式 UI 核心矛盾、React「拉」与 Vue「推」的根本分叉</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">说清所有声明式前端框架共同解决的核心问题，用「拍电影逐帧比对」与「Excel 单元格公式联动」两个直觉模型讲透 React（拉，Pull）与 Vue（推，Push）的根本分叉，并顺着每条设计取舍推导出各自的高频面试考点。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/01-react-render.html">
+          <section class="wb-card" id="react-render" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/01-react-render.html">01 · React 渲染与调度模型（R1–R4）：启发式 Diff、Fiber 时间切片、引用稳定与不可变数据</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">顺着「每次更新都要重跑函数」这一条起点，一口气推导虚拟 DOM 降维到 O(n) 的三个前提假设与 key 错位根因、Fiber 架构把递归改成单链表并引入 MessageChannel 时间切片的原因、React.memo / useMemo / useCallback / React Compiler 的真实分工，以及不可变数据与 Immer 的底层逻辑。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/02-react-hooks.html">
+          <section class="wb-card" id="react-hooks" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/02-react-hooks.html">02 · React 状态快照与副作用（R5–R8）：帧快照闭包陷阱、Hooks 顺序链表、Effect 时机与状态管理</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">把「每次渲染都是一张定格的快照」立在脑海里，彻底讲清 setState 批处理演进与闭包旧值的三种解法，看懂 Hooks 在 Fiber 上的单向链表存储结构，分清 useEffect 与 useLayoutEffect 的执行时机与开发环境双次挂载原因，并掌握 Context 拆分与 Zustand / Redux 选择器的细粒度订阅原理。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/03-vue-reactivity.html">
+          <section class="wb-card" id="vue-reactivity" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/03-vue-reactivity.html">03 · Vue 响应式追踪内核（V1–V4）：Proxy 懒代理、WeakMap 依赖图、nextTick 队列与防丢响应</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">现在切换到「Excel 公式联动」的推模型视角——讲清 Vue 从 Object.defineProperty 升级到 Proxy 的真实收益，亲手写出可直接运行的最小响应式内核（含分支清理、嵌套代理缓存与防死循环），看懂微任务异步更新队列与 nextTick 原理，并彻底避开 ref / reactive 解构与整对象覆盖导致的丢响应陷阱。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/04-vue-compile.html">
+          <section class="wb-card" id="vue-compile" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/04-vue-compile.html">04 · Vue 派生计算、编译优化与逻辑复用（V5–V9）：computed 脏检查、LIS Diff、Block Tree 与 Pinia</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">顺着响应式依赖图往下推，讲透 computed 惰性脏检查缓存与 watch / watchEffect 的分工、Vue 2 双端 Diff 到 Vue 3 最长递增子序列快速 Diff 的算法演进、模板编译期静态提升与 Block Tree 为什么比传统虚拟 DOM 快、setup 只跑一次带来的组合式函数优势，以及 Vue 为什么不需要引入 Fiber。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/05-head-to-head.html">
+          <section class="wb-card" id="head-to-head" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/05-head-to-head.html">05 · 同题双解横向对照：同一个工程问题在 React 与 Vue 中的不同答案</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">把前四章拆开的 React（R1–R8）与 Vue（V1–V9）重新合拢到一张对照表上，看清「面对同一个前端工程难题，拉模型与推模型怎样给出完全自洽却截然不同的解法」，并通过同一业务组件的并排代码掌握技术选型的客观回答角度。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/06-common-topics.html">
+          <section class="wb-card" id="common-topics" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/06-common-topics.html">06 · 跨框架公共常考题：组件通信全景、前端路由与刷新 404、SSR 水合与虚拟列表</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">拿下四道不论面 React 还是面 Vue 都高频必考的公共工程题——系统盘点六种组件通信方案，讲透 Hash 与 History 路由底层事件与线上刷新 404 的静态回退机制，排查服务端渲染水合不匹配（Hydration Mismatch）的常见根因，并手算带缓冲区的万行虚拟列表滚动偏移量。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="sections/07-quiz.html">
+          <section class="wb-card" id="quiz" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="sections/07-quiz.html">07 · 三步答题法与综合场景自测：因果推导模板、10 道面试真题与 15 题速记</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">掌握把零散八股说成「有前因后果的架构表达」的三步答题模板，独立完成 10 道覆盖 React、Vue 与跨框架工程排障的模拟面试题，并用考前 15 题一句话速记表快速查漏补缺。</p>
+          </section>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+</body>
+</html>

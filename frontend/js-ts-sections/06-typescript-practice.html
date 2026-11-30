@@ -1,0 +1,100 @@
+<!-- ====================================================================
+     PART 06: TypeScript 类型系统与工程实战
+     ==================================================================== -->
+<div class="wb-sec-header periwinkle" id="ts-practice">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">TypeScript 类型系统与工程实战：interface vs type、unknown/never 收窄与泛型工具类型</span>
+  <span class="plop-tag tomato">STRUCTURAL TYPING × NARROWING × UTILITY TYPES</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>不陷入脱离业务的偏门类型体操，扎实讲清结构化类型、<code>interface</code> 与 <code>type</code> 的分工、<code>any / unknown / never</code> 的工程用法，并能手写和活用 <code>Pick / Omit / ReturnType</code> 等六大内置泛型工具类型。
+</div>
+
+<!-- 06.1 · 结构化类型、interface vs type 与顶部/底部类型实战 -->
+<div class="wb-card" id="ts-core-types" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.1 · 类型系统根基：鸭子类型兼容、interface vs type 选型与 unknown / never 防线</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.1 面试必问的三组高频辨析：结构类型、interface/type 与 any/unknown/never</h3>
+
+  <ul style="margin:6px 0 12px;">
+    <li><strong>1. 结构化类型系统（Structural Typing / 鸭子类型）：</strong>不同于 Java/C# 要求显式写 <code>implements Point</code> 才算兼容，TypeScript 只看<strong>属性结构形状是否满足</strong>——只要对象拥有 <code>{ x: number; y: number }</code>（哪怕还多带了 <code>z: number</code> 变量引用传递过来），就能赋给 <code>Point</code> 类型（注：唯独直接传<strong>对象字面量</strong>时 TS 会开启额外的「多余属性检查 Excess Property Checks」帮抓拼写错误）。</li>
+    <li><strong>2. <code>interface</code> 与 <code>type</code> 到底有什么区别，平时怎么选？</strong>两者都能描述对象和函数形状，且都能互相继承/交叉（<code>interface</code> 用 <code>extends</code>，<code>type</code> 用 <code>&amp;</code>）。真正的边界只有两点：
+      <br>• <strong>只有 <code>interface</code> 能做的事——同名声明自动合并（Declaration Merging）：</strong>给 <code>Window</code> 全局对象补属性或给第三方库扩充插件字段时，写一个同名 <code>interface Window { __APP_CFG__: AppConfig }</code> 就会自动合并上去；而且在大型项目中 <code>interface extends</code> 的编译器类型缓存与报错提示通常比深层嵌套 <code>&amp;</code> 交叉类型更清晰快速。
+      <br>• <strong>只有 <code>type</code> 能做的事——表达联合类型、元组、原始类型别名与映射计算：</strong>如 <code>type OrderStatus = 'pending' | 'paid' | 'refunded'</code>、<code>type Pair = [string, number]</code> 或 <code>keyof</code> 映射变换。
+      <br>• <strong>团队落地口诀：</strong>描述<strong>对外数据结构、组件 Props 或需扩展的对象契约优先用 <code>interface</code></strong>；表达<strong>多状态联合、函数签名简写或类型运算转换用 <code>type</code></strong>。</li>
+    <li><strong>3. <code>any</code>、<code>unknown</code> 与 <code>never</code> 的本质角色（集合论视角）：</strong>
+      <br>• <strong><code>any</code>（关掉类型检查器）：</strong>既是所有类型的父类型也是子类型，赋给谁都不报错，点任何不存在的属性也不拦，一处滥用整条调用链失守；
+      <br>• <strong><code>unknown</code>（安全的顶层全集 Top Type）：</strong>任何值都能赋给 <code>unknown</code>，但<strong>在通过 <code>typeof</code>、<code>instanceof</code> 或自定义类型守卫 <code>val is User</code> 把它收窄之前，编译器严禁对它调用任何方法或读取属性</strong>——处理 <code>JSON.parse</code> 返回值、<code>try {} catch (err: unknown)</code> 异常对象的标准答案；
+      <br>• <strong><code>never</code>（底层空集 Bottom Type）：</strong>代表永远不可能发生的值（抛错死循环函数的返回值，或所有联合分支都被排除干净后的剩余类型）。在业务里最实用的功能就是<strong>编译期穷尽性检查（Exhaustiveness Check）</strong>：</li>
+  </ul>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> narrowing-never.ts — 可辨识联合 + never 穷尽检查：新增订单状态漏改代码直接编译报错</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ts-never', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-ts-never"><code><span class="c-cm">// 优先使用字面量联合类型（零运行时体积），替代会生成双向对象 IIFE 产物的运行时 enum</span>
+<span class="c-kw">type</span> PayEvent =
+  | { kind: <span class="c-str">'wechat'</span>; openId: <span class="c-str">string</span> }
+  | { kind: <span class="c-str">'card'</span>; last4: <span class="c-str">string</span>; bankName: <span class="c-str">string</span> };
+
+<span class="c-kw">export function</span> <span class="c-fn">formatPayLabel</span>(ev: PayEvent): <span class="c-str">string</span> {
+  <span class="c-kw">switch</span> (ev.kind) {
+    <span class="c-kw">case</span> <span class="c-str">'wechat'</span>:
+      <span class="c-kw">return</span> <span class="c-str">`微信支付 (${ev.openId})`</span>;  <span class="c-cm">// 自动收窄识别出 openId</span>
+    <span class="c-kw">case</span> <span class="c-str">'card'</span>:
+      <span class="c-kw">return</span> <span class="c-str">`${ev.bankName} 尾号 ${ev.last4}`</span>;
+    <span class="c-kw">default</span>: {
+      <span class="c-cm">// 若下个月新增了 | { kind: 'apple_pay' } 却漏写上面 case，ev 无法赋给 never，构建阶段当场标红拦截</span>
+      <span class="c-kw">const</span> _exhaustiveCheck: <span class="c-kw">never</span> = ev;
+      <span class="c-kw">return</span> _exhaustiveCheck;
+    }
+  }
+}</code></pre>
+  </div>
+</div>
+
+<!-- 06.2 · 泛型约束与六大内置工具类型一行拆透 -->
+<div class="wb-card" id="ts-generics-utility" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-puzzle"></use></svg> 06.2 · 泛型与内置工具类型：类型层面的函数参数及 6 个必会工具类型的底层实现</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-puzzle"></use></svg> 06.2 把泛型看成「接收类型参数的函数」，一行代码看懂内置工具类型</h3>
+
+  <p>
+    面试常让你口述或手写 <code>Partial</code>、<code>Pick</code>、<code>Omit</code>、<code>ReturnType</code> 的底层定义。其实只要认识三个积木——<strong><code>keyof T</code>（取出对象所有键名组成的联合类型）</strong>、<strong><code>[P in K]</code>（像循环一样遍历联合类型里的每个键）</strong>和 <strong><code>extends ... ? infer R : never</code>（条件匹配并用 <code>infer</code> 把匹配到的局部类型挖出来）</strong>，6 个工具类型全是一行代码：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> utility-types-under-the-hood.ts — 泛型读取安全函数 + 6 大高频工具类型源码级对照</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-ts-util', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-ts-util"><code><span class="c-cm">// 1. 泛型约束实战：限制第二个参数 key 必须是对象 obj 上真实存在的属性名，并自动推导出精准返回值类型 T[K]</span>
+<span class="c-kw">function</span> <span class="c-fn">getProp</span>&lt;T <span class="c-kw">extends</span> object, K <span class="c-kw">extends keyof</span> T&gt;(obj: T, key: K): T[K] {
+  <span class="c-kw">return</span> obj[key];
+}
+
+<span class="c-cm">// 2. 对象属性修饰与裁剪（表单编辑草稿、新建入参剔除 id 最常用）</span>
+<span class="c-kw">type</span> MyPartial&lt;T&gt;  = { [P <span class="c-kw">in keyof</span> T]?: T[P] };                 <span class="c-cm">// 全部变可选（如 PATCH 局部更新表单）</span>
+<span class="c-kw">type</span> MyRequired&lt;T&gt; = { [P <span class="c-kw">in keyof</span> T]-?: T[P] };                <span class="c-cm">// -? 移除可选修饰，全部变必填</span>
+<span class="c-kw">type</span> MyPick&lt;T, K <span class="c-kw">extends keyof</span> T&gt; = { [P <span class="c-kw">in</span> K]: T[P] };         <span class="c-cm">// 从 T 中挑出指定的几个字段</span>
+<span class="c-kw">type</span> MyExclude&lt;T, U&gt; = T <span class="c-kw">extends</span> U ? <span class="c-kw">never</span> : T;                 <span class="c-cm">// 分布式条件类型：从联合类型 T 剔除 U</span>
+<span class="c-kw">type</span> MyOmit&lt;T, K <span class="c-kw">extends keyof any</span>&gt; = MyPick&lt;T, MyExclude&lt;<span class="c-kw">keyof</span> T, K&gt;&gt;; <span class="c-cm">// 反向剔除（如 Omit&lt;Order, 'id' | 'createdAt'&gt;）</span>
+
+<span class="c-cm">// 3. infer 模式提取（第三方库没导出返回值类型时，直接从它的函数类型里反推出返回值或 Promise 解包值）</span>
+<span class="c-kw">type</span> MyReturnType&lt;F <span class="c-kw">extends</span> (...args: <span class="c-kw">any</span>) =&gt; <span class="c-kw">any</span>&gt; = F <span class="c-kw">extends</span> (...args: <span class="c-kw">any</span>) =&gt; <span class="c-kw">infer</span> R ? R : <span class="c-kw">any</span>;</code></pre>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="ts-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 有一份前端路由权限配置表，既希望编译器帮我们校验里面有没有写错字段名（符合 <code>Record&lt;string, RouteMeta&gt;</code>），又希望保留字面量精确键名提示（比如敲 <code>routes.</code> 能精准提示出 <code>dashboard | settings</code>，而不是退化成宽泛的 <code>string</code>），TypeScript 4.9+ 用哪个运算符最优雅？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">使用 <strong><code>satisfies</code> 运算符</strong>：<code>const routes = { dashboard: {...}, settings: {...} } satisfies Record&lt;string, RouteMeta&gt;;</code>。如果直接写冒号类型注解 <code>const routes: Record&lt;string, RouteMeta&gt; = ...</code>，变量类型会被冲宽成任意字符串索引，丢失 <code>routes.dashboard</code> 的精确键推导；而 <code>satisfies</code> 只做「合规性校验」却不覆盖变量自身更窄的字面量推导结果，鱼与熊掌兼得。</p>
+    </div>
+  </details>
+</div>

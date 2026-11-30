@@ -1,0 +1,153 @@
+<!-- ====================================================================
+     PART 04: 包管理与多项目协作：幽灵依赖根源、pnpm 硬链接拓扑与 Monorepo 增量构建
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="pkg-monorepo">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">包管理与多项目协作：幽灵依赖根源、pnpm 硬链接拓扑与 Monorepo 增量构建</span>
+  <span class="plop-tag periwinkle">PHANTOM DEPS × PNPM HARDLINK × MONOREPO</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>说清什么是幽灵依赖以及为什么现代前端团队纷纷切向 <code>pnpm</code>，画明白「全局内容寻址 Store + 硬链接 + 符号链接」既省几十 GB 磁盘又严格隔离依赖的目录结构，掌握锁文件与 CI 确定性安装纪律，并理清 Monorepo 的选型边界。
+</div>
+
+<!-- 04.1 · 幽灵依赖与 pnpm 硬链接 + 符号链接原理 -->
+<div class="wb-card" id="pnpm-internals" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 04.1 · 依赖目录三代演进：嵌套目录 → 扁平化幽灵依赖 → pnpm 硬链接与符号链接隔离</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 04.1 幽灵依赖成因与 pnpm 内容寻址硬链接 + 符号链接隔离拓扑</h3>
+
+  <p>
+    前端协作中常遇到这样的问题：某位成员本地运行正常的代码提交后，其他人拉取安装或某个上游第三方库升级小版本后，线上突然报错 <code>Cannot find module 'qs'</code>——排查发现业务代码写了 <code>import qs from 'qs'</code>，但项目的 <code>package.json</code> 里从未声明过 <code>qs</code>。这就是<strong>幽灵依赖（Phantom Dependency）</strong>，它是包管理器目录结构演进留下的副作用：
+  </p>
+
+  <ul style="margin:6px 0 12px;">
+    <li><strong>第一代（npm v2 深度嵌套）：</strong>A 依赖 B，就在 A 的 <code>node_modules</code> 里装一份 B，层层往里套。缺点是同一个基础包被重复复制几十份占用大量磁盘，且在 Windows 系统下目录层级容易突破 <code>260</code> 字符路径长度上限报错。</li>
+    <li><strong>第二代（npm v3+ / Yarn Classic 扁平化提升 Hoisting）：</strong>为了拍平层级，安装器把所有二级、三级子依赖<strong>统一提升到项目最外层的根 <code>node_modules/</code> 下</strong>（只有遇到同包不同版本冲突时才局部嵌套）。层级虽浅了，却带来了两类工程隐患：① <strong>幽灵依赖</strong>：由于 Node 模块查找规则会直接扫描根 <code>node_modules</code>，业务代码能直接 <code>import</code> 未在 <code>package.json</code> 声明过的间接依赖——一旦上游包后续移除或更换大版本，业务代码便立即报错；② <strong>重复实例（Doppelgangers）</strong>：当多个依赖存在版本冲突局部嵌套时，不同安装顺序可能导致打包产物里混入多份不同小版本的库。</li>
+  </ul>
+
+  <!-- 扁平化幽灵依赖 vs pnpm 硬链接+符号链接对比图 (Editorial SVG) -->
+  <figure style="margin:14px 0 16px;">
+    <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
+      <svg viewBox="0 0 920 304" style="width:100%; min-width:840px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="pnpm-title pnpm-desc">
+        <title id="pnpm-title">npm/Yarn 扁平化幽灵依赖与 pnpm 硬链接加符号链接隔离结构对比图</title>
+        <desc id="pnpm-desc">左半区展示扁平化提升把 axios 的内部依赖直接放在根 node_modules 下，导致业务代码可违规直接引用；右半区展示 pnpm 将真实文件硬链接自全局 Store 到 .pnpm 虚拟目录，根 node_modules 仅暴露 package.json 显式声明过的符号链接。</desc>
+        <defs>
+          <marker id="pm-arrow-coral" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+          </marker>
+          <marker id="pm-arrow-green" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1E7043"/>
+          </marker>
+          <marker id="pm-arrow-blue" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+          </marker>
+        </defs>
+
+        <!-- Zones -->
+        <rect x="20" y="24" width="420" height="256" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <rect x="36" y="16" width="296" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="184" y="28" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">NPM / YARN 扁平化：未声明的二级包暴露在顶层</text>
+
+        <rect x="460" y="24" width="440" height="256" rx="8" fill="rgba(30,112,67,0.03)" stroke="#1E7043" stroke-width="1.3"/>
+        <rect x="476" y="16" width="320" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="636" y="28" text-anchor="middle" fill="#1E7043" font-family="ui-monospace,monospace" font-size="8.8" font-weight="700">PNPM 两级链接：全局硬链接省盘 + 符号链接严守边界</text>
+
+        <!-- Connectors (drawn BEFORE boxes) -->
+        <path d="M 328,182 V 118" fill="none" stroke="#bf4520" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#pm-arrow-coral)"/>
+        <line x1="652" y1="88" x2="704" y2="88" stroke="#2e5aa8" stroke-width="1.7" marker-end="url(#pm-arrow-blue)"/>
+        <path d="M 732,196 H 788 Q 796,196 796,188 V 124" fill="none" stroke="#1E7043" stroke-width="1.7" marker-end="url(#pm-arrow-green)"/>
+
+        <!-- Left Zone Nodes -->
+        <rect x="44" y="56" width="168" height="62" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="128" y="81" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">node_modules/axios</text>
+        <text x="128" y="101" text-anchor="middle" fill="#4f5d75" font-size="10.2">package.json 已声明</text>
+
+        <rect x="236" y="56" width="184" height="62" rx="6" fill="#FFE8E5" stroke="#bf4520" stroke-width="2"/>
+        <text x="328" y="81" text-anchor="middle" fill="#bf4520" font-size="12" font-weight="700">node_modules/qs</text>
+        <text x="328" y="101" text-anchor="middle" fill="#2d3142" font-size="10.2">被拍平提升上来的幽灵包</text>
+
+        <rect x="44" y="182" width="376" height="74" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.6"/>
+        <text x="232" y="207" text-anchor="middle" fill="#2d3142" font-size="12" font-weight="700">业务代码 src/api.ts 未声明却直接 import 'qs'</text>
+        <text x="232" y="228" text-anchor="middle" fill="#bf4520" font-size="10.4" font-weight="700">当时碰巧可运行；一旦 axios 升级不再依赖 qs 立即报错</text>
+        <text x="232" y="245" text-anchor="middle" fill="#5a6580" font-size="10">且本机 20 个项目需深拷贝 20 份真实文件占用磁盘</text>
+
+        <!-- Right Zone Nodes -->
+        <rect x="480" y="56" width="172" height="68" rx="6" fill="#EEF3FF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="566" y="80" text-anchor="middle" fill="#2e5aa8" font-size="11.8" font-weight="700">全局 ~/.pnpm-store</text>
+        <text x="566" y="99" text-anchor="middle" fill="#4f5d75" font-size="10">按内容哈希全机仅存 1 份</text>
+        <text x="566" y="114" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">Hard Link (共享 inode)</text>
+
+        <rect x="704" y="56" width="176" height="68" rx="6" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.5"/>
+        <text x="792" y="80" text-anchor="middle" fill="#2d3142" font-size="11.8" font-weight="700">node_modules/.pnpm/</text>
+        <text x="792" y="99" text-anchor="middle" fill="#4f5d75" font-size="10">平铺硬链接与包内子依赖</text>
+        <text x="792" y="114" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="9.2">axios@1.7/node_modules/qs</text>
+
+        <rect x="480" y="160" width="252" height="96" rx="6" fill="#E9F9F1" stroke="#1E7043" stroke-width="2"/>
+        <text x="606" y="185" text-anchor="middle" fill="#1E7043" font-size="11.8" font-weight="700">顶层 node_modules/（仅符号链接）</text>
+        <text x="606" y="206" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.2">axios ──▶ .pnpm/axios@1.7/...</text>
+        <text x="606" y="226" text-anchor="middle" fill="#1E7043" font-size="10.2" font-weight="700">顶层不存在未声明的 qs 软链接</text>
+        <text x="606" y="244" text-anchor="middle" fill="#4f5d75" font-size="10">业务未声明直接 import 当场拦截报错</text>
+      </svg>
+    </div>
+  </figure>
+
+  <p>
+    看懂右半张图（涉及底层文件系统软硬链接机制可联动 <a href="../os/index.html#perms-text">《Linux 篇 · 软硬链接》</a>），<strong><code>pnpm</code> 的核心设计集中在两点</strong>：
+    <br>1. <strong>跨项目省磁盘靠「硬链接（Hard Link）」：</strong>本机即使有 30 个 React 项目，<code>~/.pnpm-store</code> 里只存唯一一份物理文件，各个项目的 <code>node_modules/.pnpm/</code> 里全是直接指向同一块磁盘索引节点（<code>inode</code>）的硬链接，几乎零额外体积且瞬间建好；
+    <br>2. <strong>防幽灵依赖靠「非扁平符号链接（Symlink）」：</strong>在项目最外层的 <code>node_modules/</code> 下，<strong>只为显式写在 <code>package.json</code> 里的直接依赖创建软链接</strong>；而 <code>axios</code> 自己要用的 <code>qs</code>，则软链在 <code>.pnpm/axios@1.7.0/node_modules/qs</code> 内部，Node 解析规则让 <code>axios</code> 能找到 <code>qs</code>，业务代码却无法越界直接引用。
+  </p>
+
+  <div class="plop-callout info" style="margin:12px 0 0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 版本号与锁文件工程纪律（面试常考小细节）：</strong>
+    <br>• <strong>语义化版本 <code>major.minor.patch</code>（如 <code>^1.2.3</code> vs <code>~1.2.3</code>）：</strong>脱字符 <code>^1.2.3</code> 允许升级不破坏兼容性的次版本与补丁（<code>&gt;=1.2.3 &lt;2.0.0</code>，注意 <code>^0.2.3</code> 因主版本为 0 视为不稳定，只锁到 <code>&lt;0.3.0</code>）；波浪号 <code>~1.2.3</code> 更保守，只允许升补丁号（<code>&gt;=1.2.3 &lt;1.3.0</code>）。
+    <br>• <strong>为什么一定要把 <code>pnpm-lock.yaml / package-lock.json</code> 提交进 Git，且线上打包绝不能直接跑普通 <code>npm install</code>？</strong>因为 <code>package.json</code> 写的是范围号 <code>^</code>，如果不锁死整棵树每个子包的精确版本与完整性校验和，周五下午打包就可能自动拉下某个刚发布且带 Bug 的小版本。CI 构建机上必须跑 <strong><code>pnpm install --frozen-lockfile</code>（或 <code>npm ci</code>）</strong>——一旦锁文件与 <code>package.json</code> 对不上立刻报错中断，绝不在构建机上偷偷改写依赖版本。
+  </div>
+</div>
+
+<!-- 04.2 · Monorepo 多包仓库与增量任务编排 -->
+<div class="wb-card" id="monorepo-workflow" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 04.2 · 多包协作（Monorepo）：合仓选型边界、pnpm workspace 与 Turborepo 增量构建</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 04.2 单仓多包（Monorepo）协作流程、增量缓存编排与 Multirepo 权衡</h3>
+
+  <p>
+    当团队同时维护「C 端商城、商家后台、公共请求工具库 <code>@corp/request</code>、内部业务组件库 <code>@corp/ui</code>」四个仓库（Multirepo）时，改一个按钮圆角要走完「改组件库 → 打包发私服 → 去三个业务仓分别 <code>pnpm update</code> 提三个 PR」的漫长链条。把强关联的多个包收进同一个 Git 仓库（<strong>Monorepo</strong>），通过根目录一个 <code>pnpm-workspace.yaml</code> 声明 <code>packages/*</code> 和 <code>apps/*</code>，并用 <code>"@corp/ui": "workspace:*"</code> 软链直连本地源码，改完组件保存后业务端即可实时热更新生效。
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">架构模式</th>
+          <th style="width:39%">核心收益与适用场景</th>
+          <th>真实代价与配套防线</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Monorepo<br>（单仓多包：<code>pnpm workspace</code> + <code>Turborepo</code>）</strong></td>
+          <td>跨包实时源码联调、一个原子提交同时改公共库与调用方、统一 ESLint/TS/构建基建与依赖版本。非常适合<strong>中大型组件库生态、同业务域多端前端应用群</strong>。</td>
+          <td>① 仓库体积与权限隔离弱（Git 不支持按子目录精细读权限控制）；② 若每次 CI 把 10 个子包全量重编会耗时过长——必须配 <strong>Turborepo / Nx</strong> 按有向无环图（<code>DAG</code>，Directed Acyclic Graph）拓扑排序并开启<strong>内容哈希增量缓存（Remote Cache）</strong>，只构建本次 Git 变更受影响的包（<code>--filter=...[origin/main]</code>）。</td>
+        </tr>
+        <tr>
+          <td><strong>Multirepo<br>（多仓独立）</strong></td>
+          <td>仓库权限完全物理隔离、克隆体积小、各团队技术栈与发布节奏互不牵制。适合<strong>跨部门低耦合独立产品线、涉及核心商业机密需独立授权的系统</strong>。</td>
+          <td>公共代码复用需走私有 npm 仓库（Verdaccio / GitHub Packages）与规范化版本发布工具（如 <code>Changesets</code>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="pkg-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 把一个历史悠久的 Yarn 老项目迁移到 <code>pnpm</code> 时，有个别写得不规范的老第三方包自己在内部写了幽灵依赖导致报错找不到模块，除了给原作者提 PR，<code>pnpm</code> 提供了什么过渡兜底手段（为什么不建议直接开启全局羞耻提升 <code>shamefully-hoist=true</code>）？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">如果在 <code>.npmrc</code> 里直接写 <code>shamefully-hoist=true</code>，就会把所有子依赖重新拍平塞回根 <code>node_modules</code>，相当于自废武功退回到了有幽灵依赖的老路。更精准的过渡手段是在 <code>package.json</code> 的 <strong><code>pnpm.packageExtensions</code></strong> 里只为那个不规范的第三方包定向补声明它漏写的依赖（或者用 <code>public-hoist-pattern[]=*eslint*</code> 只提升确需被宿主探测的插件类包），守住业务代码自身的严密边界。</p>
+    </div>
+  </details>
+</div>

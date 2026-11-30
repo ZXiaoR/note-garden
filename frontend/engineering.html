@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="前端八股专栏第四篇（前端工程化与性能优化实战篇）：从开发态与生产态的核心矛盾出发，系统梳理 CommonJS vs ESM 与 Tree-Shaking、Webpack 全量打包 vs Vite 原生 ESM 按需编译与 HMR 热更新、Babel/SWC 转译与三层拆包强缓存、pnpm 硬链接根治幽灵依赖与 Monorepo、微前端（iframe / qiankun / 无界 / 模块联邦）沙箱隔离与五大排障实战、Core Web Vitals 指标优化与前端监控 SourceMap 还原，附手写 Loader/Plugin 附录与 10 道综合真题。" />
+  <title>前端八股专栏 · 工程化篇：构建、微前端与性能监控实战 · note-garden 技术知识花园</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <script src="../assets/plop-garden.js"></script>
+  <script defer src="../assets/analytics.js"></script>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部固定导航与手账桌面材质切换栏
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="前端八股专栏分篇导航" style="margin-left:6px;">
+        <a href="index.html" title="第一篇：声明式 UI 与 React / Vue 推拉模型全解"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> ① 框架篇</a>
+        <a href="js-ts.html" title="第二篇：栈堆内存、闭包与 this、原型链、Promise 并发与 TypeScript 工程实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> ② JS/TS 篇</a>
+        <a href="css-layout.html" title="第三篇：盒模型与 BFC、Flex/Grid 实战、层叠上下文、响应式与合成层动画"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> ③ CSS 篇</a>
+        <a href="engineering.html" class="active principles" aria-current="page" title="第四篇：模块化摇树、Webpack vs Vite、分包提速、pnpm、微前端与性能监控实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> ④ 工程化篇</a>
+        <a href="../browser/index.html" title="联动已完结专题：浏览器网络、DOM、事件循环、缓存与跨域"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 浏览器篇 ↗</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸栏：阅读进度贴 + 章节书签耳标 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与高频考点速查">
+      <div class="rail-sticky-cluster">
+        <!-- 1. 吉祥物模切贴纸 + 实时阅读进度条 -->
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 手账章节书签耳标 (Scroll-Spy 自动高亮当前章节) -->
+        <nav class="plop-index-tabs" id="toc-tabs" aria-label="前端工程化篇章节书签">
+          <a href="#overview" class="plop-ear-tab active" data-toc="overview">
+            <span class="ear-dot"></span>
+            <span>00 总纲与工程全景</span>
+          </a>
+          <a href="#modules" class="plop-ear-tab" data-toc="modules">
+            <span class="ear-dot mint"></span>
+            <span>01 模块化与摇树</span>
+          </a>
+          <a href="#bundlers" class="plop-ear-tab" data-toc="bundlers">
+            <span class="ear-dot periwinkle"></span>
+            <span>02 Webpack vs Vite</span>
+          </a>
+          <a href="#optimize-build" class="plop-ear-tab" data-toc="optimize-build">
+            <span class="ear-dot mustard"></span>
+            <span>03 转译提速与分包</span>
+          </a>
+          <a href="#pkg-monorepo" class="plop-ear-tab" data-toc="pkg-monorepo">
+            <span class="ear-dot pink"></span>
+            <span>04 pnpm 与 Monorepo</span>
+          </a>
+          <a href="#micro-fe" class="plop-ear-tab" data-toc="micro-fe">
+            <span class="ear-dot mint"></span>
+            <span>05 微前端与模块联邦</span>
+          </a>
+          <a href="#perf-monitor" class="plop-ear-tab" data-toc="perf-monitor">
+            <span class="ear-dot periwinkle"></span>
+            <span>06 性能指标与监控</span>
+          </a>
+          <a href="#quiz" class="plop-ear-tab" data-toc="quiz">
+            <span class="ear-dot mustard"></span>
+            <span>07 答题法·手写·自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="content">
+      <!-- 窄屏/平板横向章节导航栏 (< 1080px 自动显示) -->
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#overview" class="active">00 总纲全景</a>
+        <a href="#modules">01 模块与摇树</a>
+        <a href="#bundlers">02 Webpack/Vite</a>
+        <a href="#optimize-build">03 提速与分包</a>
+        <a href="#pkg-monorepo">04 pnpm/多包</a>
+        <a href="#micro-fe">05 微前端专章</a>
+        <a href="#perf-monitor">06 性能与监控</a>
+        <a href="#quiz">07 答题与自测</a>
+      </nav>
+
+      <div class="wb-sheet plop-journal-book">
+        <div class="washi-tape mustard"></div>
+
+        <!-- 左侧金属活页线圈书脊 (Spiral Ring Binder Spine) -->
+        <div class="journal-spine-rings" aria-hidden="true"></div>
+
+        <!-- 响应式手账刊头：左侧印章卡 + 右侧大标题 + 三阶段阅读车票 -->
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card" style="background:var(--plop-mustard);">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-tomato);">FE INTERVIEW / EP.04</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:28px; font-weight:900; color:var(--plop-ink); line-height:1.08; margin:6px 0;">Engineering</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 前端八股 · 工程化篇</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 前端八股专栏 · 第四篇</span>
+              <span class="plop-tag periwinkle">ESM 摇树 · Webpack vs Vite · 分包瘦身</span>
+              <span class="plop-tag mint">pnpm · 微前端沙箱与模块联邦</span>
+              <span class="plop-tag tomato">CWV 性能优化 · 监控与 SourceMap</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 34px); font-weight:900; color:var(--plop-ink-text); line-height:1.22; margin:0 0 8px;">
+              前端工程化与性能实战：架起「好写的源码」与「好跑的产物」之间的桥
+            </h1>
+            <p style="font-size:14.6px; color:var(--plop-ink-soft); margin:0 0 14px; font-weight:600; line-height:1.64;">
+              工程化面试最怕背成零散的配置项词典。其实从模块化、打包器、包管理、微前端到性能监控，全都在解决同一对矛盾：<strong>开发阶段我们希望模块拆得足够细、用最新语法、多团队独立发版互不踩脚；生产运行阶段浏览器却要求网络请求少、包体积小、长效缓存稳、压缩报错能还原到具体源码行</strong>。本篇聚焦真实项目的排障与优化实战，深入拆解微前端沙箱隔离，并把常考手写 Loader / Plugin / 极简打包器统一收纳在第 07 章附录中按需查阅。
+            </p>
+
+            <!-- 三阶段手账小票卡片 -->
+            <div class="wb-kpi-grid">
+              <a href="#modules" class="plop-ticket-kpi" style="background:var(--plop-mint);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">① 模块底座、构建与瘦身</div>
+                <div style="font-size:12px; font-weight:700;">章节 01—03：CJS vs ESM 摇树、Webpack vs Vite 与 HMR、构建提速与三层拆包</div>
+              </a>
+              <a href="#pkg-monorepo" class="plop-ticket-kpi" style="background:var(--plop-periwinkle);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">② 依赖治理、多包与微前端</div>
+                <div style="font-size:12px; font-weight:700;">章节 04—05：pnpm 硬链接灭幽灵依赖、Monorepo、qiankun / 无界 / 模块联邦深挖</div>
+              </a>
+              <a href="#perf-monitor" class="plop-ticket-kpi" style="background:var(--plop-bubblegum);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">③ 性能量化、监控与答题法</div>
+                <div style="font-size:12px; font-weight:700;">章节 06—07：LCP/INP/CLS 调优、错误采集与 SourceMap、手写附录与 10 题自测</div>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <noscript>
+          <div class="plop-callout warn" style="margin:14px 0;">
+            <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 静态阅读与无 JS 导航模式：</strong>当前环境未启用 JavaScript，下方已为您展示全篇 8 个章节的核心脉络摘要与独立章节 HTML 直达链接，点击任意章节即可直接阅读完整正文。
+          </div>
+        </noscript>
+
+        <div data-plop-section="engineering-sections/00-overview.html">
+          <section class="wb-card" id="overview" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/00-overview.html">00 · 总纲与工程全景：开发态与生产态的天然鸿沟、工程化四阶段闭环</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">跳出「工程化就是配 Webpack」的狭隘印象，用「开发态好写」与「生产态好跑」这对核心矛盾串起模块化、构建分包、多团队架构与线上可观测四大板块，在面试一开场就立住清晰的大局观。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/01-modules-treeshaking.html">
+          <section class="wb-card" id="modules" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/01-modules-treeshaking.html">01 · 模块化底座与摇树优化：CommonJS vs ESM 动态绑定、循环引用与 Tree-Shaking 实战</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">吃透 CommonJS 与 ES Modules 在加载时机和导出值传递上的本质区别，推演出两套规范面对循环依赖时的不同执行结果，读懂 package.json 多入口字段优先级，并亲手排查项目里「为什么引入的库没被 Tree-Shaking 摇掉」以及「为什么构建完样式突然丢了」。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/02-webpack-vite-hmr.html">
+          <section class="wb-card" id="bundlers" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/02-webpack-vite-hmr.html">02 · 构建双路线与热更新：Webpack 全量打包 vs Vite 按需编译、Loader/Plugin 与 HMR 保态</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">说清 Webpack 与 Vite 在本地开发态的架构分叉与复杂度差异，解释 Vite 依赖预构建到底解决了哪两个硬伤以及 Vite 在什么场景下也会变慢，用三句话分清 Loader 与 Plugin，并串通「改一行代码不刷新浏览器也能保住弹窗表单状态」的模块热替换（HMR）完整通信链路。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/03-transpile-split-speed.html">
+          <section class="wb-card" id="optimize-build" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/03-transpile-split-speed.html">03 · 语法转译、构建提速与产物体积瘦身：Babel/SWC 分工、缓存加速与三层拆包强缓存</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">分清「新语法转换」与「新 API 垫片」两件完全不同的事，明白为什么 Vite 不在开发编译期做 TypeScript 类型报错拦截，并拿出一套可直接搬进简历的「构建耗时从 90s 降到 10s」与「单包 4MB 拆成三层长效缓存分包」实战落地方案。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/04-pkg-monorepo.html">
+          <section class="wb-card" id="pkg-monorepo" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/04-pkg-monorepo.html">04 · 包管理与多项目协作：幽灵依赖根源、pnpm 硬链接拓扑与 Monorepo 增量构建</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">说清什么是幽灵依赖以及为什么现代前端团队纷纷切向 pnpm，画明白「全局内容寻址 Store + 硬链接 + 符号链接」既省几十 GB 磁盘又严格隔离依赖的目录结构，掌握锁文件与 CI 确定性安装纪律，并理清 Monorepo 的选型边界。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/05-micro-frontend.html">
+          <section class="wb-card" id="micro-fe" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/05-micro-frontend.html">05 · 微前端与模块联邦深度实战：iframe、qiankun 沙箱、无界双引擎与五大线上排障</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">这是中高级前端面试常问的重头戏——先划清「什么时候真该上微前端、什么时候用 Monorepo 就够了」，再讲透 iframe、qiankun 三代隔离机制、无界（wujie） 双容器设计与 Module Federation 模块联邦的核心差异，并掌握浮层样式丢失、子应用资源 404、多页签保活与内存回收五大实战排障方案。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/06-perf-monitor.html">
+          <section class="wb-card" id="perf-monitor" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/06-perf-monitor.html">06 · 性能指标量化与前端监控闭环：LCP/INP/CLS 对症调优、异常采集与 SourceMap 还原</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">用 Google 最新三大核心网页体验指标（LCP / INP / CLS）取代含糊的「感觉页面有点卡」，针对每项指标给出构建与渲染层的精准优化手段；亲手写出涵盖同步运行时、未捕获 Promise 与静态资源加载失败的前端监控采集代码，并打通生产环境不暴露源码却能精确还原报错行列号的 SourceMap 闭环。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="engineering-sections/07-quiz.html">
+          <section class="wb-card" id="quiz" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="engineering-sections/07-quiz.html">07 · 性能优化叙事法、手写附录与综合自测：四步答题模板、3 个手写题、10 道真题与 15 题速记</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">掌握把项目优化经历讲得有理有据的「基线 → 诊断 → 分层治理 → 门禁守卫」四步面试叙事法，按需查阅折叠收纳的 Loader / Plugin / 极简打包器手写代码模板，并通过 10 道工程化实战真题与 15 题速记表完成考前冲刺。</p>
+          </section>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+</body>
+</html>

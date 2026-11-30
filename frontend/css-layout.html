@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="前端八股专栏第三篇（CSS 布局与视觉渲染实战篇）：按几何计算到像素合成的浏览器管线，系统拆解选择器权重与变量隔离、标准/怪异盒模型与 BFC 结界、Flex 一维弹性与 min-width:0 溢出排障、Grid 二维网格与自适应卡片墙、定位与层叠上下文 z-index 失效根因、移动端 rem/vw/1px 适配及重排重绘与 GPU 合成层动画优化。" />
+  <title>前端八股专栏 · CSS 布局篇：几何布局、层叠与合成渲染实战 · note-garden 技术知识花园</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <script src="../assets/plop-garden.js"></script>
+  <script defer src="../assets/analytics.js"></script>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部固定导航与手账桌面材质切换栏
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="前端八股专栏分篇导航" style="margin-left:6px;">
+        <a href="index.html" title="第一篇：从声明式 UI 核心矛盾推导出 React 与 Vue 全部高频面试题"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> ① 框架篇</a>
+        <a href="js-ts.html" title="第二篇：栈堆内存、闭包与 this、原型链、Promise 并发与 TypeScript 工程实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> ② JS/TS 篇</a>
+        <a href="css-layout.html" class="active" aria-current="page" title="第三篇：盒模型与 BFC、Flex/Grid 实战、层叠上下文、响应式与合成层动画"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> ③ CSS 篇</a>
+        <a href="engineering.html" title="第四篇：模块化摇树、Webpack vs Vite、分包提速、pnpm、微前端与性能监控实战"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> ④ 工程化篇</a>
+        <a href="../browser/index.html" title="联动已完结专题：浏览器网络、DOM、事件循环、缓存与跨域"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 浏览器篇 ↗</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸栏：阅读进度贴 + 章节书签耳标 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与高频考点速查">
+      <div class="rail-sticky-cluster">
+        <!-- 1. 吉祥物模切贴纸 + 实时阅读进度条 -->
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 手账章节书签耳标 (Scroll-Spy 自动高亮当前章节) -->
+        <nav class="plop-index-tabs" id="toc-tabs" aria-label="CSS 布局篇章节书签">
+          <a href="#overview" class="plop-ear-tab active" data-toc="overview">
+            <span class="ear-dot"></span>
+            <span>00 样式计算全景</span>
+          </a>
+          <a href="#cascade-vars" class="plop-ear-tab" data-toc="cascade-vars">
+            <span class="ear-dot pink"></span>
+            <span>01 权重·层叠·工程隔离</span>
+          </a>
+          <a href="#box-bfc" class="plop-ear-tab" data-toc="box-bfc">
+            <span class="ear-dot mint"></span>
+            <span>02 盒模型与 BFC 结界</span>
+          </a>
+          <a href="#flex-practice" class="plop-ear-tab" data-toc="flex-practice">
+            <span class="ear-dot periwinkle"></span>
+            <span>03 Flex 计算与排障</span>
+          </a>
+          <a href="#grid-layouts" class="plop-ear-tab" data-toc="grid-layouts">
+            <span class="ear-dot mustard"></span>
+            <span>04 Grid 与经典布局</span>
+          </a>
+          <a href="#position-stacking" class="plop-ear-tab" data-toc="position-stacking">
+            <span class="ear-dot pink"></span>
+            <span>05 定位与 z-index 排障</span>
+          </a>
+          <a href="#responsive-gpu" class="plop-ear-tab" data-toc="responsive-gpu">
+            <span class="ear-dot mint"></span>
+            <span>06 响应式与合成动画</span>
+          </a>
+          <a href="#quiz" class="plop-ear-tab" data-toc="quiz">
+            <span class="ear-dot mustard"></span>
+            <span>07 手写代码与自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="content">
+      <!-- 窄屏/平板横向章节导航栏 (< 1080px 自动显示) -->
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#overview" class="active">00 渲染总纲</a>
+        <a href="#cascade-vars">01 层叠隔离</a>
+        <a href="#box-bfc">02 盒与BFC</a>
+        <a href="#flex-practice">03 Flex实战</a>
+        <a href="#grid-layouts">04 Grid布局</a>
+        <a href="#position-stacking">05 定位层叠</a>
+        <a href="#responsive-gpu">06 适配动画</a>
+        <a href="#quiz">07 代码与自测</a>
+      </nav>
+
+      <div class="wb-sheet plop-journal-book">
+        <div class="washi-tape mint"></div>
+
+        <!-- 左侧金属活页线圈书脊 (Spiral Ring Binder Spine) -->
+        <div class="journal-spine-rings" aria-hidden="true"></div>
+
+        <!-- 响应式手账刊头：左侧印章卡 + 右侧大标题 + 三阶段阅读车票 -->
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card" style="background:var(--plop-mint);">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-tomato);">FE INTERVIEW / EP.03</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:28px; font-weight:900; color:var(--plop-ink); line-height:1.08; margin:6px 0;">CSS × UI</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 前端八股 · 布局篇</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag mint"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 前端八股专栏 · 第三篇</span>
+              <span class="plop-tag periwinkle">盒模型 · BFC · Flex × Grid</span>
+              <span class="plop-tag bubblegum">层叠上下文 · z-index 排障</span>
+              <span class="plop-tag tomato">响应式大屏 · GPU 合成层动画</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 34px); font-weight:900; color:var(--plop-ink-text); line-height:1.22; margin:0 0 8px;">
+              CSS 几何布局、层叠上下文与合成渲染实战：彻底告别「凭感觉试样式」
+            </h1>
+            <p style="font-size:14.6px; color:var(--plop-ink-soft); margin:0 0 14px; font-weight:600; line-height:1.64;">
+              写样式之所以有时候觉得难摸清规律——把层级调到九万九依然被隔壁卡片压在底下、弹性子项加了省略号却把父容器撑破、动画一跑手机就发烫掉帧——往往是因为跳过了浏览器的计算次序。只要顺着「谁的样式生效（层叠与隔离）→ 单个盒子多大（盒模型与块级格式化上下文）→ 多个盒子怎么摆（一维弹性与二维网格）→ 前后谁盖住谁（层叠上下文）→ 怎么跳过重排直达显卡（图形处理器合成层）」这五步走，常见布局排障与面试题都能顺着因果推出来。
+            </p>
+
+            <!-- 三阶段手账小票卡片 -->
+            <div class="wb-kpi-grid">
+              <a href="#cascade-vars" class="plop-ticket-kpi" style="background:var(--plop-bubblegum);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">① 规则生效与单个盒子边界</div>
+                <div style="font-size:12px; font-weight:700;">章节 01—02：优先级与 Scoped/Modules 隔离、CSS 变量主题、盒模型与 BFC 结界</div>
+              </a>
+              <a href="#flex-practice" class="plop-ticket-kpi" style="background:var(--plop-periwinkle);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">② 一维弹性、二维网格与层叠</div>
+                <div style="font-size:12px; font-weight:700;">章节 03—05：flex:1 计算与撑破排障、Grid 免媒体查询卡片墙、z-index 失效根因</div>
+              </a>
+              <a href="#responsive-gpu" class="plop-ticket-kpi" style="background:var(--plop-mint);">
+                <div style="font-family:var(--font-head); font-size:15px; font-weight:900; color:var(--plop-ink-text);">③ 多端适配、大屏与渲染性能</div>
+                <div style="font-size:12px; font-weight:700;">章节 06—07：移动端 1px 与可视化大屏缩放、重排重绘与合成层、布局代码附录与自测</div>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <noscript>
+          <div class="plop-callout warn" style="margin:14px 0;">
+            <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 静态阅读与无 JS 导航模式：</strong>当前环境未启用 JavaScript，下方已为您展示全篇 8 个章节的核心脉络摘要与独立章节 HTML 直达链接，点击任意章节即可直接阅读完整正文。
+          </div>
+        </noscript>
+
+        <div data-plop-section="css-sections/00-overview.html">
+          <section class="wb-card" id="overview" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/00-overview.html">00 · 样式与布局全景：从规则匹配、几何排布到图层合成的五步问题域</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">把看似散乱的上百个层叠样式表（CSS，Cascading Style Sheets）属性装进浏览器渲染引擎的五个连续计算步骤里，遇到任何样式失效或动画卡顿，3 秒内判断问题出在哪一环。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/01-cascade-isolation.html">
+          <section class="wb-card" id="cascade-vars" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/01-cascade-isolation.html">01 · 层叠优先级、主题变量与工程样式隔离：权重三元组、:where()、CSS 变量与 Scoped 原理</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">精准口算任意复杂选择器的优先级权重（含现代 @layer 与零权重的 :where()），用原生 CSS 自定义属性实现零闪烁暗黑主题切换，并答透 Vue scoped / :deep()、CSS Modules 与 Tailwind 的样式隔离取舍。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/02-box-model-bfc.html">
+          <section class="wb-card" id="box-bfc" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/02-box-model-bfc.html">02 · 盒模型与格式化上下文（BFC）：尺寸基准、外边距折叠与 display: flow-root 独立结界</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">分清两种盒模型尺寸算法与 DOM 四组几何测量属性（client / offset / scroll / getBoundingClientRect），算准正负外边距合并结果，并用零副作用的 display: flow-root 创建 BFC 解决塌陷与穿透。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/03-flexbox-practice.html">
+          <section class="wb-card" id="flex-practice" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/03-flexbox-practice.html">03 · Flex 一维弹性布局深度实战：flex: 1 完整展开、空间分配计算与文本撑破容器排障</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">准确答出 flex: 1、flex: auto、flex: none 展开后的三个属性值，手算出 flex-grow 放大与 flex-shrink 加权压缩后的精确像素宽度，并用一行 min-width: 0 秒修 Flex 子容器单行省略号失效撑破页面的高频线上问题。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/04-grid-classic-layouts.html">
+          <section class="wb-card" id="grid-layouts" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/04-grid-classic-layouts.html">04 · Grid 二维网格与经典页面布局：Flex vs Grid 边界、auto-fill vs auto-fit 与隐藏属性对比</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">分清什么时候该用一维 Flex、什么时候该用二维 Grid，用一行 repeat(auto-fill, minmax(...)) 写出零媒体查询自适应卡片墙并答出它与 auto-fit 的微妙差异，同时掌握四种元素隐藏方式对布局、事件与性能的影响。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/05-position-stacking.html">
+          <section class="wb-card" id="position-stacking" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/05-position-stacking.html">05 · 五种定位与层叠上下文排障：sticky / fixed 失效陷阱与 z-index: 99999 被遮挡根因</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">一分钟排查线上 position: sticky 吸顶失灵与 position: fixed 弹窗跑偏的两大隐藏诱因，并通过层叠上下文（Stacking Context）图解彻底搞懂为什么 z-index: 99999 还会被 z-index: 2 压在底下。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/06-responsive-gpu-perf.html">
+          <section class="wb-card" id="responsive-gpu" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/06-responsive-gpu-perf.html">06 · 多端适配、可视化大屏与渲染性能：vw/clamp、高清屏 1px、重排重绘与 GPU 合成层</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">选准移动端 H5（vw / clamp / 100dvh + 高清屏真 1 物理像素线）与 16:9 数据可视化大屏（scale 等比缩放）的工程适配方案，并从渲染管线底层答透重排（Reflow）、重绘（Repaint）与 GPU 合成层动画的性能差异。</p>
+          </section>
+        </div>
+
+        <div data-plop-section="css-sections/07-quiz.html">
+          <section class="wb-card" id="quiz" style="background:var(--plop-paper); margin-bottom:14px;">
+            <h2 style="font-size:17px; margin:0 0 6px;"><a href="css-sections/07-quiz.html">07 · 常考样式代码附录与综合自测：4 组手写 CSS 片段、10 道排障真题与 15 题一句话速记</a></h2>
+            <p style="font-size:13.4px; margin:0; color:var(--plop-ink-soft);">按需展开查阅面试常考的 4 组经典 CSS 代码（居中布局、单多行省略号、纯 CSS 图形与固定宽高比、多栏与工作台布局），并通过 10 道样式排障真题与 15 题速记表完成自检。</p>
+          </section>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+</body>
+</html>

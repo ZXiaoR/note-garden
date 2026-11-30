@@ -1,0 +1,103 @@
+<!-- ====================================================================
+     PART 02: 盒模型与格式化上下文（BFC）
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="box-bfc">
+  <span class="wb-sec-num">02</span>
+  <span class="wb-sec-title">盒模型与格式化上下文（BFC）：尺寸基准、外边距折叠与 display: flow-root 独立结界</span>
+  <span class="plop-tag tomato">BORDER-BOX × MARGIN COLLAPSE × BFC FLOW-ROOT</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>分清两种盒模型尺寸算法与 DOM 四组几何测量属性（<code>client / offset / scroll / getBoundingClientRect</code>），算准正负外边距合并结果，并用零副作用的 <code>display: flow-root</code> 创建 BFC 解决塌陷与穿透。
+</div>
+
+<!-- 02.1 · 标准盒模型 vs 替代（怪异）盒模型与 DOM 尺寸 API -->
+<div class="wb-card" id="box-model-detail" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 02.1 · 盒模型与 JS 测量属性：box-sizing 基准差异及 clientWidth / offsetWidth / getBoundingClientRect</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> 02.1 两种盒模型尺寸算法与四组 DOM 几何测量 API 对比</h3>
+
+  <p>
+    每一个 HTML 元素在布局引擎眼里都是一个由内向外包含 <strong><code>content（内容）→ padding（内边距）→ border（边框）→ margin（外边距）</code></strong> 四层的矩形盒子。区别只在于当你写下 <code>width: 200px; padding: 20px; border: 2px solid;</code> 时，这个 <code>200px</code> 到底量的是哪一圈：
+  </p>
+  <ul style="margin:6px 0 12px;">
+    <li><strong>标准盒模型（<code>box-sizing: content-box</code>，浏览器出厂默认值）：</strong><code>width</code> 仅等于最里层的 <code>content</code> 宽，元素实际占用的总外框宽高达 <code>200 + 20×2 + 2×2 = 244px</code>——并排写两个 <code>width: 50%; padding: 16px</code> 的卡片会直接把父容器撑换行。</li>
+    <li><strong>替代盒模型（<code>box-sizing: border-box</code>，现代工程全局标配）：</strong><code>width: 200px</code> 直接锁死从左边框外沿到右边框外沿的<strong>可见盒子总宽</strong>（<code>content + padding + border = 200px</code>），内容区自动向内挤压为 <code>156px</code>，栅格百分比排版严丝合缝。</li>
+  </ul>
+
+  <div class="table-wrap" style="margin:10px 0 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:28%">JS 读取元素几何尺寸 API</th>
+          <th style="width:36%">精确包含哪几层（均不含 margin）</th>
+          <th>精度类型与实战注意点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>el.clientWidth / clientHeight</code></strong></td>
+          <td><code>content + padding</code>（不含边框，不含滚动条轨道宽度）</td>
+          <td><strong>四舍五入整数</strong>；常用于读取可视视口净宽 <code>document.documentElement.clientWidth</code>。</td>
+        </tr>
+        <tr>
+          <td><strong><code>el.offsetWidth / offsetHeight</code></strong></td>
+          <td><code>content + padding + border + 滚动条</code>（可见实体外框）</td>
+          <td><strong>四舍五入整数</strong>；读取的是布局树原始尺寸，<strong>不受 <code>transform: scale(0.5)</code> 缩放影响</strong>。</td>
+        </tr>
+        <tr>
+          <td><strong><code>el.scrollWidth / scrollHeight</code></strong></td>
+          <td>包含被滚动隐藏部分的<strong>完整内容总宽高 + padding</strong></td>
+          <td>判断单行/多行文本是否真正发生了省略号截断（从而决定要不要弹 Tooltip）：<code>el.scrollWidth &gt; el.clientWidth</code>。</td>
+        </tr>
+        <tr>
+          <td><strong><code>el.getBoundingClientRect()</code></strong></td>
+          <td>元素在<strong>最终屏幕视口坐标系</strong>中的真实渲染矩形 <code>{ width, height, top, left }</code></td>
+          <td><strong>高精度浮点数</strong>，且<strong>计入 <code>transform: scale()</code> 缩放后的最终视觉大小</strong>（拖拽定位、虚拟列表动态测高首选）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 02.2 · 外边距合并（Margin Collapse）与 BFC 独立结界 -->
+<div class="wb-card" id="bfc-enclave" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-layers"></use></svg> 02.2 · 外边距合并与 BFC：同处一个流才会折叠，建一座 flow-root 结界立刻隔离</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-layers"></use></svg> 02.2 垂直外边距合并规律与 BFC 独立渲染结界应用</h3>
+
+  <p>
+    在普通文档流（同一块级格式化上下文）中，<strong>相邻块级盒子的垂直上下 <code>margin</code> 不会相加，而是会发生合并（水平左右 <code>margin</code> 永不合并）</strong>：两个正数取较大值（<code>20px</code> 与 <code>30px</code> 合并为 <code>30px</code>）；一正一负直接相加（<code>30px + (-10px) = 20px</code>）；两个负数取绝对值更大的负数。最容易踩坑的是<strong>「父子 <code>margin-top</code> 穿透」</strong>——当父盒子没有上边框、没有上 <code>padding</code>，你在第一个子元素上写 <code>margin-top: 24px</code> 想让子元素往下挪，结果子元素紧贴父盒子顶边没动，反而把<strong>整个父盒子连带着从外面往下拽了 24px</strong>。
+  </p>
+
+  <p>
+    解决它的标准方案就是给父盒子触发<strong>块级格式化上下文（<code>BFC</code>，Block Formatting Context）</strong>。不必死背规范条文，直接把 BFC 理解成在页面上划出了一个<strong>「边界密封的独立小房间」</strong>：房间里算高度时连浮动元素也一并计入，房间里面的子元素设置 <code>margin</code> 不会穿透墙壁影响到房间外面，同时这个小房间本身也不会被外面的浮动元素遮盖。
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> bfc-modern.css — 触发 BFC 的方式对比：为什么优先用 display: flow-root 替代 overflow: hidden</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-bfc-flowroot', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-bfc-flowroot"><code><span class="c-cm">/* 旧派习惯：用 overflow: hidden / auto 触发 BFC —— 副作用是把卡片内部的悬浮下拉菜单、气泡阴影一并裁掉了 */</span>
+<span class="c-cm">/* 现代标准首选：display: flow-root —— 专职无副作用创建一个全新的 BFC 结界，不裁剪溢出、不改定位行为 */</span>
+.card-container {
+  display: flow-root; <span class="c-cm">/* 一行同时解决：① 内部子元素 margin-top 不再向外穿透；② 包住内部浮动子元素防高度塌陷 */</span>
+}
+
+<span class="c-cm">/* 其他天然自带独立格式化结界（内部子项本身就不发生垂直 margin 合并）的容器：</span>
+<span class="c-cm">   display: flex（创建弹性格式化上下文 FFC，Flex Formatting Context）、display: grid（创建网格格式化上下文 GFC，Grid Formatting Context）、position: absolute / fixed */</span></code></pre>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="box-bfc-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · 上面盒子 <code>margin-bottom: 30px</code>，紧挨着的下面盒子 <code>margin-top: 20px</code>，两个盒子边框之间的实际间距是多少？怎么在不改 HTML 结构的前提下让它们变成 50px？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">默认在同一个普通文档流里会发生相邻兄弟垂直外边距合并，取较大值 <strong><code>30px</code></strong>。如果业务确实需要上下间距完整叠加成 <code>50px</code>，最干净的做法是直接把外层父容器设为 <strong><code>display: flex; flex-direction: column;</code></strong>（Flex 容器内的子项处于弹性格式化上下文 FFC，相邻子项的上下 <code>margin</code> 永不折叠；或者直接删掉子项 <code>margin</code>，统一用父容器的 <code>gap: 50px</code> 控制间距，语义更纯粹）。</p>
+    </div>
+  </details>
+</div>

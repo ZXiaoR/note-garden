@@ -1,0 +1,141 @@
+<!-- ====================================================================
+     PART 01: 类型系统、栈堆内存与垃圾回收排障
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="types-memory">
+  <span class="wb-sec-num">01</span>
+  <span class="wb-sec-title">类型系统、栈堆内存与垃圾回收排障：精确类型判断、浮点金额坑与四类内存泄漏</span>
+  <span class="plop-tag tomato">DATA TYPES × IEEE 754 × V8 GC × MEMORY LEAKS</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>准确区分 8 种标准数据类型及四种类型判断手段的适用边界，解释并规避 <code>0.1 + 0.2 !== 0.3</code> 的电商金额精度缺陷，选准浅拷贝与 <code>structuredClone</code> 深拷贝方案，并借助 Chrome Memory 面板排查四类常见线上内存泄漏。
+</div>
+
+<!-- 01.1 · 8 种数据类型与四种判断方法边界 -->
+<div class="wb-card" id="type-checking" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 01.1 · 数据类型与判别边界：7 种原始类型 + Object 引用类型及四种检测工具取舍</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 01.1 八种数据类型与四种判断方式的真实边界</h3>
+
+  <p>
+    按最新 ECMAScript 规范，JavaScript 共有 <strong>8 种语言类型</strong>：7 种不可变的<strong>原始类型（Primitive）</strong>——<code>Undefined</code>、<code>Null</code>、<code>Boolean</code>、<code>Number</code>、<code>BigInt</code>（任意精度大整数，字面量末尾加 <code>n</code>）、<code>String</code>、<code>Symbol</code>，以及唯一的引用类型 <strong><code>Object</code></strong>（函数、数组、日期、正则、<code>Map / Set</code> 在底层都是特殊的对象）。在工程中，没有哪一种语法能单独通吃所有判断场景，需要按目标分层选用：
+  </p>
+
+  <div class="table-wrap" style="margin:12px 0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">检测手段</th>
+          <th style="width:34%">最擅长的场景</th>
+          <th>核心盲区与面试必知根因</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>typeof val</code></strong></td>
+          <td>最快判断除 <code>null</code> 外的 <strong>6 种原始类型</strong>以及函数（<code>typeof fn === 'function'</code>）</td>
+          <td>① <strong>历史遗留缺陷：<code>typeof null === 'object'</code></strong>（早期 32 位引擎用低三位二进制 <code>000</code> 标记对象指针，而空指针 <code>null</code> 全是 0，被误判为对象）；② 除函数外的所有对象（数组、日期、正则）一律返回 <code>'object'</code>，无法细分。</td>
+        </tr>
+        <tr>
+          <td><strong><code>obj instanceof Ctor</code></strong></td>
+          <td>判断某个自定义类实例是否处于 <code>Ctor.prototype</code> 原型链上</td>
+          <td>① 不能测原始类型（<code>'hi' instanceof String</code> 为 <code>false</code>）；② <strong>跨窗口 / 跨 <code>iframe</code> 失效</strong>——不同 <code>iframe</code> 各自拥有独立的全局 <code>Array</code> 构造函数，子窗口传来的数组在父窗口跑 <code>arr instanceof Array</code> 会返回 <code>false</code>。</td>
+        </tr>
+        <tr>
+          <td><strong><code>Array.isArray(val)</code></strong> / <code>Number.isNaN(val)</code></td>
+          <td>专门精准识别数组、真正的 <code>NaN</code></td>
+          <td><code>Array.isArray</code> 直接检查引擎内部槽位，<strong>跨 <code>iframe</code> 依然稳健可靠</strong>；<code>Number.isNaN</code> 不会像全局老函数 <code>isNaN('abc')</code> 那样先把字符串强转成数字而误报 <code>true</code>。</td>
+        </tr>
+        <tr>
+          <td><strong><code>Object.prototype.toString.call(val)</code></strong></td>
+          <td>通用基础库精确识别全部内置类型（返回如 <code>'[object Date]'</code>、<code>'[object RegExp]'</code>）</td>
+          <td>必须通过 <code>.call(val)</code> 借用顶层 <code>Object.prototype</code> 上的原始方法，因为 <code>Array</code>、<code>Number</code> 等子类型各自重写了自己的 <code>toString()</code>（注意：若第三方对象自定义了 <code>[Symbol.toStringTag]</code> 属性，返回值也会随之改变）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="font-size:13.2px; color:var(--plop-ink-soft); margin:8px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> <strong>相等比较三兄弟（<code>==</code> vs <code>===</code> vs <code>Object.is</code>）：</strong>日常业务一律启用 ESLint <code>eqeqeq</code> 强制使用严格相等 <code>===</code>（唯一常见的宽松例外是 <code>val == null</code> 可同时命中 <code>null</code> 与 <code>undefined</code>）。而 React <code>useState</code> / <code>memo</code> 底层采用 <strong><code>Object.is(a, b)</code></strong>，它在 <code>===</code> 基础上修正了两处直觉反常：① <code>Object.is(NaN, NaN)</code> 为 <strong><code>true</code></strong>（避免状态反复赋为 <code>NaN</code> 时死循环重渲染）；② <code>Object.is(+0, -0)</code> 为 <strong><code>false</code></strong>。
+  </p>
+</div>
+
+<!-- 01.2 · 数字精度、深浅拷贝与 V8 内存泄漏实战排障 -->
+<div class="wb-card" id="precision-and-gc" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 01.2 · 数值精度与内存排障：IEEE 754 金额计算规范、structuredClone 与四类内存泄漏</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cpu"></use></svg> 01.2 浮点数精度问题、深浅拷贝边界与 V8 垃圾回收排障</h3>
+
+  <p>
+    <strong>1. 为什么 <code>0.1 + 0.2 === 0.30000000000000004</code>，以及大整数为什么会丢尾数？</strong>JavaScript 的 <code>Number</code> 遵循 <strong>IEEE 754 双精度 64 位二进制浮点数</strong>标准（1 位符号位 + 11 位指数位 + <strong>52 位有效尾数位</strong>）。十进制的 <code>0.1</code> 转成二进制是无限循环小数 <code>0.0001100110011...</code>，存入 52 位尾数时被迫发生舍入截断，两个截断误差相加便露出了微小尾巴；同理，52 位尾数能精确表示的最大安全整数只有 <code>Number.MAX_SAFE_INTEGER</code>（即 <code>2<sup>53</sup> - 1 = 9007199254740991</code>，16 位十进制数）。
+  </p>
+
+  <div class="plop-callout warn" style="margin:10px 0 14px;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 真实业务避坑（电商金额与后端雪花 ID）：</strong>
+    <ul style="margin:6px 0 0; padding-left:18px;">
+      <li><strong>后端 64 位雪花订单号丢精度：</strong>后端数据库主键常为 19 位长整数（如 <code>7382910485739201539</code>），若 JSON 直接返回数字类型，浏览器 <code>JSON.parse</code> 瞬间就会把最后三位抹平变成 <code>...500</code> 导致查单 404。<strong>标准修法：</strong>约定后端接口将超过 53 位的 ID 序列化为<strong>字符串 <code>string</code></strong> 下发，前端需要运算时转 <code>BigInt</code>。</li>
+      <li><strong>商品金额与优惠券计算：</strong>传输与计算统一以<strong>最小货币单位「分」作为整数</strong>运算（如 <code>19.90</code> 元存为 <code>1990</code> 分，展示时再格式化小数点）；涉及复杂税率或多币种汇率乘除时，引入定点数库 <code>decimal.js</code> / <code>big.js</code>。</li>
+    </ul>
+  </div>
+
+  <p>
+    <strong>2. 浅拷贝 vs 深拷贝工程选型：</strong>展开运算符 <code>{ ...obj }</code> 与 <code>Object.assign</code> 只复制第一层属性，内部嵌套对象依然共享同一块堆内存地址。需要彻底隔离引用时：
+  </p>
+  <ul style="margin:6px 0 12px;">
+    <li><strong><code>JSON.parse(JSON.stringify(obj))</code> 的局限：</strong>遇到<strong>循环引用直接抛错</strong>，自动丢失函数、<code>undefined</code>、<code>Symbol</code>，且把 <code>Date</code> 变成字符串、<code>RegExp / Error</code> 变成空对象 <code>{}</code>、<code>NaN / Infinity</code> 变成 <code>null</code>。</li>
+    <li><strong>现代浏览器与 Node 17+ 原生首选 <code>structuredClone(obj)</code>：</strong>原生 C++ 层实现，<strong>天然支持循环引用、<code>Date</code>、<code>RegExp</code>、<code>Map / Set</code>、<code>ArrayBuffer</code></strong>（注：唯一不能克隆的是<strong>函数、DOM 节点与原型链</strong>——若面试要求手写兼顾 Symbol 与循环引用的 JS 版深拷贝，详见第 07 章手写附录 B）。</li>
+  </ul>
+
+  <p>
+    <strong>3. V8 分代垃圾回收（<code>GC</code>，Garbage Collection）与线上四类内存泄漏定位：</strong>V8 把堆内存分为两块——<strong>新生代（Young Generation，空间小，存放朝生暮死的短命对象，采用 Scavenge 复制算法在 From/To 半空间快速对调清理）</strong>和<strong>老生代（Old Generation，经历多轮回收仍存活的大对象与长命对象晋升至此，采用并发标记-清除 Mark-Sweep 加增量标记-整理 Mark-Compact 消除内存碎片）</strong>。判定一个对象能不能收，唯一标准是<strong>「从根对象（全局对象、当前调用栈活动变量）出发是否仍然可达」</strong>。线上页面越用越卡甚至崩溃，90% 出在下面四条意外保留的引用链：
+  </p>
+
+  <div class="wb-grid-2" style="margin:12px 0 0;">
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <span class="plop-tag tomato" style="margin-bottom:5px;">泄漏 ① · 组件卸载未清全局监听或定时器</span>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        在组件挂载时绑了 <code>window.addEventListener('resize', fn)</code>、<code>setInterval</code> 或 EventBus 订阅，卸载时忘了 <code>removeEventListener / clearInterval</code>（或传入了匿名函数导致根本解绑不掉），回调函数闭包会把整个组件实例一直拽在老生代里。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <span class="plop-tag periwinkle" style="margin-bottom:5px;">泄漏 ② · 游离 DOM 树（Detached DOM）</span>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        虽然调用了 <code>el.remove()</code> 把弹窗从页面文档树摘掉了，但某个模块顶层的 JS 对象或数组还存着 <code>cache.modalEl = el</code>——引擎会连同这个节点及其整棵父子 DOM 子树全部保留在内存中（Chrome Memory 拍堆快照搜 <code>Detached</code> 即可直接定位）。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <span class="plop-tag mint" style="margin-bottom:5px;">泄漏 ③ · 无上限增长的模块级缓存</span>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        为了省计算在文件顶层写 <code>const cache = new Map()</code> 只往里塞从不淘汰。<strong>修法：</strong>以对象为键时改用弱引用的 <code>WeakMap</code>；以字符串 URL 为键时必须配最大容量淘汰策略（<code>LRU</code>，Least Recently Used，最近最少使用）。
+      </p>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <span class="plop-tag" style="margin-bottom:5px;">泄漏 ④ · 大屏长连接与控制台打印引用</span>
+      <p style="font-size:12.8px; margin:0; color:var(--plop-ink-soft); line-height:1.6;">
+        可视化大屏 24 小时挂机时，WebSocket 高频推流不断往日志数组 <code>push</code> 不裁剪长度，或在生产环境高频 <code>console.log(hugeObject)</code>（部分浏览器控制台为支持展开查看会持有打印对象的引用）。
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="types-memory-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:10px;">
+    <summary><span class="plop-drawer-title">思考 01 · 在组件里写 <code>window.addEventListener('scroll', this.onScroll.bind(this))</code>，卸载时写 <code>window.removeEventListener('scroll', this.onScroll.bind(this))</code>，监听能解绑成功吗？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><strong>无法解绑。</strong>因为每次调用 <code>.bind(this)</code> 都会返回一个<strong>全新的绑定函数实例</strong>，前后两次传入的函数引用根本不是同一个地址。正确做法是：① 把绑定后的函数引用保存在实例字段上（或直接写成类箭头属性 <code>onScroll = () =&gt; {}</code>）再成对绑定/解绑；② 更推荐现代标准写法——传入 <strong><code>AbortController</code> 的 <code>{ signal: controller.signal }</code></strong>，组件卸载时一行 <code>controller.abort()</code> 就能一次性清掉该组件注册的所有全局事件监听器。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer" style="margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 02 · 线上用户反馈某个单页后台来回切十几次路由后风扇狂转、内存飙到 1.5GB，在 Chrome DevTools 里怎么用最短步骤揪出泄漏点？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;">标准「三明治快照对比法」：① 打开 <strong>Memory（内存）面板</strong>，先点左上角小垃圾桶图标手动触发一次 GC，拍下基准堆快照 <code>Snapshot 1</code>；② 进入可疑页面操作一番后再切回原页面，再点一次小垃圾桶强制 GC，拍下 <code>Snapshot 2</code>；③ 在 <code>Snapshot 2</code> 视图顶部下拉框切换为 <strong><code>Comparison</code>（与 Snapshot 1 对比）</strong>，按 <code># Delta</code> 或 <code>Retained Size</code> 降序排列，或直接在过滤器输入 <code>Detached</code>，点开残留对象下方的 <code>Retainers</code> 引用链即可直接定位是哪行代码拽住了它。</p>
+    </div>
+  </details>
+</div>

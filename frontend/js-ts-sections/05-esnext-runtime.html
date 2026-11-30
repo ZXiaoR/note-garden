@@ -1,0 +1,89 @@
+<!-- ====================================================================
+     PART 05: 现代 ES6+ 工程高频特性
+     ==================================================================== -->
+<div class="wb-sec-header mint" id="esnext-runtime">
+  <span class="wb-sec-num">05</span>
+  <span class="wb-sec-title">现代 ES6+ 工程高频特性：Map vs WeakMap、空值合并 ?? 避坑、迭代器与非破坏性数组方法</span>
+  <span class="plop-tag periwinkle">WEAKMAP × NULLISH COALESCING × IMMUTABLE ARRAY</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>答透 <code>Map</code> 与 <code>WeakMap</code> 的设计分工，彻底杜绝用 <code>||</code> 给表单默认值时误杀数字 <code>0</code> 的线上事故，理解 <code>for...of</code> 背后的可迭代协议，并熟练用现代非破坏性数组方法简化状态更新。
+</div>
+
+<!-- 05.1 · Map / WeakMap 选型与现代安全运算符避坑 -->
+<div class="wb-card" id="map-and-operators" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 05.1 · 集合容器与默认值陷阱：Object / Map / WeakMap 对比与 ?? vs || 边界</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 05.1 Object、Map 与 WeakMap 选型边界及空值合并 ?? 避坑</h3>
+
+  <div class="table-wrap" style="margin:10px 0 14px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:18%">对比维度</th>
+          <th style="width:26%">普通对象 <code>Object</code></th>
+          <th style="width:28%"><code>Map</code> 字典集合</th>
+          <th style="width:28%"><code>WeakMap</code> 弱引用字典</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>允许的键（Key）类型</strong></td>
+          <td>仅支持 <code>string</code> 或 <code>Symbol</code>（传数字或对象会被强转成字符串 <code>"[object Object]"</code>）</td>
+          <td><strong>任意类型</strong>（原始值、对象、函数、DOM 节点均可作键）</td>
+          <td><strong>仅限对象或非全局注册 Symbol</strong>（原始值不能作弱引用键）</td>
+        </tr>
+        <tr>
+          <td><strong>遍历能力与大小统计</strong></td>
+          <td>需转数组 <code>Object.keys(o).length</code>，且要防原型链属性混入</td>
+          <td>严格保留插入顺序，<code>map.size</code> 为 <code>O(1)</code> 实时读取，原生支持 <code>for...of</code></td>
+          <td><strong>不可遍历、没有 <code>.size</code> 和 <code>.clear()</code></strong>（因为 GC 回收时机不确定）</td>
+        </tr>
+        <tr>
+          <td><strong>垃圾回收与典型用途</strong></td>
+          <td>固定字段结构的业务实体、JSON 序列化传输载体</td>
+          <td>高频增删查的动态键值缓存、非字符串键映射表</td>
+          <td><strong>给第三方对象或 DOM 节点挂载附加元数据</strong>（Vue 3 <code>targetMap</code>、深拷贝防循环引用哈希表），宿主销毁自动释放内存</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> modern-es-practice.js — 空值合并 ?? 救回 0 元价格、可迭代协议与非破坏性数组更新</span>
+      <button class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-esnext', this)">复制</button>
+    </div>
+    <pre class="plop-code-pre" id="code-esnext"><code><span class="c-cm">// 1. 经典线上缺陷：优惠后实付金额 discountPrice = 0 元，或表格页码 offset = 0</span>
+<span class="c-kw">const</span> rawPrice = <span class="c-num">0</span>;
+<span class="c-kw">const</span> wrongDisplay = rawPrice || <span class="c-num">99</span>; <span class="c-cm">// 结果变成 99，因为 || 把所有假值（0、''、false、NaN）全当成空</span>
+<span class="c-kw">const</span> rightDisplay = rawPrice ?? <span class="c-num">99</span>; <span class="c-cm">// 结果保留 0，因为 ?? 只在左侧严格等于 null 或 undefined 时才兜底</span>
+
+<span class="c-cm">// 2. 为什么数组、字符串、Map、Set 都能跑 for...of，唯独普通对象 { a: 1 } 跑 for...of 报错？</span>
+<span class="c-cm">// 因为 for...of 认的是对象身上有没有实现可迭代协议 [Symbol.iterator]() 方法（每次调用 next() 返回 { value, done }）</span>
+<span class="c-kw">const</span> range = {
+  from: <span class="c-num">1</span>, to: <span class="c-num">3</span>,
+  *[<span class="c-fn">Symbol.iterator</span>]() { <span class="c-kw">for</span> (<span class="c-kw">let</span> n = <span class="c-kw">this</span>.from; n &lt;= <span class="c-kw">this</span>.to; n++) <span class="c-kw">yield</span> n; } <span class="c-cm">// 用生成器 1 行实现自定义可迭代对象</span>
+};
+console.<span class="c-fn">log</span>([...range]); <span class="c-cm">// [1, 2, 3] —— 同时自动解锁展开运算符与数组解构</span>
+
+<span class="c-cm">// 3. ES2023 非破坏性数组方法（toSorted / toReversed / toSpliced / with）：React 不可变状态的福音</span>
+<span class="c-cm">// 传统 arr.sort() / reverse() / splice() 会直接原地篡改原数组，在 React 中直接用会破坏不可变性导致不更新或顺序错乱</span>
+<span class="c-kw">const</span> scores = [<span class="c-num">85</span>, <span class="c-num">98</span>, <span class="c-num">72</span>];
+<span class="c-kw">const</span> sorted = scores.<span class="c-fn">toSorted</span>((a, b) =&gt; b - a); <span class="c-cm">// 返回新数组 [98, 85, 72]，原 scores 保持 [85, 98, 72] 丝毫未动</span>
+<span class="c-kw">const</span> updated = scores.<span class="c-fn">with</span>(<span class="c-num">1</span>, <span class="c-num">100</span>);             <span class="c-cm">// 返回替换第 1 项后的新数组 [85, 100, 72]</span></code></pre>
+  </div>
+</div>
+
+<!-- 章末即时场景自测 -->
+<div class="wb-card" id="esnext-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 本章即时场景检验（先自己在脑中作答，再展开核对）</div>
+
+  <details class="plop-drawer" style="margin-top:10px; margin-bottom:4px;">
+    <summary><span class="plop-drawer-title">思考 01 · <code>for...in</code> 和 <code>for...of</code> 在遍历时核心区别是什么？为什么代码规范严禁直接用 <code>for...in</code> 遍历数组？</span></summary>
+    <div class="drawer-body">
+      <p style="margin:0;"><code>for...in</code> 遍历的是对象<strong>自身及整条原型链上所有可枚举的字符串键名（Key）</strong>；<code>for...of</code> 遍历的是可迭代对象产出的<strong>元素值（Value）</strong>。对数组使用 <code>for...in</code> 有三大隐患：① 拿到的下标 <code>i</code> 是<strong>字符串 <code>'0', '1'</code></strong> 而非数字，写 <code>i + 1</code> 会拼成 <code>'01'</code>；② 如果第三方库给 <code>Array.prototype</code> 挂了可枚举扩展方法，会被一并扫出来；③ 遍历顺序在稀疏数组场景下不如索引迭代稳定。遍历对象自身键值优先用 <code>Object.entries(obj)</code>，遍历数组/集合优先用 <code>for...of</code> 或数组方法。</p>
+    </div>
+  </details>
+</div>
