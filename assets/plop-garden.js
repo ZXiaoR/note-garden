@@ -20,7 +20,7 @@
     { path: 'ai/index.html', icon: 'plop-ico-spark', title: 'Gemini 4 Carbon', dot: '', group: 'ai' },
     { path: 'ai/memory.html', icon: 'plop-ico-moon', title: 'Agent 记忆架构', dot: 'pink', group: 'ai' },
     { path: 'ai/context-memory.html', icon: 'plop-ico-puzzle', title: '上下文与记忆工程', dot: 'mustard', group: 'ai' },
-    { path: 'ai/qdrant.html', icon: 'plop-ico-target', title: 'Qdrant 与 RAG 检索', dot: 'tomato', group: 'ai', recent: true },
+    { path: 'ai/qdrant.html', aliases: ['ai/rag-engineering.html', 'ai/rag-engineering'], icon: 'plop-ico-target', title: 'Qdrant 与 RAG 全链路', dot: 'tomato', group: 'ai', recent: true },
     { path: 'ai/sse-idempotency.html', icon: 'plop-ico-radar', title: 'SSE · 幂等 · 上下文压缩', dot: 'mustard', group: 'ai', recent: true },
     { path: 'ai/agent-production.html', icon: 'plop-ico-shield', title: 'Agent 生产工程化全景', dot: 'pink', group: 'ai', recent: true },
     { path: 'pi-agent/index.html', icon: 'plop-ico-bot', title: 'Coding Agent (pi)', dot: 'periwinkle', group: 'ai' },
