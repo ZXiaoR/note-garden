@@ -1219,6 +1219,56 @@
       }
     });
 
+    // 移动端顶部汉堡菜单：默认收起分篇切换与材质栏，点击展开
+    const headerBar = document.querySelector('.plop-console, .plop-craft-bar');
+    if (headerBar && !headerBar.querySelector('.plop-nav-burger')) {
+      const burger = document.createElement('button');
+      burger.type = 'button';
+      burger.className = 'plop-nav-burger';
+      burger.setAttribute('aria-label', '展开导航与桌面材质');
+      burger.setAttribute('aria-expanded', 'false');
+      burger.innerHTML =
+        '<svg class="ico-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>' +
+        '<svg class="ico-close" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
+        '<span>菜单</span>';
+      if (headerBar.classList.contains('plop-console')) {
+        const firstGroup = headerBar.querySelector('.console-group');
+        const editionSwitch = firstGroup && firstGroup.querySelector('.plop-edition-switch');
+        if (firstGroup) {
+          if (editionSwitch) firstGroup.insertBefore(burger, editionSwitch);
+          else firstGroup.appendChild(burger);
+        }
+      } else {
+        const logo = headerBar.querySelector('.plop-logo-badge');
+        if (logo && logo.nextSibling) headerBar.insertBefore(burger, logo.nextSibling);
+        else headerBar.appendChild(burger);
+      }
+      const setMenuOpen = open => {
+        headerBar.classList.toggle('is-menu-open', open);
+        burger.setAttribute('aria-expanded', String(open));
+        burger.setAttribute('aria-label', open ? '收起导航与桌面材质' : '展开导航与桌面材质');
+      };
+      burger.addEventListener('click', e => {
+        e.stopPropagation();
+        setMenuOpen(!headerBar.classList.contains('is-menu-open'));
+      });
+      document.addEventListener('pointerdown', e => {
+        if (headerBar.classList.contains('is-menu-open') && !headerBar.contains(e.target)) {
+          setMenuOpen(false);
+        }
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && headerBar.classList.contains('is-menu-open')) {
+          setMenuOpen(false);
+        }
+      });
+      window.addEventListener('resize', () => {
+        if (window.innerWidth > 768 && headerBar.classList.contains('is-menu-open')) {
+          setMenuOpen(false);
+        }
+      });
+    }
+
     initWorkbenchScrollSpy();
     revealHashTarget(false);
     loadPlopSections();
