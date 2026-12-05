@@ -1,0 +1,186 @@
+<!-- ====================================================================
+     PART 04: 事务与并发加锁 · 报错中止规则、SAVEPOINT、隔离级别与并发更新保护
+     ==================================================================== -->
+<div class="wb-sec-header" id="trx">
+  <span class="wb-sec-num">04</span>
+  <span class="wb-sec-title">事务与并发加锁：报错中止规则、SAVEPOINT、隔离级别与并发保护</span>
+  <span class="plop-tag mustard">ABORTED STATE · SAVEPOINT · ISOLATION LEVELS · CONCURRENT LOCKING</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>处理好 PostgreSQL 显式事务报错后整块锁定为 <code>ABORTED</code> 的特性与 <code>SAVEPOINT</code> 局部恢复，分清 <code>Read Committed</code> 与 <code>Repeatable Read</code> 在并发扣款时的行为差异，并正确选用原子条件更新与行级锁防超卖。
+</div>
+
+<!-- 04.1 · 事务报错中止规则（ABORTED）与 SAVEPOINT 局部容错 -->
+<div class="wb-card" id="mvcc" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 04.1 · 事务状态机：<code>BEGIN / COMMIT / ROLLBACK</code>、报错自动进入 <code>ABORTED</code> 与 <code>SAVEPOINT</code> 局部恢复</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 04.1 显式事务报错中止规则与 <code>SAVEPOINT</code> 局部容错</h3>
+
+  <p>
+    单条 SQL 能用上一章的 <code>ON CONFLICT</code> 保证原子性，而跨多张表的转账或下单则需要 <code>BEGIN ... COMMIT</code> 显式事务块。从 MySQL 迁移到 PostgreSQL 时，最常踩中的运行期差异是<strong>事务内某条语句报错后的会话状态流转</strong>：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> savepoint_recovery.ts · 事务内非核心步骤报错后的局部回滚恢复</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-savepoint', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-savepoint"><code><span class="c-cm">// 业务诉求：主流程转账必须成功；附赠积分日志若因重复键失败，仅跳过积分而不回滚主转账</span>
+<span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'BEGIN'</span>);
+
+<span class="c-cm">// 步骤 1：核心扣款（若此处失败，直接跳入外层 catch 整体 ROLLBACK）</span>
+<span class="c-kw">await</span> client.<span class="c-fn">query</span>(
+  <span class="c-str">'UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance &gt;= $1'</span>,
+  [<span class="c-str">'100.00'</span>, fromId]
+);
+
+<span class="c-cm">// 步骤 2：在允许降级的子步骤前打上保存点 sp_bonus</span>
+<span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'SAVEPOINT sp_bonus'</span>);
+<span class="c-kw">try</span> {
+  <span class="c-kw">await</span> client.<span class="c-fn">query</span>(
+    <span class="c-str">'INSERT INTO bonus_logs (user_id, biz_no) VALUES ($1, $2)'</span>,
+    [fromId, bizNo]
+  );
+  <span class="c-cm">// 成功则释放保存点元数据（改动保留在主事务中）</span>
+  <span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'RELEASE SAVEPOINT sp_bonus'</span>);
+} <span class="c-kw">catch</span> (_subErr) {
+  <span class="c-cm">// 【关键】一旦子步骤报错，事务已进入 ABORTED 状态；</span>
+  <span class="c-cm">// 必须先 ROLLBACK TO SAVEPOINT 才能清除中止标志，否则后续所有 SQL 全部报错！</span>
+  <span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'ROLLBACK TO SAVEPOINT sp_bonus'</span>);
+}
+
+<span class="c-cm">// 步骤 3：主事务恢复正常，继续给收款方入账并提交</span>
+<span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'UPDATE accounts SET balance = balance + $1 WHERE id = $2'</span>, [<span class="c-str">'100.00'</span>, toId]);
+<span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'COMMIT'</span>);</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 真实报错对照：忽略子异常继续发 SQL 会发生什么</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>在 MySQL 中</strong>：事务内某条 <code>INSERT</code> 报唯一键冲突后，如果代码 <code>catch</code> 住异常什么都不做、直接发下一条 <code>UPDATE</code> 并 <code>COMMIT</code>，其余语句依然能提交。</li>
+        <li><strong>在 PostgreSQL 中</strong>：只要事务块内任意一条 SQL 报错，当前事务立刻转入 <strong><code>ABORTED</code>（已中止）状态</strong>。若未回滚保存点就继续发送下一条 SQL，服务端会直接拒绝并返回：<br><code>ERROR: 25P02: current transaction is aborted, commands ignored until end of transaction block</code>；哪怕最后发送 <code>COMMIT</code>，服务端也会强制将其当作 <code>ROLLBACK</code> 执行。</li>
+        <li><strong>工程选型优先级</strong>：若只是防唯一键冲突，优先用无异常的 <code>INSERT ... ON CONFLICT DO NOTHING</code>（开销远低于子事务保存点）；仅当无法用 <code>ON CONFLICT</code> 表达一般性约束或外键报错时，再使用 <code>SAVEPOINT</code>。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 04.2 · 四种事务隔离级别与并发更新冲突表现 -->
+<div class="wb-card" id="isolation" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 04.2 · 隔离级别对照：MVCC 读写不阻塞、<code>Read Committed</code>（默认）重评与 <code>Repeatable Read</code> 冲突抛错</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 04.2 事务隔离级别与并发写冲突行为</h3>
+
+  <p>
+    PostgreSQL 基于 <strong>MVCC（Multi-Version Concurrency Control，多版本并发控制）</strong> 实现「读不阻塞写、写不阻塞读」。SQL 标准的 <code>Read Uncommitted</code> 在 PG 内部直接映射为 <code>Read Committed</code>，因此任何级别下都不会产生脏读；而默认的 <strong><code>Read Committed</code></strong> 与更严格的 <strong><code>Repeatable Read</code></strong> 在遇到并发修改同一行时表现截然不同：
+  </p>
+
+  <div class="table-wrap" style="margin-bottom:0;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:20%">隔离级别</th>
+          <th style="width:20%">开启方式</th>
+          <th style="width:28%">普通 <code>SELECT</code> 快照范围</th>
+          <th>两个事务并发 <code>UPDATE</code> 同一行时的真实表现</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 读已提交</strong><br><code>Read Committed</code><br><span style="font-size:11px; color:var(--plop-tomato); font-weight:800;">（PG 默认级别）</span></td>
+          <td><code>BEGIN;</code></td>
+          <td><strong>每条语句独立拍新快照</strong>：同一事务内先后两次 <code>SELECT</code>，若中间有他人提交，第二次会读到最新值。</td>
+          <td>事务 B 等事务 A 提交释放行锁后，<strong>不会报错，而是顺着版本链读取事务 A 刚提交的最新行重新校验 <code>WHERE</code> 条件</strong>：满足则基于新值完成更新，不满足则返回受影响行数 <code>0</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 可重复读</strong><br><code>Repeatable Read</code></td>
+          <td><code>BEGIN ISOLATION LEVEL REPEATABLE READ;</code></td>
+          <td><strong>整个事务复用首个快照</strong>：首条语句启动时冻结视图，后续查询既无不可重复读，也无快照幻读。</td>
+          <td>事务 B 等事务 A 提交后，发现目标行已被并发修改，<strong>立即中止事务并抛出错误码 <code>40001</code></strong>（<code>could not serialize access due to concurrent update</code>），要求应用层捕获 <code>40001</code> 重试整个事务。</td>
+        </tr>
+        <tr>
+          <td><strong>3. 可串行化</strong><br><code>Serializable</code></td>
+          <td><code>BEGIN ISOLATION LEVEL SERIALIZABLE;</code></td>
+          <td>在可重复读基础上追踪事务间读写依赖图，保证结果等价于串行执行且读仍不阻塞写。</td>
+          <td>除拦截写同一行冲突外，若两个事务互相读取对方即将改写的数据集（如双人值班同时请假导致无人值班的「写偏序」），后提交方同样抛出 <code>40001</code> 要求重试。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 04.3 · 高并发扣减保护三模式与行级锁选项 -->
+<div class="wb-card" id="lock" style="background:var(--plop-paper);">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.3 · 并发写保护：先查后改丢失更新反例、三种防超卖模式与 <code>NOWAIT / SKIP LOCKED</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 04.3 并发扣减防超卖三模式与行锁控制</h3>
+
+  <p>
+    <em>经典翻车反例</em>：在默认 <code>Read Committed</code> 下，如果代码先跑 <code>SELECT stock FROM items WHERE id = 10</code> 读出剩余 <code>1</code> 件，在应用内存算出 <code>1 - 1 = 0</code>，再跑无条件覆盖 <code>UPDATE items SET stock = 0 WHERE id = 10</code>，两个并发请求同一毫秒都会读到 <code>1</code> 并双双下单成功（超卖）。工程上按业务复杂度选用以下三种保护模式：
+  </p>
+
+  <div class="wb-grid-2">
+    <div>
+      <div class="table-wrap">
+        <table class="plop-table">
+          <thead>
+            <tr>
+              <th style="width:30%">并发保护 / 锁语法</th>
+              <th>适用场景与锁等待行为</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>模式 1：单条原子条件更新</strong><br><code>SET stock = stock - $1 WHERE stock &gt;= $1</code></td>
+              <td><strong>单表库存/余额扣减首选</strong>：数据库在 <code>UPDATE</code> 内部自动加行级排他锁并重评 <code>stock &gt;= $1</code>，持锁时间最短，校验返回行数是否为 <code>1</code> 即可。</td>
+            </tr>
+            <tr>
+              <td><strong>模式 2：悲观行锁</strong><br><code>SELECT ... FOR UPDATE</code></td>
+              <td>适合扣减前需跨多张表读取规则并在应用层做复杂分支计算的场景，显式锁住目标行直到事务提交（未改唯一键列时也可用粒度更轻的 <code>FOR NO KEY UPDATE</code>）。</td>
+            </tr>
+            <tr>
+              <td><strong>模式 3：乐观锁版本号</strong><br><code>WHERE version = $old</code></td>
+              <td>适合读多写少、锁冲突概率低的后台协同编辑（如工单配置修改），更新时递增 <code>version</code>，若更新行数为 <code>0</code> 则提示已被他人修改。</td>
+            </tr>
+            <tr>
+              <td><code>FOR UPDATE NOWAIT</code> / <code>SKIP LOCKED</code></td>
+              <td><code>NOWAIT</code> 拿不到行锁时<strong>零等待立即报错</strong>（防热点行拖垮连接池）；<code>SKIP LOCKED</code> <strong>自动跳过已被锁定的行</strong>锁定下一条空闲行（完整可靠队列见 <a href="#sc-queue">06.6</a>）。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> concurrent_deduct.sql · 三种安全扣减写法对照</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-skip-locked', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="pg-skip-locked"><code><span class="c-cmt">-- 模式 1（推荐）：单条原子条件扣减 + RETURNING 一步拿回扣后库存</span>
+<span class="c-cmt">-- 若库存不足，返回 0 行；并发到达时由内核 EPQ 机制串行重评 stock >= 1</span>
+<span class="c-kw">UPDATE</span> items
+<span class="c-kw">SET</span> stock = stock - <span class="c-num">1</span>
+<span class="c-kw">WHERE</span> id = <span class="c-num">10</span> <span class="c-kw">AND</span> stock &gt;= <span class="c-num">1</span>
+<span class="c-kw">RETURNING</span> id, stock;
+
+<span class="c-cmt">-- 模式 2：多表复杂校验下的悲观锁（加 NOWAIT 或语句级 lock_timeout 防排队雪崩）</span>
+<span class="c-kw">BEGIN</span>;
+  <span class="c-kw">SET LOCAL</span> lock_timeout = <span class="c-str">'1s'</span>;
+  <span class="c-kw">SELECT</span> balance, status <span class="c-kw">FROM</span> accounts <span class="c-kw">WHERE</span> id = <span class="c-num">10</span> <span class="c-kw">FOR NO KEY UPDATE</span>;
+  <span class="c-cmt">-- 应用层完成风控规则校验后执行更新：</span>
+  <span class="c-kw">UPDATE</span> accounts <span class="c-kw">SET</span> balance = balance - <span class="c-num">50.00</span> <span class="c-kw">WHERE</span> id = <span class="c-num">10</span>;
+<span class="c-kw">COMMIT</span>;
+
+<span class="c-cmt">-- 模式 3：乐观锁版本号校验（rowCount === 0 代表并发冲突）</span>
+<span class="c-kw">UPDATE</span> configs
+<span class="c-kw">SET</span> content = <span class="c-str">'{"max_retry": 3}'</span>, version = version + <span class="c-num">1</span>
+<span class="c-kw">WHERE</span> id = <span class="c-num">5</span> <span class="c-kw">AND</span> version = <span class="c-num">12</span>;</code></pre>
+    </div>
+  </div>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft); margin:12px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong><code>Read Committed</code> 下顺链重评的 <code>EvalPlanQual</code> 执行器、<code>SSI</code> 无阻塞谓词锁，以及为什么 PostgreSQL 锁住一千万行也不会撑爆内存锁表，详见 <a href="principles.html#trx">《核心原理篇 · 04 堆表 MVCC、快照可见性状态机与行锁实现》</a>。
+  </p>
+</div>

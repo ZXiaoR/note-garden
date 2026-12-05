@@ -1,0 +1,139 @@
+<!-- ====================================================================
+     PART 08: 综合场景自测与速记 · 6 道跨节线上排障题与 12 条工程落地速查卡
+     ==================================================================== -->
+<div class="wb-sec-header pink" id="quiz">
+  <span class="wb-sec-num">08</span>
+  <span class="wb-sec-title">综合场景自测与速记：6 道跨节排障题与工程落地速查卡</span>
+  <span class="plop-tag tomato">6 PRODUCTION QUIZZES · 12 ENGINEERING RULES · VERSION MATRIX</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 自测使用说明：</strong>下方精选了 6 道串联多章知识点的真实线上排障与架构评审题（与《核心原理篇》内核题完全错位不重复）。建议先独立给出排查步骤与修改后的 SQL，再点开抽屉核对边界；全篇工程准则已公开汇总在下方 <code>08.2</code> 速查卡中便于日常翻阅。
+</div>
+
+<!-- 08.1 · 6 道跨节综合排障与方案设计自测题 -->
+<div class="wb-card" id="self-check" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.1 · 闭卷实战检验：6 道真实生产故障与建模设计题（点击展开解析）</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 08.1 综合场景自测（6 题）</h3>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">01. 新微服务上线前，DBA 已用超级用户执行了 <code>ALTER DEFAULT PRIVILEGES IN SCHEMA billing GRANT SELECT, INSERT ON TABLES TO app_rw;</code>，随后 CI 流水线用迁移账号 <code>app_migrator</code> 建了新表，为什么线上应用 <code>app_rw</code> 读写新表立刻报 <code>permission denied</code>？</span></summary>
+    <div class="drawer-body">
+      <p><strong>根因：</strong>PostgreSQL 的 <code>ALTER DEFAULT PRIVILEGES</code> 若未指定 <code>FOR ROLE</code>，<strong>仅对执行该命令的角色自身（即 <code>postgres</code>）日后创建的表生效</strong>；而新表是由 <code>app_migrator</code> 创建的，因此并未自动触发对 <code>app_rw</code> 的赋权。<br>
+      <strong>修复方案：</strong>① 补跑存量表授权 <code>GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA billing TO app_rw;</code>（若有 <code>IDENTITY</code> 自增列还需 <code>GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA billing TO app_rw;</code>）；② 补齐带目标创建角色的默认权限：<code>ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA billing GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;</code>（回顾 <a href="#role-permission">07.1</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">02. 下午高峰期研发在 6000 万行订单表上执行了 PG 16 免重写的 <code>ALTER TABLE orders ADD COLUMN tag text DEFAULT 'normal';</code>，为什么短短几秒内整张表的普通 <code>SELECT</code> 全部卡死超时？随后改跑 <code>CREATE INDEX CONCURRENTLY idx_tag ...</code> 因网络闪断中断，重跑提示索引已存在该怎么处置？</span></summary>
+    <div class="drawer-body">
+      <p><strong>第一问（锁队列连锁阻塞）：</strong>免全表重写虽然执行只需 1ms，但仍需获取最高级的表排他锁 <code>ACCESS EXCLUSIVE</code>。当时表上恰好有一条未结束的长查询持有着读锁，<code>ALTER TABLE</code> 排在它后面等锁；而排他锁请求会阻塞其后到达的一切普通 <code>SELECT</code>，瞬间撑爆应用连接池。预防方法是在任何 <code>ALTER TABLE</code> 前先加 <code>SET lock_timeout = '2s';</code>，拿不到锁立即撤退重试。<br>
+      <strong>第二问（清理残余无效索引）：</strong><code>CREATE INDEX CONCURRENTLY</code> 中断后会留下标记为 <code>INVALID</code>（<code>pg_index.indisvalid = false</code>）的半成品索引，不能直接用，还会拖慢每次写入。必须先执行无锁删除 <code>DROP INDEX CONCURRENTLY idx_tag;</code>，再重新执行 <code>CREATE INDEX CONCURRENTLY</code>（回顾 <a href="#online-ddl">07.3</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">03. 从 MySQL 迁来的下单事务代码：<code>BEGIN</code> 后先扣减了商品库存，接着 <code>INSERT INTO coupon_logs</code> 触发唯一冲突被代码的 <code>try/catch</code> 捕获并忽略，紧接着执行 <code>INSERT INTO orders</code> 却直接报 <code>25P02: current transaction is aborted</code>，为什么？怎么改？</span></summary>
+    <div class="drawer-body">
+      <p><strong>根因：</strong>PostgreSQL 显式事务块内只要任意一条 SQL 报错，整个事务会立即进入 <code>ABORTED</code> 中止态，拒绝执行后续一切普通 SQL（哪怕最后发 <code>COMMIT</code> 也会被当作回滚处理），单纯在应用语言层 <code>try/catch</code> 吞掉异常无法恢复数据库侧的事务状态。<br>
+      <strong>两种标准改法：</strong>① 若只是防唯一键重复，优先改写为不抛异常的原子语句 <code>INSERT INTO coupon_logs ... ON CONFLICT DO NOTHING</code>；② 若子步骤可能抛出其他约束异常且允许降级跳过，必须在子步骤前发 <code>SAVEPOINT sp_coupon</code>，并在 <code>catch</code> 块内显式执行 <code>ROLLBACK TO SAVEPOINT sp_coupon</code> 清除中止态后再跑后续语句（回顾 <a href="#mvcc">04.1</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">04. 多租户 SaaS 表开启了 <code>ENABLE ROW LEVEL SECURITY</code> 并绑定了连接池，集成测试发现两个怪象：① 测试库用建表账号连上去能直接查出所有租户数据；② 压测时切回普通账号偶发把上一次请求的租户数据漏给下一个匿名请求。逐一指出原因与修法。</span></summary>
+    <div class="drawer-body">
+      <p><strong>怪象 ① 原因：</strong>在 PostgreSQL 中，表的属主（Owner）以及具备 <code>SUPERUSER / BYPASSRLS</code> 属性的角色默认绕过 RLS。必须对表补充执行 <code>ALTER TABLE 表名 FORCE ROW LEVEL SECURITY;</code>，且应用连接池严禁使用超级用户。<br>
+      <strong>怪象 ② 原因：</strong>应用在连接上执行了会话级的 <code>SET app.tenant_id = '...'</code>，请求结束将连接放回连接池时该会话变量未清空，被下一个未覆盖该变量的请求复用导致串租户。必须改为在事务块内执行事务级设置 <code>SELECT set_config('app.tenant_id', $1, true);</code>（第三个参数 <code>true</code> 等效于 <code>SET LOCAL</code>，事务提交或回滚后自动清零），且策略中使用 <code>nullif(current_setting('app.tenant_id', true), '')::bigint</code> 保证空值时不匹配任何行（回顾 <a href="#sc-rls">06.1</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">05. 同一套系统里有两个慢点与异常：① 会议室预订接口高并发下用 <code>SELECT count(*) ...</code> 校验通过再插入，仍偶发订出两条时间重叠的记录；② <code>pgvector</code> 知识库表加了 HNSW 索引，查大部门很快，但查切片很少的合规部（<code>WHERE dept = 'compliance' ORDER BY emb &lt;=&gt; $1 LIMIT 5</code>）经常只返回 1 条结果。分别怎么根治？</span></summary>
+    <div class="drawer-body">
+      <p><strong>问题 ①（并发撞单根治）：</strong>应用层先查 `0` 行再插防不住两个并发事务同时读到空集。应启用 <code>CREATE EXTENSION btree_gist;</code>，将起止时间存为左闭右开的 <code>tstzrange</code>，在表上加数据库级排他约束 <code>EXCLUDE USING gist (room_id WITH =, period WITH &amp;&amp;) WHERE (status = 'confirmed')</code>，从索引层物理拦截重叠写入（回顾 <a href="#sc-exclude">06.4</a>）。<br>
+      <strong>问题 ②（HNSW 过滤召回空洞根治）：</strong>旧式固定候选池（默认 <code>ef_search = 40</code>）先搜全表最近邻再按稀疏部门过滤，大部分候选点被滤除导致不足 5 条。升级至 <code>pgvector 0.8.0+</code> 并在查询事务内设置 <code>SET LOCAL hnsw.iterative_scan = relaxed_order;</code>，让索引在过滤后不足 5 条时自动向后迭代扩展搜索圈补齐结果（回顾 <a href="#sc-pgvector">06.8</a>）。</p>
+    </div>
+  </details>
+
+  <details class="plop-drawer">
+    <summary><span class="plop-drawer-title">06. 按月范围分区的 1 亿行审计日志表在 1 月 1 日 00:00 突然全站写入报错 <code>no partition of relation found for row</code>；修复后又发现另一张 8000 万行高频状态更新的订单表积累了 1400 万条死元组仍未触发自动回收。给出两者的长效治理方案。</span></summary>
+    <div class="drawer-body">
+      <p><strong>分区写入报错治理：</strong>定时建下月子表的任务漏跑或时区边界未对齐导致新月份数据无处落盘。长效方案：① 分区边界对 <code>timestamptz</code> 显式写全时区（如 <code>'2027-01-01 00:00:00+08'</code>）；② 主表必须创建兜底分区 <code>CREATE TABLE logs_default PARTITION OF logs DEFAULT;</code> 防线上写入中断，并配合 <code>pg_partman</code> 或监控告警提前创建未来 3 个月分区。<br>
+      <strong>大表死元组积压治理：</strong>全局默认 <code>autovacuum_vacuum_scale_factor = 0.2</code> 要等 8000 万行表攒够 1600 万条（20%）死元组才启动。对千万级高频更新表应单独执行 <code>ALTER TABLE orders SET (autovacuum_vacuum_scale_factor = 0.01, fillfactor = 85);</code> 将触发线压到 1% 并预留页内空间促成原地页内更新（回顾 <a href="#autovacuum-ops">07.4</a> / <a href="#scaling-partition">07.6</a>）。</p>
+    </div>
+  </details>
+</div>
+
+<!-- 08.2 · 公开展示的全篇工程落地 12 条核心准则速查卡 -->
+<div class="wb-card" id="cheat" style="background:var(--plop-paper);">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 08.2 · 收官速记：PostgreSQL 日常开发与上线评审 12 条核心准则 + 版本适用范围</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 08.2 PostgreSQL 工程落地 12 条核心速记卡</h3>
+
+  <div class="table-wrap" style="margin-bottom:14px;">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:22%">评审维度</th>
+          <th>具体执行动作与防范目标</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 目录与前缀</strong></td>
+          <td>同一业务系统的多个模块建在<strong>同一个 Database 下的不同 Schema</strong>，多 Schema 项目 SQL 显式写全 <code>schema.table</code>，防止被 <code>search_path</code> 同名表遮蔽。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 主键与金额时间</strong></td>
+          <td>自增主键用 <code>bigint GENERATED ALWAYS AS IDENTITY</code>（不用 <code>serial</code>）；金额用 <code>numeric(p, s)</code>；时间戳一律用带时区的 <code>timestamptz</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>3. 外键手动补索引</strong></td>
+          <td>定义 <code>REFERENCES</code> 外键后，立即在子表外键列上手动 <code>CREATE INDEX</code>，防止父表删除或关联查询触发子表全表扫描。</td>
+        </tr>
+        <tr>
+          <td><strong>4. JSONB 与独立列</strong></td>
+          <td>高频排序、关联和每秒递增的状态拆为独立关系列；稀疏动态扩展属性放入 <code>jsonb</code>，避免小改引发大文档整列重写。</td>
+        </tr>
+        <tr>
+          <td><strong>5. 单条原子写操作</strong></td>
+          <td>写后拿新值用 <code>RETURNING</code>；防重累加用 <code>ON CONFLICT DO UPDATE</code>；批量按 ID 数组加载用 <code>= ANY($1::bigint[])</code> 消除循环 <code>N+1</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>6. NULL 与递归护栏</strong></td>
+          <td>子查询判不存在一律用 <code>NOT EXISTS</code>（禁用遇 <code>NULL</code> 归零的 <code>NOT IN</code>）；降序排空列加 <code>NULLS LAST</code>；<code>WITH RECURSIVE</code> 必加深度限制与 <code>CYCLE</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>7. 事务中止与容错</strong></td>
+          <td>牢记事务块内任意报错即锁死为 <code>ABORTED</code>；局部容错必须前置 <code>SAVEPOINT</code> 并在 <code>catch</code> 中 <code>ROLLBACK TO SAVEPOINT</code>，断连回滚失败需销毁连接。</td>
+        </tr>
+        <tr>
+          <td><strong>8. 专用索引瘦身</strong></td>
+          <td>极少数热状态轮询和软删除唯一约束用 <code>WHERE</code> 部分索引；纯展示列放进 <code>INCLUDE</code> 走覆盖扫描；时段防重叠预订用 <code>tstzrange + EXCLUDE USING gist</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>9. 多租户与队列闭环</strong></td>
+          <td>RLS 多租户在事务内用 <code>set_config(..., true)</code> 并加 <code>FORCE ROW LEVEL SECURITY</code>；<code>SKIP LOCKED</code> 任务表必配 <code>lease_until</code> 租约超时重领。</td>
+        </tr>
+        <tr>
+          <td><strong>10. 在线无锁变更</strong></td>
+          <td>线上 <code>ALTER TABLE</code> 前必设 <code>SET lock_timeout = '2s'</code>；大表建索引必用事务外的 <code>CREATE INDEX CONCURRENTLY</code>；加约束分 <code>NOT VALID + VALIDATE</code> 两步走。</td>
+        </tr>
+        <tr>
+          <td><strong>11. 热表防膨胀调参</strong></td>
+          <td>SSD 环境将 <code>random_page_cost</code> 调至 <code>1.1~1.5</code>；千万级高频更新表将 <code>autovacuum_vacuum_scale_factor</code> 调低至 <code>0.01~0.02</code> 并设 <code>fillfactor = 85</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>12. 权限、备份与分区</strong></td>
+          <td>默认权限显式写明 <code>FOR ROLE 迁移角色</code>；核心库配齐 <code>pg_basebackup</code> + WAL 归档支撑秒级 PITR；范围分区表显式带时区并建 <code>DEFAULT</code> 兜底分区。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="plop-callout info" style="margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 适用版本说明与姊妹篇直达：</strong>本篇所有核心 SQL 与运维语法均基于当前生产主流长期版本 <strong>PostgreSQL 14 ~ 17</strong> 核对验证（其中 <code>CYCLE</code> 递归防环与 <code>Memoize</code> 始于 PG 14，<code>public</code> 默认收回建表权始于 PG 15，原生内置 <code>uuidv7()</code> 函数始于 PG 18，<code>pgvector</code> <code>halfvec</code> 与 <code>iterative_scan</code> 对应扩展 <code>0.7+ / 0.8+</code>）。如需继续深挖堆表 <code>8 KiB</code> 页面结构、<code>Clock-Sweep</code> 缓冲池、<code>23B</code> 元组头 MVCC 与 <code>VACUUM FREEZE</code> 内核，请前往 <a href="principles.html"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> PostgreSQL · 核心原理篇 ↗</a>。
+  </div>
+</div>

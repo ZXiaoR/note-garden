@@ -1,51 +1,55 @@
 <!-- ====================================================================
-     PART 05: 日常索引创建、组合索引设计与慢查询初步排查
+     PART 05: 索引与慢查询调优 · 六类索引选型、部分/覆盖索引、EXPLAIN 与 ORM N+1
      ==================================================================== -->
 <div class="wb-sec-header" id="index">
   <span class="wb-sec-num">05</span>
-  <span class="wb-sec-title">日常索引创建、组合索引设计与慢查询初步排查</span>
-  <span class="plop-tag periwinkle">B-TREE × GIN &amp; BRIN × INCLUDE × EXPLAIN ANALYZE</span>
+  <span class="wb-sec-title">索引与慢查询调优：六类索引选型、失效改写、EXPLAIN 与 ORM N+1</span>
+  <span class="plop-tag periwinkle">6 INDEX TYPES · PARTIAL &amp; INCLUDE · EXPLAIN BUFFERS · PG_STAT_STATEMENTS</span>
 </div>
 
-<!-- 05.1 · 常见索引类型选型与四大工程级索引变体 -->
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>根据字段形态在 B-tree、GIN、BRIN、GiST 之间做出准确选型，用部分索引和 <code>INCLUDE</code> 覆盖索引压降索引体积与回表开销，读懂 <code>EXPLAIN (ANALYZE, BUFFERS)</code> 指标并定位慢 SQL 与循环查询瓶颈。
+</div>
+
+<!-- 05.1 · 六类内置索引选型与高阶索引变体 -->
 <div class="wb-card" id="index-type" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 05.1 · 索引选型：六类内置索引适用场景与部分索引、表达式索引、<code>INCLUDE</code> 覆盖索引创建语法</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 05.1 索引类型选型与高阶索引创建语法</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 05.1 · 索引体系：六类内置索引适用场景与部分索引、表达式索引、<code>INCLUDE</code> 覆盖索引</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 05.1 索引类型选型与三大工程变体</h3>
 
   <p>
-    在 PostgreSQL 中执行 <code>CREATE INDEX</code> 时，如果不指定类型，默认创建的是 <strong>B-tree 索引</strong>。同时，针对 JSONB 文档、数组、地理位置以及超大规模时序日志表，PostgreSQL 内置了多种专用索引访问方法：
+    数据量迈过十万行后，前面编写的关联、过滤与加锁语句如果缺少匹配索引，不仅会退化为全表扫描，还会大幅扩大锁等待影响面。PostgreSQL 默认创建 <strong>B-tree 索引</strong>，并针对多值文档、时序大表与空间区间提供了专用索引引擎：
   </p>
 
   <div class="table-wrap" style="margin-bottom:14px;">
     <table class="plop-table">
       <thead>
         <tr>
-          <th style="width:16%;">索引类型</th>
-          <th style="width:28%;">支持的操作符 / 查询模式</th>
-          <th>日常适用场景与选型建议</th>
+          <th style="width:18%;">索引类型</th>
+          <th style="width:28%;">支持的操作符</th>
+          <th>典型适用场景与选型边界</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>1. B-tree</strong>（默认）</td>
-          <td><code>=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code>, <code>BETWEEN</code>, <code>IN</code>, <code>IS NULL</code>, 前缀匹配 <code>LIKE 'abc%'</code>, <code>ORDER BY</code></td>
-          <td><strong>90% 以上单值标量列的首选</strong>：主键、外键、用户邮箱、订单状态、时间戳范围查询与排序。</td>
+          <td><code>=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code>, <code>BETWEEN</code>, <code>IN</code>, <code>IS NULL</code>, <code>LIKE 'abc%'</code>, <code>ORDER BY</code></td>
+          <td><strong>常规单值标量列首选</strong>：主键、外键、唯一邮箱、状态、时间戳范围过滤与排序。</td>
         </tr>
         <tr>
-          <td><strong>2. GIN</strong><br>（广义倒排索引）</td>
-          <td><code>@&gt;</code>, <code>&lt;@</code>, <code>?</code>, <code>?|</code>, <code>?&amp;</code>, <code>&amp;&amp;</code>, <code>@@</code>（全文检索）</td>
-          <td><strong>当一个字段内部包含多个元素时使用</strong>：如 <code>jsonb</code> 嵌套键值包含查询、<code>text[] / int[]</code> 数组交集与包含、全文检索，或配合 <code>pg_trgm</code> 插件加速前导模糊查询 <code>LIKE '%关键词%'</code>。</td>
+          <td><strong>2. GIN</strong>（通用倒排索引）</td>
+          <td><code>@&gt;</code>, <code>&lt;@</code>, <code>?</code>, <code>?|</code>, <code>?&amp;</code>, <code>&amp;&amp;</code>, <code>@@</code></td>
+          <td><strong>单列内含多个子元素</strong>：<code>jsonb</code> 键值包含、<code>text[]</code> 数组交集、全文检索，或搭配 <code>pg_trgm</code> 加速双侧模糊匹配 <code>LIKE '%关键词%'</code>。</td>
         </tr>
         <tr>
-          <td><strong>3. BRIN</strong><br>（块范围索引）</td>
-          <td>按物理存储顺序过滤 <code>=</code>, <code>&lt;</code>, <code>&gt;</code></td>
-          <td><strong>按时间顺序只追加写入（Append-Only）的亿级日志/账单流水表</strong>：只记录连续数据页块的最小与最大值，索引体积通常仅几 MB（比 B-tree 小数百倍）。</td>
+          <td><strong>3. BRIN</strong><br>（Block Range Index，块范围索引）</td>
+          <td>按物理块极值过滤 <code>=</code>, <code>&lt;</code>, <code>&gt;</code></td>
+          <td><strong>严格按时间顺序只追加写入的亿级日志/监控流水表</strong>：每连续 128 个数据页只记一条最小/最大值摘要，索引体积通常仅数 MB（乱序更新表禁用）。</td>
         </tr>
         <tr>
           <td><strong>4. GiST / SP-GiST / Hash</strong></td>
-          <td>几何距离 <code>&lt;-&gt;</code>、范围重叠 <code>&amp;&amp;</code>、排他约束 <code>EXCLUDE</code>、超长字符串纯等值 <code>=</code></td>
-          <td><code>GiST</code> 用于 PostGIS 地理坐标与时间区间防重叠约束（如禁止同一会议室预订重叠时段）；<code>SP-GiST</code> 用于 IP 网段/前缀树；<code>Hash</code> 用于超长 URL 的纯等值查询。</td>
+          <td>重叠 <code>&amp;&amp;</code>、距离 <code>&lt;-&gt;</code>、排他约束 <code>EXCLUDE</code>、纯等值 <code>=</code></td>
+          <td><strong>GiST（Generalized Search Tree，通用搜索树）</strong>用于地理坐标与时间区间 <code>tstzrange</code> 防重叠约束；<strong>SP-GiST</strong> 用于前缀树/网段；<strong>Hash</strong> 用于超长 URL 纯等值点查。</td>
         </tr>
       </tbody>
     </table>
@@ -54,89 +58,84 @@
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> create_indexes.sql · 常见索引与高阶变体创建示例</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> create_indexes.sql · 复合、部分、表达式与覆盖索引语法</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-index-sql', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="pg-index-sql"><code><span class="c-cmt">-- 1. 复合 B-tree 索引：按 (user_id, created_at DESC) 加速用户历史订单分页</span>
-<span class="c-kw">CREATE INDEX</span> idx_orders_user_created
-  <span class="c-kw">ON</span> orders (user_id, created_at <span class="c-kw">DESC</span>);
+      <pre class="plop-code-pre" id="pg-index-sql"><code><span class="c-cmt">-- 1. 复合 B-tree 索引：等值列在前，排序列在后</span>
+<span class="c-kw">CREATE INDEX</span> idx_orders_cid_created
+  <span class="c-kw">ON</span> customer_orders (customer_id, created_at <span class="c-kw">DESC</span>);
 
-<span class="c-cmt">-- 2. 部分索引 (Partial Index)：带 WHERE 条件，只给热数据建索引</span>
-<span class="c-cmt">-- 例：99% 订单已完成，业务仅高频轮询未支付订单，索引体积缩小 95% 以上</span>
-<span class="c-kw">CREATE INDEX</span> idx_orders_pending
+<span class="c-cmt">-- 2. 部分索引 (Partial Index)：只把占全表 1% 的待支付热单放进索引</span>
+<span class="c-kw">CREATE INDEX</span> idx_orders_pending_created
   <span class="c-kw">ON</span> orders (created_at) <span class="c-kw">WHERE</span> status = <span class="c-str">'pending'</span>;
 
-<span class="c-cmt">-- 3. 表达式索引 (Expression Index)：对函数计算结果建唯一索引</span>
-<span class="c-kw">CREATE UNIQUE INDEX</span> idx_users_lower_email
-  <span class="c-kw">ON</span> users (<span class="c-fn">lower</span>(email));
+<span class="c-cmt">-- 3. 函数表达式唯一索引：实现忽略大小写的邮箱唯一约束</span>
+<span class="c-kw">CREATE UNIQUE INDEX</span> uk_customers_lower_email
+  <span class="c-kw">ON</span> customers (<span class="c-fn">lower</span>(email));
 
-<span class="c-cmt">-- 4. 覆盖索引 (INCLUDE)：将非过滤列附带在索引叶子节点，省去回表读数据页</span>
-<span class="c-kw">CREATE INDEX</span> idx_orders_user_cov
-  <span class="c-kw">ON</span> orders (user_id) <span class="c-kw">INCLUDE</span> (amount, status);
+<span class="c-cmt">-- 4. 覆盖索引 (INCLUDE)：把仅用于 SELECT 返回的列附在叶子节点，省去回表</span>
+<span class="c-kw">CREATE INDEX</span> idx_orders_cid_cover
+  <span class="c-kw">ON</span> customer_orders (customer_id) <span class="c-kw">INCLUDE</span> (amount, created_at);
 
-<span class="c-cmt">-- 5. GIN 倒排索引：加速 JSONB 包含查询 (@>) 与数组检索</span>
+<span class="c-cmt">-- 5. GIN 索引：加速 JSONB @> 包含检索</span>
 <span class="c-kw">CREATE INDEX</span> idx_profiles_gin <span class="c-kw">ON</span> user_profiles <span class="c-kw">USING GIN</span> (profile);</code></pre>
     </div>
 
-    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
-      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 高阶索引语法说明：<code>WHERE</code> 部分索引与 <code>INCLUDE</code> 覆盖索引</div>
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 部分索引与 <code>INCLUDE</code> 覆盖索引的真实收益</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
-        <li><strong>部分索引（Partial Index）</strong>：在 <code>CREATE INDEX</code> 末尾加上 <code>WHERE 条件</code>，数据库只会把满足该条件的行放进索引树。除了加快特定状态查询，还常用于实现<strong>“软删除表中的唯一约束”</strong>：<code>CREATE UNIQUE INDEX idx_email_active ON users (email) WHERE deleted_at IS NULL;</code>（允许已注销用户的邮箱被重新注册，但未注销用户中邮箱唯一）。</li>
-        <li><strong>覆盖索引（<code>INCLUDE</code> 子句）</strong>：当高频执行 <code>SELECT amount, status FROM orders WHERE user_id = 10</code> 时，把只用于展示、不参与过滤排序的 <code>amount, status</code> 放入 <code>INCLUDE</code>，数据库直接从索引叶子节点即可拿齐所需字段（走 <code>Index Only Scan</code>），无需再去读取主表数据页。</li>
+        <li><strong>部分索引（<code>WHERE ...</code>）瘦身</strong>：假设 5000 万行订单表里 99.5% 都是历史完结单（<code>status = 'completed'</code>），定时关单任务只扫 <code>status = 'pending'</code>。若给全表 <code>status</code> 建普通索引，索引占数百 MB 且每次完结单写入都要维护；改建 <code>WHERE status = 'pending'</code> 部分索引后，索引体积缩至数 MB，且已完结行不在索引内。</li>
+        <li><strong><code>INCLUDE</code> 与复合索引键的区别</strong>：<code>ON t (a) INCLUDE (b)</code> 中，列 <code>b</code> 只作为载荷存放在叶子节点而不参与非叶子层排序比较，既能让 <code>SELECT b FROM t WHERE a = 10</code> 走免回表的 <code>Index Only Scan</code>，又比做成复合索引 <code>(a, b)</code> 索引树更矮、且支持在 <code>UNIQUE (a) INCLUDE (b)</code> 中保持单列 <code>a</code> 的唯一性约束。</li>
       </ul>
     </div>
   </div>
 </div>
 
-<!-- 05.2 · 复合索引最左前缀规则与常见索引失效写法对照 -->
+<!-- 05.2 · 复合索引列顺序与 6 类常见失效改写 -->
 <div class="wb-card" id="index-fail" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 05.2 · 索引命中规则：复合索引列顺序设计与 6 类常见索引失效写法改写对照</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 05.2 复合索引设计原则与常见失效场景改写</h3>
-
-  <p>
-    复合 B-tree 索引（例如建立在 <code>(user_id, status, created_at)</code> 上的索引）按照从左到右的列顺序逐层排序：先按第 1 列 <code>user_id</code> 排序，当 <code>user_id</code> 相同时再按第 2 列 <code>status</code> 排序，依此类推。因此设计复合索引时应遵循<strong>“等值过滤列放前面，范围过滤或排序列放后面”</strong>的原则，并在编写 SQL 时避开以下 6 类导致索引无法高效命中的写法：
-  </p>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 05.2 · 命中规则：复合索引「等值在前、范围在后」原则与 6 类索引未命中改写</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 05.2 复合索引列顺序与常见失效改写对照</h3>
 
   <div class="table-wrap">
     <table class="plop-table">
       <thead>
         <tr>
-          <th style="width:20%">未命中索引原因</th>
-          <th style="width:38%"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 导致全表扫描的低效写法</th>
-          <th><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 命中索引的推荐改写方案</th>
+          <th style="width:20%">未高效走索引原因</th>
+          <th style="width:38%"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cross"></use></svg> 低效原写法</th>
+          <th><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 命中索引的改写方案</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td><strong>1. 在索引列上套函数或做算术运算</strong></td>
-          <td><code>WHERE date_trunc('day', created_at) = '2026-11-15'</code><br>或 <code>WHERE amount + 10 &gt; 100</code></td>
-          <td>将计算移到常量一侧，改为范围比较：<br><code>WHERE created_at &gt;= '2026-11-15' AND created_at &lt; '2026-11-16'</code><br>或建立对应的函数表达式索引。</td>
+          <td><strong>1. 索引列套函数或运算</strong></td>
+          <td><code>WHERE date_trunc('day', created_at) = '2026-11-15'</code><br><code>WHERE amount * 100 &gt; 5000</code></td>
+          <td>改为对列做裸范围比较：<br><code>WHERE created_at &gt;= '2026-11-15 00:00+08' AND created_at &lt; '2026-11-16 00:00+08'</code><br>（或像 <code>lower(email)</code> 一样建同构表达式索引）。</td>
         </tr>
         <tr>
           <td><strong>2. 违背复合索引最左前缀</strong></td>
-          <td>索引为 <code>(user_id, status)</code>，查询只写：<br><code>WHERE status = 'paid'</code>（缺少最左列 <code>user_id</code>）</td>
-          <td>查询条件包含最左列 <code>user_id</code>；若确实存在高频单查 <code>status</code> 的需求，需单独评估是否建立索引。</td>
+          <td>索引为 <code>(customer_id, status)</code>，只查：<br><code>WHERE status = 'paid'</code></td>
+          <td>过滤条件带上前导列 <code>customer_id</code>；若确有高频单查 <code>status</code> 的独立查询，需单独评估单列或部分索引。</td>
         </tr>
         <tr>
-          <td><strong>3. 前导通配符模糊查询</strong></td>
-          <td><code>WHERE title LIKE '%数据库%'</code><br>（普通 B-tree 只能加速右侧通配 <code>'数据库%'</code>）</td>
-          <td>启用内置三元组扩展 <code>CREATE EXTENSION pg_trgm;</code>，并建立 GIN 索引：<br><code>CREATE INDEX ON books USING GIN (title gin_trgm_ops);</code></td>
+          <td><strong>3. 双侧模糊匹配 <code>%词%</code></strong></td>
+          <td><code>WHERE title LIKE '%并发%'</code><br>（B-tree 仅支持右通配 <code>'并发%'</code>）</td>
+          <td>启用内置三元组扩展并建 GIN 索引（建议关键词至少 3 个字符效果最佳）：<br><code>CREATE EXTENSION IF NOT EXISTS pg_trgm;</code><br><code>CREATE INDEX ON books USING GIN (title gin_trgm_ops);</code></td>
         </tr>
         <tr>
-          <td><strong>4. 隐式类型不匹配</strong></td>
-          <td><code>mobile</code> 列为 <code>text</code>，查询传入整数：<br><code>WHERE mobile = 13800000000</code></td>
-          <td>始终保证传入参数类型与列定义严格一致：<br><code>WHERE mobile = '13800000000'</code></td>
+          <td><strong>4. 参数与列类型不一致</strong></td>
+          <td><code>phone</code> 为 <code>varchar(20)</code>，传入整数：<br><code>WHERE phone = 13800138000</code></td>
+          <td>保证绑定参数类型与列定义严格一致：<br><code>WHERE phone = '13800138000'</code></td>
         </tr>
         <tr>
-          <td><strong>5. 查询条件与部分索引不匹配</strong></td>
-          <td>建立了部分索引 <code>WHERE status = 'pending'</code>，但查询未带 <code>WHERE status = 'pending'</code></td>
-          <td>查询语句的 <code>WHERE</code> 子句必须显式包含部分索引定义时的过滤条件，优化器才能确认该索引覆盖完整结果。</td>
+          <td><strong>5. 漏写部分索引过滤谓词</strong></td>
+          <td>建了部分索引 <code>WHERE deleted_at IS NULL</code>，查询漏写该条件</td>
+          <td>查询的 <code>WHERE</code> 子句必须显式包含部分索引定义时的条件，优化器才能确认该子集索引不会漏行。</td>
         </tr>
         <tr>
-          <td><strong>6. 返回行数占全表比例过高</strong></td>
-          <td>大表上执行 <code>WHERE status != 'cancelled'</code>（命中全表 85% 的行）</td>
-          <td><strong>这是优化器的正常且正确行为</strong>：当预计返回行数超过全表约 10%~20% 时，顺序扫描全表（<code>Seq Scan</code>）比走索引随机回表更快，应通过 <code>LIMIT</code> 或缩小时间范围减少扫描量。</td>
+          <td><strong>6. 估算回表成本高于顺序扫表</strong></td>
+          <td><code>WHERE status != 'cancelled'</code>（命中全表绝大部分行）</td>
+          <td>优化器综合命中占比、页物理相关度与 <code>random_page_cost</code> 算出随机回表比直接顺序扫全表（<code>Seq Scan</code>）更慢时的合理选择；应补充时间区间或 <code>LIMIT</code> 缩小目标集。</td>
         </tr>
       </tbody>
     </table>
@@ -146,28 +145,28 @@
 <!-- 05.3 · 使用 EXPLAIN (ANALYZE, BUFFERS) 读懂执行计划 -->
 <div class="wb-card" id="explain" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape pink"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.3 · 慢查询诊断：使用 <code>EXPLAIN (ANALYZE, BUFFERS)</code> 读懂四种扫描节点与关键指标</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.3 使用 <code>EXPLAIN (ANALYZE, BUFFERS)</code> 分析慢查询</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.3 · 执行计划判读：<code>EXPLAIN (ANALYZE, BUFFERS)</code> 四类扫描算子与缓冲页指标</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 05.3 使用 <code>EXPLAIN (ANALYZE, BUFFERS)</code> 诊断慢查询</h3>
 
   <p>
-    排查慢 SQL 时，在查询语句前加上 <code>EXPLAIN</code> 可以查看优化器预估的执行计划（不会真正执行语句）；加上 <strong><code>EXPLAIN (ANALYZE, BUFFERS)</code></strong> 则会真正执行一次该 SQL，并输出每个步骤的真实耗时、实际返回行数与缓冲页读取次数（注意：若对 <code>UPDATE / DELETE</code> 执行 <code>EXPLAIN ANALYZE</code>，请包裹在 <code>BEGIN; ... ROLLBACK;</code> 中以免修改真实数据）。
+    单加 <code>EXPLAIN</code> 只展示优化器预估计划；排查线上真实慢查询时统一使用 <strong><code>EXPLAIN (ANALYZE, BUFFERS)</code></strong>，它会真实执行一次语句并返回每一步的实际行数、真实耗时与 <code>8 KiB</code> 页面读写统计（若诊断 <code>UPDATE / DELETE</code>，务必包在 <code>BEGIN; EXPLAIN (ANALYZE, BUFFERS) ...; ROLLBACK;</code> 内防改坏线上数据）：
   </p>
 
   <div class="plop-code-box" style="margin-bottom:14px;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> explain_analyze_buffers.sql · 执行计划输出与字段解读</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> explain_analyze_buffers.sql · 从最内层缩进箭头往外读执行计划</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-explain-demo', this)">复制 SQL</button>
     </div>
     <pre class="plop-code-pre" id="pg-explain-demo"><code><span class="c-kw">EXPLAIN</span> (ANALYZE, BUFFERS)
-<span class="c-kw">SELECT</span> id, amount <span class="c-kw">FROM</span> orders <span class="c-kw">WHERE</span> user_id = 42;
+<span class="c-kw">SELECT</span> id, amount <span class="c-kw">FROM</span> customer_orders <span class="c-kw">WHERE</span> customer_id = <span class="c-num">42</span>;
 
-<span class="c-cmt">/* 典型输出阅读方法（从最内层缩进的叶子节点 "->" 往外层看）：
-Bitmap Heap Scan on orders  (cost=4.52..48.20 rows=25 width=16) (actual time=0.045..0.112 rows=28 loops=1)
-  Recheck Cond: (user_id = 42)
+<span class="c-cmt">/* 真实输出结构（先执行最里层 -> Bitmap Index Scan，再向上喂给 Bitmap Heap Scan）：
+Bitmap Heap Scan on customer_orders  (cost=4.52..48.20 rows=25 width=16) (actual time=0.045..0.112 rows=28 loops=1)
+  Recheck Cond: (customer_id = 42)
   Heap Blocks: exact=18
   Buffers: shared hit=20 read=1
-  ->  Bitmap Index Scan on idx_orders_uid  (cost=0.00..4.51 rows=25 width=0) (actual time=0.028..0.028 rows=28 loops=1)
-        Index Cond: (user_id = 42)
+  ->  Bitmap Index Scan on idx_cust_orders_cid  (cost=0.00..4.51 rows=25 width=0) (actual time=0.028..0.028 rows=28 loops=1)
+        Index Cond: (customer_id = 42)
         Buffers: shared hit=3
 Planning Time: 0.085 ms
 Execution Time: 0.142 ms
@@ -176,31 +175,30 @@ Execution Time: 0.142 ms
 
   <div class="wb-grid-2">
     <div>
-      <h4>1. 四类常见扫描节点（Scan Nodes）</h4>
       <div class="table-wrap">
         <table class="plop-table">
           <thead>
             <tr>
-              <th style="width:28%">扫描节点名称</th>
-              <th>执行方式与出现场景</th>
+              <th style="width:30%">四类扫描算子</th>
+              <th>执行机制与选路逻辑</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><code>Seq Scan</code></td>
-              <td><strong>顺序全表扫描</strong>：从头到尾读取表的数据页。出现在无可用索引、表体积很小（仅几页）或命中行数占比很大的情况。</td>
+              <td>顺序扫全表数据页（无匹配索引、只有几页的极小表，或命中占比高）。</td>
             </tr>
             <tr>
               <td><code>Index Scan</code></td>
-              <td><strong>索引扫描 + 逐行回表</strong>：在索引树中找到一条匹配项后，立即根据物理位置去表数据页读取整行。适合返回行数很少的点查或带 <code>ORDER BY ... LIMIT</code> 的查询。</td>
+              <td>扫索引树逐条拿到物理位置 <code>ctid</code> 立即回表，适合返回少量行的点查或带 <code>ORDER BY ... LIMIT</code> 查询。</td>
             </tr>
             <tr>
               <td><code>Index Only Scan</code></td>
-              <td><strong>纯索引覆盖扫描</strong>：查询所需的所有列均包含在索引中，且对应数据页对所有事务可见，直接从索引返回结果，无需读取表数据页。</td>
+              <td>所需列全在索引内且对应数据页对所有事务可见（<code>Heap Fetches: 0</code>），免去回表读数据页。</td>
             </tr>
             <tr>
-              <td><code>Bitmap Index Scan</code> + <code>Bitmap Heap Scan</code></td>
-              <td><strong>位图批量扫描</strong>：当命中行数较多（几十至数万行）时，先扫描索引将命中的数据页号记录在内存位图中，<strong>按物理页号从小到大排序后再顺序读取表数据页</strong>，将随机磁盘 I/O 转化为顺序 I/O，并支持通过 <code>BitmapAnd / BitmapOr</code> 组合多个独立单列索引。</td>
+              <td><code>Bitmap Index + Heap Scan</code></td>
+              <td>命中行数中等时，先扫索引把命中的页号记入内存位图并<strong>按物理页号排好序，再顺序跳读数据页</strong>，还可通过 <code>BitmapAnd / BitmapOr</code> 组合多个独立单列索引。</td>
             </tr>
           </tbody>
         </table>
@@ -208,39 +206,94 @@ Execution Time: 0.142 ms
     </div>
 
     <div>
-      <h4>2. 读懂括号内的核心指标</h4>
       <div class="table-wrap">
         <table class="plop-table">
           <thead>
             <tr>
-              <th style="width:32%">输出指标</th>
-              <th>物理含义与排障关注点</th>
+              <th style="width:32%">关键诊断指标</th>
+              <th>排障信号解读</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><code>cost=启动成本..总成本</code></td>
-              <td>优化器按代价公式算出的相对开销评分（非毫秒数），用于比较不同候选方案的优劣。</td>
-            </tr>
-            <tr>
               <td><code>rows=25</code> vs <code>actual rows=28</code></td>
-              <td>前者是优化器根据统计信息预估的行数，后者是真实执行返回的行数。<strong>若两者相差几个数量级（如预估 1 行、实际 50 万行），说明统计信息过期，需执行 <code>ANALYZE 表名;</code> 更新统计信息。</strong></td>
+              <td>预估行数与真实行数。若偏差百倍以上（如预估 <code>1</code> 行、实际 <code>200000</code> 行导致误选嵌套循环），立即执行 <code>ANALYZE 表名;</code> 刷新统计信息。</td>
             </tr>
             <tr>
-              <td><code>actual time=0.045..0.112</code> 与 <code>loops=1</code></td>
-              <td>单次循环返回第一行的耗时与返回全部行的耗时（单位毫秒）。<strong>若 <code>loops &gt; 1</code>，该节点的真实总耗时需乘以 <code>loops</code> 次数。</strong></td>
+              <td><code>actual time</code> × <code>loops</code></td>
+              <td>括号内时间是<strong>单轮循环平均值</strong>；若内层节点显示 <code>loops=5000</code>，其真实总耗时等于 <code>actual time × 5000</code>。</td>
             </tr>
             <tr>
-              <td><code>Buffers: shared hit=20 read=1</code></td>
-              <td><code>shared hit</code> 表示直接从内存缓存池命中了 20 个 8KB 页；<code>read</code> 表示从操作系统缓存或磁盘读取了 1 个页；若出现 <code>temp read/written</code>，说明排序或哈希操作超出了 <code>work_mem</code> 内存限制，发生了临时文件落盘。</td>
+              <td><code>Buffers: shared hit / read</code></td>
+              <td><code>hit</code> 为直接命中共享缓冲池的 8KB 页数；<code>read</code> 为向操作系统缓存或磁盘发起读取的页数。</td>
+            </tr>
+            <tr>
+              <td><code>temp read / written</code> 或 <code>Heap Blocks: lossy</code></td>
+              <td>说明排序、哈希连接或位图超出了当前会话的 <code>work_mem</code> 内存上限，发生了磁盘临时文件溢出或页级有损退化。</td>
             </tr>
           </tbody>
         </table>
       </div>
-
-      <div class="plop-callout info" style="margin-top:10px; margin-bottom:0;">
-        <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 底层原理延伸：</strong>优化器的 <code>cost</code> 评分公式是如何根据直方图计算的？为什么建立了 <code>INCLUDE</code> 覆盖索引后，有时 <code>Index Only Scan</code> 依然会出现大量 <code>Heap Fetches</code> 回表？详见 <a href="principles.html#index"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 03 优化器 CBO 与 05 六大索引内核 ↗</a>。
-      </div>
     </div>
   </div>
+</div>
+
+<!-- 05.4 · pg_stat_statements 抓慢查询与 ORM N+1 批量改写 -->
+<div class="wb-card" id="orm-n-plus-1" style="background:var(--plop-paper);">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 05.4 · 全链路定位：启用 <code>pg_stat_statements</code> 抓 Top 慢 SQL 与 <code>ANY($1::bigint[])</code> 消除 N+1</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 05.4 <code>pg_stat_statements</code> 慢查询统计与应用层 <code>N+1</code> 治理</h3>
+
+  <p>
+    线上数据库 CPU 飙高通常来自两类源头：一类是单次扫描大量页面的重型慢 SQL（通过官方内置扩展 <strong><code>pg_stat_statements</code></strong> 按总耗时或平均耗时一键揪出）；另一类是单条仅需 <code>1ms</code> 却在业务 <code>for</code> 循环里连发上百次的 <strong>ORM（Object-Relational Mapping，对象关系映射）<code>N+1</code> 查询</strong>：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> top_slow_queries.sql · 查询累计最吃资源的 Top 5 SQL 指纹</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-stat-stmt', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-stat-stmt"><code><span class="c-cmt">-- 前置：在 postgresql.conf 配置 shared_preload_libraries = 'pg_stat_statements' 重启后执行：</span>
+<span class="c-kw">CREATE EXTENSION IF NOT EXISTS</span> pg_stat_statements;
+
+<span class="c-cmt">-- 按累计总执行时间倒序查出最消耗数据库 CPU/IO 的前 5 类参数化 SQL（PG 13+ 字段名）</span>
+<span class="c-kw">SELECT</span>
+  calls,
+  <span class="c-fn">round</span>(total_exec_time::numeric, <span class="c-num">1</span>) <span class="c-kw">AS</span> total_ms,
+  <span class="c-fn">round</span>(mean_exec_time::numeric, <span class="c-num">2</span>)  <span class="c-kw">AS</span> avg_ms,
+  rows,
+  shared_blks_hit + shared_blks_read <span class="c-kw">AS</span> total_pages,
+  <span class="c-fn">left</span>(query, <span class="c-num">90</span>)                    <span class="c-kw">AS</span> sql_fingerprint
+<span class="c-kw">FROM</span> pg_stat_statements
+<span class="c-kw">ORDER BY</span> total_exec_time <span class="c-kw">DESC</span>
+<span class="c-kw">LIMIT</span> <span class="c-num">5</span>;</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> batch_preload_any.ts · 用 = ANY($1::bigint[]) 将 51 次查库压成 2 次</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-n1', this)">复制 TS</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-n1"><code><span class="c-cm">// ❌ 翻车写法：查出 50 笔订单后，在 for 循环里逐笔查客户邮箱（共 1 + 50 = 51 次网络往返）</span>
+<span class="c-cm">// for (const o of orders) { await pool.query('SELECT email FROM customers WHERE id = $1', [o.customer_id]); }</span>
+
+<span class="c-cm">// ✅ PG 推荐写法：用单参数数组占位符 = ANY($1::bigint[])，无论数组多长都共用同一条预编译计划</span>
+<span class="c-kw">export async function</span> <span class="c-fn">attachCustomerEmails</span>(orders: Array&lt;{ id: <span class="c-kw">string</span>; customer_id: <span class="c-kw">string</span> }&gt;) {
+  <span class="c-kw">if</span> (orders.length === <span class="c-num">0</span>) <span class="c-kw">return</span> [];
+  <span class="c-kw">const</span> customerIds = [...<span class="c-kw">new</span> <span class="c-fn">Set</span>(orders.<span class="c-fn">map</span>(o =&gt; o.customer_id))];
+
+  <span class="c-kw">const</span> { rows } = <span class="c-kw">await</span> pool.<span class="c-fn">query</span>(
+    <span class="c-str">'SELECT id, email FROM customers WHERE id = ANY($1::bigint[])'</span>,
+    [customerIds]
+  );
+  <span class="c-kw">const</span> emailMap = <span class="c-kw">new</span> <span class="c-fn">Map</span>(rows.<span class="c-fn">map</span>(r =&gt; [r.id, r.email]));
+  <span class="c-kw">return</span> orders.<span class="c-fn">map</span>(o =&gt; ({ ...o, customerEmail: emailMap.<span class="c-fn">get</span>(o.customer_id) ?? <span class="c-kw">null</span> }));
+}</code></pre>
+    </div>
+  </div>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft); margin:12px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>优化器 <code>cost</code> 代价公式如何根据直方图计算，以及为什么 <code>Index Only Scan</code> 在刚更新的表上会出现 <code>Heap Fetches</code> 回表、GIN 索引为什么偶发写毛刺，详见 <a href="principles.html#dml">《核心原理篇 · 03 优化器 CBO》</a> 与 <a href="principles.html#index">《05 六大索引内核与可见性映射表》</a>。
+  </p>
 </div>

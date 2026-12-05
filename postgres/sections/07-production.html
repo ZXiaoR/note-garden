@@ -1,0 +1,362 @@
+<!-- ====================================================================
+     PART 07: 上线前必须知道 · 最小权限、连接池、Online DDL、膨胀巡检、PITR 与演进
+     ==================================================================== -->
+<div class="wb-sec-header" id="production" style="background:var(--plop-mint);">
+  <span class="wb-sec-num">07</span>
+  <span class="wb-sec-title">上线前必须知道：最小权限、安全连接池、无锁 DDL、膨胀巡检与备份演进</span>
+  <span class="plop-tag tomato">LEAST PRIVILEGE · SAFE POOL · ONLINE DDL · AUTOVACUUM · PITR &amp; SCALING</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>配好不踩 <code>FOR ROLE</code> 坑的最小权限账号与超时防线，写出断连不污染连接池的生产级事务模板，安全执行亿级大表无锁变更、死元组膨胀治理、按时间点恢复（PITR）与分区扩容。
+</div>
+
+<!-- 07.1 · 最小权限角色、FOR ROLE 默认权限盲区与核心配置基线 -->
+<div class="wb-card" id="role-permission" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 07.1 · 权限与配置：迁移账号与读写账号分离、<code>FOR ROLE</code> 默认权限盲区及 <code>pg_hba.conf</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 07.1 最小权限赋权规范与两大核心配置文件</h3>
+
+  <p>
+    生产环境严禁让业务后端直接使用超级用户 <code>postgres</code> 连接数据库（一旦发生 SQL 注入可直接删表甚至调用服务端管理函数）。标准做法是将账号拆分为<strong>发布迁移账号 <code>app_migrator</code></strong>（仅在 CI/CD 建表改表时使用）与<strong>日常读写账号 <code>app_rw</code></strong>（仅授予增删改查，无 <code>DROP / TRUNCATE</code> 权限）。自 <strong>PostgreSQL 15</strong> 起，新库默认收回了普通用户在 <code>public</code> 模式下的建表（<code>CREATE</code>）权限，安全性进一步收紧：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> prod_roles_grant.sql · 迁移角色与业务读写角色分离（防 FOR ROLE 漏授坑）</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-role', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-role"><code><span class="c-cmt">-- 1. 分别创建 CI 迁移账号与线上应用读写账号</span>
+<span class="c-kw">CREATE ROLE</span> app_migrator <span class="c-kw">WITH LOGIN PASSWORD</span> <span class="c-str">'MigPass_ChangeMe'</span>;
+<span class="c-kw">CREATE ROLE</span> app_rw       <span class="c-kw">WITH LOGIN PASSWORD</span> <span class="c-str">'AppPass_ChangeMe'</span>;
+
+<span class="c-cmt">-- 2. 创建业务模式 billing，将属主设为 app_migrator，对 app_rw 仅开放进入权 USAGE</span>
+<span class="c-kw">GRANT CONNECT ON DATABASE</span> app_db <span class="c-kw">TO</span> app_migrator, app_rw;
+<span class="c-kw">CREATE SCHEMA</span> billing <span class="c-kw">AUTHORIZATION</span> app_migrator;
+<span class="c-kw">GRANT USAGE ON SCHEMA</span> billing <span class="c-kw">TO</span> app_rw;
+
+<span class="c-cmt">-- 3. 对存量表和序列赋权</span>
+<span class="c-kw">GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA</span> billing <span class="c-kw">TO</span> app_rw;
+<span class="c-kw">GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA</span> billing <span class="c-kw">TO</span> app_rw;
+
+<span class="c-cmt">-- 4. 【关键防坑】显式指定 FOR ROLE app_migrator！</span>
+<span class="c-cmt">-- 若超级用户漏写 FOR ROLE，默认只对 postgres 自己建的表生效，app_migrator 新建的表全部报 permission denied</span>
+<span class="c-kw">ALTER DEFAULT PRIVILEGES FOR ROLE</span> app_migrator <span class="c-kw">IN SCHEMA</span> billing
+  <span class="c-kw">GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO</span> app_rw;
+<span class="c-kw">ALTER DEFAULT PRIVILEGES FOR ROLE</span> app_migrator <span class="c-kw">IN SCHEMA</span> billing
+  <span class="c-kw">GRANT USAGE, SELECT ON SEQUENCES TO</span> app_rw;</code></pre>
+    </div>
+
+    <div>
+      <div class="table-wrap">
+        <table class="plop-table">
+          <thead>
+            <tr>
+              <th style="width:28%">配置文件</th>
+              <th>上线必查基线参数</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. <code>postgresql.conf</code></strong></td>
+              <td>• <code>listen_addresses = '10.0.1.15'</code>（只绑内网网卡，禁止裸露公网）；<br>• <code>shared_buffers</code>：设为机器内存的 <code>25%~40%</code>；<br>• <code>random_page_cost = 1.1</code>（云盘/NVMe SSD 下从默认 <code>4.0</code> 调低，防优化器误弃索引）；<br>• <code>log_min_duration_statement = 500</code>（记录超 500ms 慢语句）；<br>• <code>idle_in_transaction_session_timeout = '15s'</code>（自动断开忘提交的僵尸事务）。</td>
+            </tr>
+            <tr>
+              <td><strong>2. <code>pg_hba.conf</code></strong></td>
+              <td>客户端白名单按行顺序匹配：<br><code>hostssl app_db app_rw 10.0.0.0/16 scram-sha-256</code><br>强制内网 TLS 加密并使用抗重放的 <code>scram-sha-256</code> 口令哈希（弃用老旧的 <code>md5</code> 与危险的免密 <code>trust</code>）；修改后执行 <code>SELECT pg_reload_conf();</code> 热加载生效。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 07.2 · 连接串超时防线、生产级事务模板与 PgBouncer 选配 -->
+<div class="wb-card" id="connection-pool-intro" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 07.2 · 连接池可靠性：超时三件套、事务回滚销毁坏连接模板与 <code>PgBouncer</code> 选配</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 07.2 连接串超时防线与安全连接池事务模板</h3>
+
+  <p>
+    PostgreSQL 采用「一连接一后端进程」模型，每个真实连接约占 <code>5 ~ 15 MB</code> 内存。<strong>【通用必做】</strong>每个服务实例必须使用连接池（单实例 <code>max: 10~25</code>）并在连接串附上服务名与语句超时；<strong>【按需选配】</strong>当微服务容器扩容到数十至上百个副本（总连接需求破 500）时，再在数据库前额外部署轻量级代理 <strong><code>PgBouncer</code>（开启 <code>pool_mode = transaction</code>）</strong> 将数千应用连接复用到百余个数据库进程上（底层原理见 <a href="principles.html#pgbouncer-internals">原理篇 01.3</a>）。
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 标准生产连接串与超时保护说明</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-uri', this)">复制连接串</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-uri"><code><span class="c-cm"># 带服务标识、SSL 校验、建连超时 5s 与单语句超时 3s 的标准连接串：</span>
+<span class="c-kw">postgresql://</span><span class="c-fn">app_rw</span>:<span class="c-str">AppPass_ChangeMe</span>@<span class="c-fn">db.internal</span>:<span class="c-num">5432</span>/<span class="c-str">app_db</span>?<span class="c-flag">sslmode</span>=<span class="c-str">verify-full</span>&amp;<span class="c-flag">connect_timeout</span>=<span class="c-num">5</span>&amp;<span class="c-flag">application_name</span>=<span class="c-str">order-api</span>&amp;<span class="c-flag">options</span>=<span class="c-str">-c%20statement_timeout%3D3000</span>
+
+<span class="c-cm"># 三个必知超时参数分工：</span>
+<span class="c-cm"># 1. connect_timeout=5                  : TCP 握手与认证最多等 5 秒</span>
+<span class="c-cm"># 2. statement_timeout=3000             : 单条慢 SQL 跑超 3 秒主动中断，防拖垮 CPU</span>
+<span class="c-cm"># 3. idle_in_transaction_session_timeout: 事务开启后发呆超 15 秒自动断连释放行锁</span>
+<span class="c-cm"># 注：若前置了 PgBouncer transaction 模式，options 启动参数需改配在服务端角色级：</span>
+<span class="c-cm"># ALTER ROLE app_rw SET statement_timeout = '3s';</span></code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> safe_tx_order.ts · 防吞异常与坏连接污染的生产事务模板</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-node-pool', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-node-pool"><code><span class="c-kw">import</span> { Pool } <span class="c-kw">from</span> <span class="c-str">'pg'</span>;
+
+<span class="c-kw">const</span> pool = <span class="c-kw">new</span> <span class="c-fn">Pool</span>({ connectionString: process.env.DATABASE_URL, max: <span class="c-num">20</span> });
+
+<span class="c-kw">export async function</span> <span class="c-fn">createOrderSafe</span>(customerId: <span class="c-kw">number</span>, itemId: <span class="c-kw">number</span>, qty: <span class="c-kw">number</span>, unitPrice: <span class="c-kw">string</span>) {
+  <span class="c-kw">if</span> (!Number.<span class="c-fn">isInteger</span>(qty) || qty &lt;= <span class="c-num">0</span> || !<span class="c-str">/^\d+(\.\d{1,2})?$/</span>.<span class="c-fn">test</span>(unitPrice)) {
+    <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">'非法购买数量或金额格式'</span>);
+  }
+  <span class="c-kw">const</span> client = <span class="c-kw">await</span> pool.<span class="c-fn">connect</span>();
+  <span class="c-kw">let</span> releaseErr: Error | <span class="c-kw">undefined</span>;
+  <span class="c-kw">try</span> {
+    <span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'BEGIN'</span>);
+    <span class="c-kw">const</span> stock = <span class="c-kw">await</span> client.<span class="c-fn">query</span>(
+      <span class="c-str">'UPDATE items SET stock = stock - $1 WHERE id = $2 AND stock &gt;= $1 RETURNING id'</span>,
+      [qty, itemId]
+    );
+    <span class="c-kw">if</span> (stock.rowCount === <span class="c-num">0</span>) <span class="c-kw">throw new</span> <span class="c-fn">Error</span>(<span class="c-str">'OUT_OF_STOCK'</span>);
+
+    <span class="c-kw">const</span> order = <span class="c-kw">await</span> client.<span class="c-fn">query</span>(
+      <span class="c-str">'INSERT INTO customer_orders (customer_id, amount) VALUES ($1, $2::numeric * $3) RETURNING *'</span>,
+      [customerId, unitPrice, qty]
+    );
+    <span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'COMMIT'</span>);
+    <span class="c-kw">return</span> order.rows[<span class="c-num">0</span>];
+  } <span class="c-kw">catch</span> (bizErr) {
+    <span class="c-cm">// 独立捕获 ROLLBACK 失败（如网络闪断）：保留原始异常，并通知连接池销毁该损坏连接</span>
+    <span class="c-kw">try</span> {
+      <span class="c-kw">await</span> client.<span class="c-fn">query</span>(<span class="c-str">'ROLLBACK'</span>);
+    } <span class="c-kw">catch</span> (rbErr: <span class="c-kw">any</span>) {
+      releaseErr = rbErr <span class="c-kw">instanceof</span> Error ? rbErr : <span class="c-kw">new</span> <span class="c-fn">Error</span>(<span class="c-fn">String</span>(rbErr));
+    }
+    <span class="c-kw">throw</span> bizErr;
+  } <span class="c-kw">finally</span> {
+    client.<span class="c-fn">release</span>(releaseErr);
+  }
+}</code></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 07.3 · 生产大表在线无锁变更规范（Online DDL） -->
+<div class="wb-card" id="online-ddl" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div id="vacuum"></div>
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.3 · 无锁变更：<code>lock_timeout</code> 防锁队列雪崩、<code>CONCURRENTLY</code> 建索引与两阶段加约束</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 07.3 生产大表在线无锁变更四条规范</h3>
+
+  <p>
+    <em>真实事故反例</em>：哪怕 PG 11+ 加带常量默认值的新列只需 1 毫秒修改元数据，<code>ALTER TABLE</code> 依然要短暂申请最高级别的排他表锁（<code>ACCESS EXCLUSIVE</code>）。若此时表上正有一条执行了 25 秒的报表慢查询未结束，<code>ALTER TABLE</code> 会排在它后面等待；而<strong>随后到达的所有普通业务 <code>SELECT</code> 又会全部排在 <code>ALTER TABLE</code> 后面陪等</strong>，导致整张表在 25 秒内读写全断。线上跑任何 DDL 必须遵守以下四条步骤：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> safe_online_ddl.sql · 大表安全发布标准模板</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-online-ddl', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-online-ddl"><code><span class="c-cmt">-- 规范 1：任何 ALTER TABLE 前先设短锁超时（2 秒拿不到排他锁立刻主动放弃，绝不堵死后续 SELECT）</span>
+<span class="c-kw">SET</span> lock_timeout = <span class="c-str">'2s'</span>;
+
+<span class="c-cmt">-- 规范 2：添加常量默认值新列（PG 11+ 免重写；禁止带 random() 等易变函数默认值）</span>
+<span class="c-kw">ALTER TABLE</span> customer_orders <span class="c-kw">ADD COLUMN</span> channel text <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'web'</span>;
+
+<span class="c-cmt">-- 规范 3：在线无锁建索引必须加 CONCURRENTLY（注意：不能包在 BEGIN...COMMIT 事务块内！）</span>
+<span class="c-kw">RESET</span> lock_timeout;
+<span class="c-kw">CREATE INDEX CONCURRENTLY</span> idx_orders_channel <span class="c-kw">ON</span> customer_orders (channel);
+
+<span class="c-cmt">-- 规范 4：分两步无锁添加外键或 CHECK 约束</span>
+<span class="c-kw">SET</span> lock_timeout = <span class="c-str">'2s'</span>;
+<span class="c-kw">ALTER TABLE</span> customer_orders
+  <span class="c-kw">ADD CONSTRAINT</span> chk_amt_nonneg <span class="c-kw">CHECK</span> (amount &gt;= <span class="c-num">0</span>) <span class="c-kw">NOT VALID</span>; <span class="c-cmt">-- 瞬间完成，仅拦新写入</span>
+<span class="c-kw">RESET</span> lock_timeout;
+<span class="c-kw">ALTER TABLE</span> customer_orders <span class="c-kw">VALIDATE CONSTRAINT</span> chk_amt_nonneg;   <span class="c-cmt">-- 持弱锁后台校验旧数据，不阻塞读写</span></code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> <code>CONCURRENTLY</code> 中断后的残余无效索引清理</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>识别并删除 <code>INVALID</code> 索引</strong>：若 <code>CREATE INDEX CONCURRENTLY</code> 因超时或唯一数据冲突中途失败，会在表上留下一个名字已占用的无效索引（查询不走它，但每次写数据仍要维护它，且重跑同名建索引会报已存在）。必须先查 <code>SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;</code>，执行 <code>DROP INDEX CONCURRENTLY idx_orders_channel;</code> 清理后再重建。</li>
+        <li><strong>物化视图无锁刷新</strong>：统计报表使用的 <code>MATERIALIZED VIEW</code>，建立唯一索引后执行 <code>REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_sales;</code> 可在刷新期间不阻塞前端读取。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 07.4 · 死元组膨胀日常巡检、热点表 autovacuum 调参及锁阻塞急救 -->
+<div class="wb-card" id="autovacuum-ops" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.4 · 空间巡检与急救：大表 <code>autovacuum</code> 20% 阈值滞后反例、表级调参与锁等待定位</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 07.4 死元组表膨胀巡检与线上锁阻塞排查</h3>
+
+  <p>
+    由于 PostgreSQL 每次 <code>UPDATE / DELETE</code> 都会在表内留下旧版本死元组，依赖后台守护进程 <code>autovacuum</code> 自动清理回收空间。<br>
+    <em>大表翻车反例</em>：默认参数 <code>autovacuum_vacuum_scale_factor = 0.2</code> 代表「死元组达到总行数的 <strong>20%</strong> 才触发清理」。在 10 万行小表上攒 2 万条即清理，很合理；但在 <strong>1 亿行核心订单表</strong>上，意味着要堆积整整 <strong>2000 万条死元组</strong>才会触发一次清理，期间索引与扫描急剧变慢。对千万级高频更新表，务必单独下调表级触发比例并预留页内空闲填充因子 <code>fillfactor</code>：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> bloat_and_autovacuum.sql · 死元组巡检与千万级热表调优</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-autovac', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-autovac"><code><span class="c-cmt">-- 1. 巡检各表活行数、死元组积压数、总磁盘大小与最近一次自动清理时间</span>
+<span class="c-kw">SELECT</span>
+  relname <span class="c-kw">AS</span> table_name,
+  n_live_tup,
+  n_dead_tup,
+  <span class="c-fn">pg_size_pretty</span>(<span class="c-fn">pg_total_relation_size</span>(relid)) <span class="c-kw">AS</span> total_size,
+  last_autovacuum
+<span class="c-kw">FROM</span> pg_stat_user_tables
+<span class="c-kw">ORDER BY</span> n_dead_tup <span class="c-kw">DESC</span> <span class="c-kw">LIMIT</span> <span class="c-num">10</span>;
+
+<span class="c-cmt">-- 2. 对千万级高频更新表单独改成「满 1% 或固定满 5 万条死元组即清理」，并留 15% 页内余量促成 HOT 更新</span>
+<span class="c-kw">ALTER TABLE</span> customer_orders <span class="c-kw">SET</span> (
+  autovacuum_vacuum_scale_factor  = <span class="c-num">0.01</span>,
+  autovacuum_vacuum_threshold     = <span class="c-num">50000</span>,
+  autovacuum_analyze_scale_factor = <span class="c-num">0.005</span>,
+  fillfactor                      = <span class="c-num">85</span>
+);</code></pre>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> lock_emergency.sql · 一键揪出锁阻塞源头 PID 并安全中断</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-lock-inspect', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="pg-lock-inspect"><code><span class="c-cmt">-- 1. 查出所有正在等锁的会话及卡住它的源头会话 PID、等待时长与具体 SQL</span>
+<span class="c-kw">SELECT</span>
+  blocked.pid                        <span class="c-kw">AS</span> blocked_pid,
+  blocked.application_name           <span class="c-kw">AS</span> app,
+  <span class="c-fn">pg_blocking_pids</span>(blocked.pid)      <span class="c-kw">AS</span> blocker_pids,
+  <span class="c-fn">now</span>() - blocked.query_start        <span class="c-kw">AS</span> wait_time,
+  <span class="c-fn">left</span>(blocked.query, <span class="c-num">80</span>)            <span class="c-kw">AS</span> blocked_sql
+<span class="c-kw">FROM</span> pg_stat_activity blocked
+<span class="c-kw">WHERE</span> <span class="c-fn">cardinality</span>(<span class="c-fn">pg_blocking_pids</span>(blocked.pid)) &gt; <span class="c-num">0</span>;
+
+<span class="c-cmt">-- 2. 优先温和取消当前慢查询（保持连接不断）；若卡在 idle in transaction 则强断连接回滚</span>
+<span class="c-kw">SELECT</span> <span class="c-fn">pg_cancel_backend</span>(<span class="c-num">18492</span>);    <span class="c-cmt">-- 仅中断当前正在跑的语句</span>
+<span class="c-kw">SELECT</span> <span class="c-fn">pg_terminate_backend</span>(<span class="c-num">18492</span>); <span class="c-cmt">-- 强制断开该后端进程并回滚其未提交事务</span></code></pre>
+    </div>
+  </div>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>为什么绝对不能在业务高峰跑锁全表的 <code>VACUUM FULL</code>、如何用 <code>pg_repack</code> 在线缩表，以及 32 位事务号回卷冻结与四大膨胀阻塞元凶，详见 <a href="principles.html#vacuum">《核心原理篇 · 06 HOT 页内更新、XID 回卷与空间治理》</a>。
+  </p>
+</div>
+
+<!-- 07.5 · 备份与恢复防线：pg_dump 逻辑备份与 PITR 按时间点恢复 -->
+<div class="wb-card" id="backup-pitr" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 07.5 · 灾备恢复：<code>pg_dump -Fc</code> 逻辑备份与 <code>pg_basebackup</code> + WAL 归档实现 PITR</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-folder"></use></svg> 07.5 逻辑备份与按时间点恢复（PITR）</h3>
+
+  <p>
+    日常定时跑一次 <code>pg_dump</code> 只能恢复到凌晨备份那一刻；若下午 14:30 有人误执行了不带条件的 <code>DELETE</code> 或 <code>DROP TABLE</code>，想找回凌晨到 14:29:59 之间的增量订单，必须依靠物理基础备份配合连续 <strong>WAL（Write-Ahead Logging，预写式日志）</strong> 归档构成 <strong>PITR（Point-In-Time Recovery，按时间点恢复）</strong> 体系（切记：恢复演练与找回误删表一律在<strong>全新独立恢复实例</strong>上执行，校验无误后再导回线上，严禁直接覆盖生产原库）：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-box"></use></svg> backup_and_pitr.sh · 逻辑并行恢复与物理时间点重放</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-pitr', this)">复制命令</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-pitr"><code><span class="c-cm"># ========= A. 中小库逻辑备份与 4 线程并行按表恢复 =========</span>
+<span class="c-fn">pg_dump</span> <span class="c-flag">-h</span> <span class="c-str">db.internal</span> <span class="c-flag">-U</span> <span class="c-str">postgres</span> <span class="c-flag">-Fc</span> <span class="c-str">app_db</span> <span class="c-flag">-f</span> <span class="c-str">app_db_20261204.dump</span>
+<span class="c-cm"># 恢复到隔离验证库（可加 -t orders 仅单独提取恢复被误删的那一张表）：</span>
+<span class="c-fn">pg_restore</span> <span class="c-flag">-h</span> <span class="c-str">127.0.0.1</span> <span class="c-flag">-U</span> <span class="c-str">postgres</span> <span class="c-flag">-d</span> <span class="c-str">app_db_verify</span> <span class="c-flag">-j</span> <span class="c-num">4</span> <span class="c-str">app_db_20261204.dump</span>
+
+<span class="c-cm"># ========= B. 生产核心库物理全备 + WAL 归档实现秒级 PITR =========</span>
+<span class="c-cm"># 1. 日常基线备份（主库已开启 archive_mode = on 持续归档 pg_wal 至对象存储/备份盘）：</span>
+<span class="c-fn">pg_basebackup</span> <span class="c-flag">-h</span> <span class="c-str">db.internal</span> <span class="c-flag">-U</span> <span class="c-str">repl_user</span> <span class="c-flag">-D</span> <span class="c-str">/backup/base_20261204</span> <span class="c-flag">-Ft -z -X stream -P</span>
+
+<span class="c-cm"># 2. 误删发生后：在独立恢复机的 $PGDATA 下创建空标记文件 recovery.signal，</span>
+<span class="c-cm"># 并在 postgresql.auto.conf 写入重放截止时间（停在误删发生前 1 秒）：</span>
+<span class="c-cm"># restore_command = 'cp /backup/wal_archive/%f %p'</span>
+<span class="c-cm"># recovery_target_time = '2026-12-04 14:29:59+08'</span>
+<span class="c-cm"># recovery_target_action = 'promote'</span></code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 备份有效性三项红线</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>优先用自定义二进制格式 <code>-Fc</code></strong>：相比纯文本 <code>.sql</code>，<code>pg_dump -Fc</code> 原生压缩体积、支持恢复时用 <code>-j 4</code> 多进程并发建索引，且能用 <code>-t 表名</code> 单独挑出一张表恢复。</li>
+        <li><strong>云托管 RDS 直接调控制台克隆实例</strong>：在阿里云 RDS / AWS Aurora / Supabase 等托管环境，底层已自动配好全备 + WAL 归档，误删后直接点击「按时间点克隆新实例」到事故前一秒，再将缺失行导出补回主库即可。</li>
+        <li><strong>没有演练过恢复的备份等于没备份</strong>：每季度至少拉起一次自动化脚本把最新备份还原进临时容器跑校验查询，确认备份包未损坏且归档连续。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 07.6 · 读写分离防旧值、声明式分区表与容量演进阶梯 -->
+<div class="wb-card" id="scaling-partition" style="background:var(--plop-paper);">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 07.6 · 扩容阶梯：流复制读写分离防读旧值、声明式范围分区表（显式时区 + <code>DEFAULT</code>）与拆分边界</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-rocket"></use></svg> 07.6 声明式分区表、读写分离与容量演进四阶梯</h3>
+
+  <div class="wb-grid-2">
+    <div>
+      <div class="table-wrap">
+        <table class="plop-table">
+          <thead>
+            <tr>
+              <th style="width:26%">演进阶段</th>
+              <th>适用水位与核心动作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>阶梯 ① · 单表精调</strong><br>（千万行以内）</td>
+              <td>补齐复合/部分索引、游标分页替代深 <code>OFFSET</code>、开启 <code>PgBouncer</code> 连接收敛与热点表独立 <code>autovacuum</code>，单机轻松承载数千 TPS。</td>
+            </tr>
+            <tr>
+              <td><strong>阶梯 ② · 声明式分区</strong><br>（5000 万～数亿流水）</td>
+              <td>对带时间维度的日志、审计与历史订单使用 <code>PARTITION BY RANGE (created_at)</code> 按月拆子表：查询自动走<strong>分区裁剪</strong>只扫当月子表；过期历史数据直接 <code>DETACH / DROP</code> 子表，0 死元组瞬间腾出磁盘。</td>
+            </tr>
+            <tr>
+              <td><strong>阶梯 ③ · 流复制备库</strong><br>（读多写少 / 报表隔离）</td>
+              <td>搭建物理流复制热备库（Hot Standby）分担分析报表。<br><em>防读旧值</em>：异步备库有数毫秒至秒级回放延迟，「刚下单立刻跳详情页」的写后即读请求<strong>必须强制路由回主库</strong>（或仅对该关键事务开启 <code>SET LOCAL synchronous_commit = 'remote_apply'</code>，前提是主库已配置 <code>synchronous_standby_names</code>）。</td>
+            </tr>
+            <tr>
+              <td><strong>阶梯 ④ · 水平分库</strong><br>（单机写 IOPS 触顶）</td>
+              <td>仅当单主库 NVMe 写吞吐与 CPU 彻底触顶时，再按 <code>tenant_id</code> 演进至 Citus 分布式扩展或应用层多库（一旦跨库拆分将失去单机跨分片本地事务与低成本任意 <code>JOIN</code>，切勿在几千万行时过早分库）。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> range_partition_safe.sql · 显式时区边界 + DEFAULT 兜底分区</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-part-safe', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-pg-part-safe"><code><span class="c-cmt">-- 1. 按月范围分区主表（注意：分区表上的主键/唯一约束必须包含分区键 created_at）</span>
+<span class="c-kw">CREATE TABLE</span> event_logs (
+  id         bigint      <span class="c-kw">GENERATED ALWAYS AS IDENTITY</span>,
+  event_type text        <span class="c-kw">NOT NULL</span>,
+  payload    jsonb       <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'{}'</span>,
+  created_at timestamptz <span class="c-kw">NOT NULL</span>,
+  <span class="c-kw">PRIMARY KEY</span> (id, created_at)
+) <span class="c-kw">PARTITION BY RANGE</span> (created_at);
+
+<span class="c-cmt">-- 2. 创建月份子表：timestamptz 分区边界务必显式带上 +08 时区偏移！</span>
+<span class="c-kw">CREATE TABLE</span> event_logs_2026_12 <span class="c-kw">PARTITION OF</span> event_logs
+  <span class="c-kw">FOR VALUES FROM</span> (<span class="c-str">'2026-12-01 00:00:00+08'</span>) <span class="c-kw">TO</span> (<span class="c-str">'2027-01-01 00:00:00+08'</span>);
+
+<span class="c-cmt">-- 3. 【通用必做】创建 DEFAULT 默认兜底分区（或用 pg_partman 自动提前建下月分区）</span>
+<span class="c-cmt">-- 防止跨月零点定时建表脚本故障导致线上 INSERT 全部报 no partition found 崩溃</span>
+<span class="c-kw">CREATE TABLE</span> event_logs_default <span class="c-kw">PARTITION OF</span> event_logs <span class="c-kw">DEFAULT</span>;
+
+<span class="c-cmt">-- 4. 无锁下线 1 年前的冷分区：先并发解绑 DETACH，确认无引用后再备份删除</span>
+<span class="c-cmt">-- ALTER TABLE event_logs DETACH PARTITION event_logs_2025_11 CONCURRENTLY;</span></code></pre>
+    </div>
+  </div>
+</div>

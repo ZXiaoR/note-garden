@@ -1,111 +1,119 @@
 <!-- ====================================================================
-     PART 03: SQL 基础操作与查询进阶 · 增删改查、NULL 逻辑、分组关联与窗口函数
+     PART 03: SQL 进阶查询 · RETURNING、ON CONFLICT、NULL 逻辑、LATERAL、窗口与递归 CTE
      ==================================================================== -->
 <div class="wb-sec-header" id="dml">
   <span class="wb-sec-num">03</span>
-  <span class="wb-sec-title">SQL 基础操作与查询进阶 · 增删改查、分组关联、UPSERT 与窗口函数</span>
-  <span class="plop-tag tomato">CRUD &amp; RETURNING × WHERE &amp; NULL × GROUP BY &amp; HAVING × LATERAL × WINDOW</span>
+  <span class="wb-sec-title">SQL 进阶查询：原子写入、NULL 逻辑、LATERAL、窗口函数与递归 CTE</span>
+  <span class="plop-tag tomato">RETURNING &amp; UPSERT · NULL LOGIC · FILTER · LATERAL · WINDOW &amp; RECURSIVE</span>
 </div>
 
-<!-- 03.1 · 标准增删改（INSERT / UPDATE / DELETE）、RETURNING 与 ON CONFLICT 幂等写入 -->
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>用单条 <code>RETURNING</code> 与 <code>ON CONFLICT</code> 替代容易产生竞态的多步读写，避开 <code>NOT IN (NULL)</code> 与左连接退化陷阱，并用 <code>FILTER</code>、<code>LATERAL</code>、窗口函数与防死循环递归查询写出清晰高效的统计分析 SQL。
+</div>
+
+<!-- 03.1 · 原子写入：RETURNING 与 ON CONFLICT (UPSERT) -->
 <div class="wb-card" id="dml-upsert" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 · 写操作全集：批量 INSERT、关联 UPDATE...FROM、DELETE 以及 RETURNING 与 ON CONFLICT (UPSERT)</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 标准增删改、<code>RETURNING</code> 原子返回与 <code>ON CONFLICT (UPSERT)</code></h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 · 写操作进阶：批量写入、关联更新 <code>UPDATE...FROM</code>、<code>RETURNING</code> 与 <code>ON CONFLICT</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 03.1 原子增删改、<code>RETURNING</code> 与 <code>ON CONFLICT (UPSERT)</code></h3>
 
   <p>
-    在日常业务开发中，数据写入不仅包含基础的单行/批量插入、条件修改和删除，还经常遇到“<strong>修改后立刻拿到最新行数据</strong>”或“<strong>唯一键冲突时原子转为更新</strong>”的需求。PostgreSQL 提供了原生的单条原子 SQL 语法，免去了在应用层“先 <code>SELECT</code> 判断、再 <code>INSERT/UPDATE</code>”带来的多次网络往返与并发竞态问题：
+    建好表结构后进入日常 <strong>DML（Data Manipulation Language，数据操纵语言）</strong> 读写。业务接口常遇到两类诉求：一是「写入或删除后立刻拿到数据库实际落盘的行内容」，二是「唯一键不存在则插入、已存在则原子转为更新」。PostgreSQL 用原生单条语句即可消除应用层「先查后写」的网络往返与并发冲突：
   </p>
 
   <div class="wb-grid-2">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> dml_write_and_upsert.sql · 批量插入、关联更新、RETURNING 与 UPSERT</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> dml_write_and_upsert.sql · 完整上下文下的原子写入与冲突更新</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-upsert-demo', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="pg-upsert-demo"><code><span class="c-cmt">-- 1. 批量插入 + RETURNING：一次性插入多行并直接返回生成的自增 id 与创建时间</span>
-<span class="c-kw">INSERT INTO</span> users (email, city, login_count) <span class="c-kw">VALUES</span>
-  (<span class="c-str">'alice@example.com'</span>, <span class="c-str">'杭州'</span>, <span class="c-num">1</span>),
-  (<span class="c-str">'bob@example.com'</span>,   <span class="c-str">'上海'</span>, <span class="c-num">1</span>)
-<span class="c-kw">RETURNING</span> id, email, created_at;
+      <pre class="plop-code-pre" id="pg-upsert-demo"><code><span class="c-cmt">-- 前置表：email 带有 UNIQUE 唯一约束，供 ON CONFLICT 作为冲突判定目标</span>
+<span class="c-kw">CREATE TABLE IF NOT EXISTS</span> member_stats (
+  id          bigint      <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  email       text        <span class="c-kw">NOT NULL UNIQUE</span>,
+  city        text        <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">''</span>,
+  login_count int         <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-num">1</span>,
+  updated_at  timestamptz <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-fn">now</span>()
+);
 
-<span class="c-cmt">-- 2. 多表关联更新（UPDATE ... FROM ...）：根据部门表状态批量调整员工薪资并返回新值</span>
-<span class="c-kw">UPDATE</span> employees e
-<span class="c-kw">SET</span> salary = e.salary + <span class="c-num">500.00</span>,
-    updated_at = <span class="c-fn">now</span>()
-<span class="c-kw">FROM</span> departments d
-<span class="c-kw">WHERE</span> e.dept_id = d.id <span class="c-kw">AND</span> d.city = <span class="c-str">'杭州'</span>
-<span class="c-kw">RETURNING</span> e.id, e.name, e.salary;
+<span class="c-cmt">-- 1. 批量插入 + RETURNING：一次插入多行并直接拿回生成的 id</span>
+<span class="c-kw">INSERT INTO</span> member_stats (email, city, login_count) <span class="c-kw">VALUES</span>
+  (<span class="c-str">'lin@example.com'</span>,  <span class="c-str">'杭州'</span>, <span class="c-num">1</span>),
+  (<span class="c-str">'zhou@example.com'</span>, <span class="c-str">'上海'</span>, <span class="c-num">1</span>)
+<span class="c-kw">RETURNING</span> id, email, updated_at;
 
-<span class="c-cmt">-- 3. ON CONFLICT DO UPDATE (UPSERT)：唯一键 email 冲突时原子转为累加更新</span>
-<span class="c-kw">INSERT INTO</span> users (email, login_count)
-<span class="c-kw">VALUES</span> (<span class="c-str">'alice@example.com'</span>, <span class="c-num">1</span>)
+<span class="c-cmt">-- 2. ON CONFLICT DO UPDATE (UPSERT)：email 已存在时原子累加登录次数</span>
+<span class="c-kw">INSERT INTO</span> member_stats (email, city, login_count)
+<span class="c-kw">VALUES</span> (<span class="c-str">'lin@example.com'</span>, <span class="c-str">'杭州'</span>, <span class="c-num">1</span>)
 <span class="c-kw">ON CONFLICT</span> (email) <span class="c-kw">DO UPDATE</span>
-  <span class="c-kw">SET</span> login_count = users.login_count + EXCLUDED.login_count,
+  <span class="c-kw">SET</span> login_count = member_stats.login_count + EXCLUDED.login_count,
       updated_at  = <span class="c-fn">now</span>()
+<span class="c-kw">WHERE</span> member_stats.city = EXCLUDED.city  <span class="c-cmt">-- 可选：仅值有变化或满足条件时才执行更新</span>
 <span class="c-kw">RETURNING</span> id, email, login_count;
 
-<span class="c-cmt">-- 4. ON CONFLICT DO NOTHING（冲突静默跳过）与 DELETE + RETURNING（删除并返回原记录）</span>
-<span class="c-kw">INSERT INTO</span> users (email) <span class="c-kw">VALUES</span> (<span class="c-str">'alice@example.com'</span>) <span class="c-kw">ON CONFLICT</span> (email) <span class="c-kw">DO NOTHING</span>;
-<span class="c-kw">DELETE FROM</span> expired_tokens <span class="c-kw">WHERE</span> token_id = <span class="c-num">42</span> <span class="c-kw">RETURNING</span> *;</code></pre>
+<span class="c-cmt">-- 3. 多表关联更新（注意 PG 语法为 UPDATE 目标表 SET ... FROM 关联表 WHERE ...）</span>
+<span class="c-kw">UPDATE</span> customer_orders o
+<span class="c-kw">SET</span> amount = o.amount * <span class="c-num">0.95</span>
+<span class="c-kw">FROM</span> customers c
+<span class="c-kw">WHERE</span> o.customer_id = c.id <span class="c-kw">AND</span> c.email = <span class="c-str">'lin@example.com'</span>
+<span class="c-kw">RETURNING</span> o.id, o.amount;</code></pre>
     </div>
 
-    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; justify-content:center;">
-      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 写操作关键语法拆解</div>
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 关键机制拆解与高频边界</div>
       <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
-        <li><strong><code>RETURNING</code> 子句</strong>：可附加在任何 <code>INSERT</code>、<code>UPDATE</code> 或 <code>DELETE</code> 末尾，直接将本次实际插入、修改后或刚删除的行字段作为查询结果集返回给客户端，省去二次查询。</li>
-        <li><strong>冲突目标 <code>ON CONFLICT (email)</code></strong>：括号内的列必须已经建有<strong>主键（<code>PRIMARY KEY</code>）或唯一索引（<code>UNIQUE</code>）</strong>，用来告诉数据库以哪个唯一约束作为冲突判定依据。</li>
-        <li><strong>内置虚拟表 <code>EXCLUDED</code></strong>：在 <code>DO UPDATE SET ...</code> 子句中，<code>users.login_count</code> 代表<strong>表里原本已经存在的那行旧数据</strong>；而 <strong><code>EXCLUDED.login_count</code> 代表本次 <code>VALUES (...)</code> 原本试图插入但因冲突被拒绝的新数据</strong>。</li>
-        <li><strong>多表关联更新语法差异</strong>：注意 PostgreSQL 的关联更新写法是 <code>UPDATE 目标表 SET ... FROM 关联表 WHERE ...</code>（不同于 MySQL 的 <code>UPDATE a JOIN b ON ... SET ...</code>）。</li>
+        <li><strong>虚拟表 <code>EXCLUDED</code> 的含义</strong>：在 <code>DO UPDATE SET</code> 中，原表名 <code>member_stats.login_count</code> 指向<strong>库里已存在的那行旧数据</strong>；<code>EXCLUDED.login_count</code> 指向<strong>本次 <code>VALUES(...)</code> 原本准备插入但因冲突被拦截的新值</strong>。</li>
+        <li><strong>空转更新与序列跳号注意事项</strong>：① 若同步脚本每分钟对万行未变化的数据跑无条件 <code>DO UPDATE</code>，即使新旧值完全一样也会生成死元组，加上 <code>WHERE 原表.col IS DISTINCT FROM EXCLUDED.col</code> 可跳过无变化行；② 每次进入 <code>INSERT ... ON CONFLICT</code> 时都会先消耗一个自增序列号，冲突转更新或 <code>DO NOTHING</code> 后该序号不会退回（出现 ID 跳号属正常现象）。</li>
+        <li><strong><code>DELETE ... RETURNING *</code> 归档搬迁</strong>：可在 CTE 中一行完成「从在线热表删除过期记录并原样插入历史归档表」。</li>
       </ul>
     </div>
   </div>
 </div>
 
-<!-- 03.2 · 单表查询基本功：SELECT / DISTINCT ON、WHERE 运算符、NULL 三值逻辑与排序分页 -->
+<!-- 03.2 · 单表查询、NULL 三值逻辑与 DISTINCT ON -->
 <div class="wb-card" id="dml-select-where-null" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 03.2 · 单表查询与 NULL 避坑：WHERE 操作符、ILIKE、NULL 三值逻辑、NULLS LAST 排序与 DISTINCT ON</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 03.2 单表查询（<code>SELECT / WHERE / ORDER BY / LIMIT</code>）与 <code>NULL</code> 三值逻辑</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 03.2 · 单表过滤与排序：<code>NULL</code> 三值逻辑、<code>NOT IN</code> 归零反例、<code>ILIKE</code>、<code>NULLS LAST</code> 与 <code>DISTINCT ON</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> 03.2 单表查询细节与 <code>NULL</code> 三值逻辑避坑</h3>
 
   <p>
-    单表查询涵盖了列投影（<code>SELECT</code>）、去重（<code>DISTINCT / DISTINCT ON</code>）、条件过滤（<code>WHERE</code>）、排序（<code>ORDER BY</code>）与分页（<code>LIMIT ... OFFSET ...</code>）。编写过滤条件时，最核心的基本功是掌握操作符边界以及 SQL 标准中的 <strong><code>NULL</code> 三值逻辑（<code>TRUE / FALSE / UNKNOWN</code>）</strong>：
+    SQL 标准中的布尔判断并非只有真假两态，而是 <strong><code>TRUE / FALSE / UNKNOWN</code> 三值逻辑</strong>（任何普通比较符一旦碰到未知的 <code>NULL</code>，结果一律变为 <code>UNKNOWN</code>，在 <code>WHERE</code> 子句中会被直接过滤掉）：
   </p>
 
   <div class="table-wrap" style="margin-bottom:14px;">
     <table class="plop-table">
       <thead>
         <tr>
-          <th style="width:24%">操作符 / 特性</th>
+          <th style="width:24%">查询特性</th>
           <th style="width:34%">PostgreSQL 标准写法</th>
-          <th>边界语义与避坑要点</th>
+          <th>真实翻车反例与边界语义</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td><strong>比较与 NULL 安全判等</strong><br><code>= / != / IS NOT DISTINCT FROM</code></td>
+          <td><strong><code>NULL</code> 安全判等</strong></td>
           <td><code>WHERE phone IS NULL</code><br><code>WHERE a IS NOT DISTINCT FROM b</code></td>
-          <td>普通 <code>=</code> 和 <code>!=</code> 只要任意一侧为 <code>NULL</code>，结果恒为 <code>UNKNOWN</code>（查不出任何行）。若需把两个 <code>NULL</code> 视为相等进行比较，使用 SQL 标准语法 <strong><code>a IS NOT DISTINCT FROM b</code></strong>。</td>
+          <td>写成 <code>WHERE phone = NULL</code> 或 <code>phone != '138'</code> 均查不出 <code>phone</code> 为 <code>NULL</code> 的行；需把两侧皆为 <code>NULL</code> 视为相等时用 <strong><code>IS NOT DISTINCT FROM</code></strong>（相反判断用 <code>IS DISTINCT FROM</code>）。</td>
         </tr>
         <tr>
-          <td><strong>区间与集合陷阱</strong><br><code>BETWEEN / IN / NOT IN</code></td>
-          <td><code>WHERE amount BETWEEN 100 AND 500</code><br><code>WHERE status IN ('paid', 'shipped')</code></td>
-          <td>• <code>BETWEEN a AND b</code> 是包含首尾端点的<strong>闭区间 <code>[a, b]</code></strong>；<br>• <strong><code>NOT IN</code> 含 <code>NULL</code> 陷阱</strong>：<code>WHERE id NOT IN (1, 2, NULL)</code> 等价于 <code>id != 1 AND id != 2 AND id != NULL</code>，结果恒为 <code>UNKNOWN</code>，<strong>整条查询永远返回 0 行</strong>。子查询判不存在应改用 <code>NOT EXISTS</code>。</td>
+          <td><strong><code>NOT IN</code> 含空值归零反例</strong></td>
+          <td>改用 <code>WHERE NOT EXISTS (...)</code></td>
+          <td><em>翻车反例</em>：子查询返回黑名单 <code>(10, 20, NULL)</code> 时，<code>WHERE user_id NOT IN (10, 20, NULL)</code> 等价于 <code>user_id != 10 AND user_id != 20 AND user_id != NULL</code>，因末尾恒为 <code>UNKNOWN</code>，<strong>整条 SQL 结果直接变成 0 行</strong>。</td>
         </tr>
         <tr>
-          <td><strong>大小写敏感与不敏感模糊匹配</strong><br><code>LIKE / ILIKE / ~</code></td>
-          <td><code>WHERE email ILIKE '%@gmail.com'</code><br><code>WHERE code ~ '^[A-Z]{2}[0-9]+$'</code></td>
-          <td>PostgreSQL 的 <code>LIKE</code> 默认<strong>严格区分大小写</strong>；若需忽略大小写匹配，直接使用 PG 原生关键字 <strong><code>ILIKE</code></strong>；正则匹配使用运算符 <code>~</code>（区分大小写）或 <code>~*</code>（忽略大小写）。</td>
+          <td><strong>大小写敏感模糊匹配</strong></td>
+          <td><code>WHERE email ILIKE '%@example.com'</code></td>
+          <td>PostgreSQL 的 <code>LIKE</code> 默认<strong>严格区分大小写</strong>（<code>'Lin' LIKE 'lin%'</code> 为假）；忽略大小写匹配使用原生关键字 <strong><code>ILIKE</code></strong>（正则匹配用 <code>~</code> 与忽略大小写的 <code>~*</code>）。</td>
         </tr>
         <tr>
-          <td><strong>排序时的 <code>NULL</code> 位置控制</strong><br><code>NULLS FIRST / NULLS LAST</code></td>
+          <td><strong>降序时的空值排位</strong></td>
           <td><code>ORDER BY last_login_at DESC NULLS LAST</code></td>
-          <td>在 PostgreSQL 中，<code>NULL</code> 默认被视为“比任何值都大”，因此 <strong><code>ORDER BY col DESC</code> 时所有 <code>NULL</code> 行默认会排在最前面</strong>。按时间或积分降序排列时，加上 <strong><code>NULLS LAST</code></strong> 可将空值行放到末尾。</td>
+          <td>PG 默认把 <code>NULL</code> 排在最大值之上：裸写 <code>ORDER BY last_login_at DESC</code> 会把<strong>从未登录过的空值账号全顶在第一页最前面</strong>，务必显式加 <code>NULLS LAST</code>。</td>
         </tr>
         <tr>
-          <td><strong>PG 特色按组去重取首行</strong><br><code>DISTINCT ON (分组列)</code></td>
-          <td><code>SELECT DISTINCT ON (user_id) * FROM orders ORDER BY user_id, created_at DESC</code></td>
-          <td>普通 <code>DISTINCT</code> 对整行所有列去重；而 <strong><code>DISTINCT ON (user_id)</code></strong> 会按 <code>user_id</code> 分组，并根据 <code>ORDER BY</code> 顺序直接保留每个用户的第一行记录，语法极其简洁。</td>
+          <td><strong>按组去重取首行</strong></td>
+          <td><code>SELECT DISTINCT ON (customer_id) * ...</code></td>
+          <td>按括号内的列分组，并根据紧跟的 <code>ORDER BY</code> 顺序只保留每组第一条记录（要求 <code>ORDER BY</code> 最左列必须与 <code>DISTINCT ON</code> 列一致）。</td>
         </tr>
       </tbody>
     </table>
@@ -113,38 +121,33 @@
 
   <div class="plop-code-box" style="margin-bottom:0;">
     <div class="plop-code-head">
-      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> select_single_table.sql · COALESCE、CASE WHEN、NULLS LAST 与 DISTINCT ON 实战</span>
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> select_single_table.sql · COALESCE 兜底、NULLS LAST 与 DISTINCT ON 实战</span>
       <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-select-basic', this)">复制 SQL</button>
     </div>
-    <pre class="plop-code-pre" id="code-pg-select-basic"><code><span class="c-cmt">-- 1. 单表标准查询：COALESCE 空值兜底、CASE WHEN 派生列、括号明确 AND/OR 优先级与 NULLS LAST 分页</span>
+    <pre class="plop-code-pre" id="code-pg-select-basic"><code><span class="c-cmt">-- 1. COALESCE 取首个非空值兜底，括号明确 OR 优先级，NULLS LAST 将空活跃时间沉底</span>
 <span class="c-kw">SELECT</span>
   id,
-  <span class="c-fn">coalesce</span>(nickname, email, <span class="c-str">'匿名用户'</span>) <span class="c-kw">AS</span> display_name,
-  balance + <span class="c-fn">coalesce</span>(bonus, <span class="c-num">0.00</span>)       <span class="c-kw">AS</span> total_balance,
-  <span class="c-kw">CASE</span>
-    <span class="c-kw">WHEN</span> balance &gt;= <span class="c-num">10000</span> <span class="c-kw">THEN</span> <span class="c-str">'钻石'</span>
-    <span class="c-kw">WHEN</span> balance &gt;= <span class="c-num">1000</span>  <span class="c-kw">THEN</span> <span class="c-str">'黄金'</span>
-    <span class="c-kw">ELSE</span> <span class="c-str">'普通'</span>
-  <span class="c-kw">END</span> <span class="c-kw">AS</span> tier
-<span class="c-kw">FROM</span> users
-<span class="c-kw">WHERE</span> (city = <span class="c-str">'杭州'</span> <span class="c-kw">OR</span> city = <span class="c-str">'上海'</span>)
+  <span class="c-fn">coalesce</span>(phone, email, <span class="c-str">'未绑定联系方式'</span>) <span class="c-kw">AS</span> contact,
+  balance
+<span class="c-kw">FROM</span> customers
+<span class="c-kw">WHERE</span> (first_name = <span class="c-str">'小'</span> <span class="c-kw">OR</span> balance &gt;= <span class="c-num">500.00</span>)
   <span class="c-kw">AND</span> email <span class="c-kw">ILIKE</span> <span class="c-str">'%@example.com'</span>
-  <span class="c-kw">AND</span> deleted_at <span class="c-kw">IS NULL</span>
-<span class="c-kw">ORDER BY</span> last_login_at <span class="c-kw">DESC NULLS LAST</span>, id <span class="c-kw">ASC</span>
-<span class="c-kw">LIMIT</span> <span class="c-num">20</span> <span class="c-kw">OFFSET</span> <span class="c-num">40</span>;
+<span class="c-kw">ORDER BY</span> balance <span class="c-kw">DESC NULLS LAST</span>, id <span class="c-kw">ASC</span>
+<span class="c-kw">LIMIT</span> <span class="c-num">20</span>;
 
-<span class="c-cmt">-- 2. DISTINCT ON (user_id)：一行 SQL 取出每个用户最新的一笔订单</span>
-<span class="c-kw">SELECT DISTINCT ON</span> (user_id) user_id, id <span class="c-kw">AS</span> latest_order_id, amount, created_at
-<span class="c-kw">FROM</span> orders
-<span class="c-kw">ORDER BY</span> user_id, created_at <span class="c-kw">DESC</span>;</code></pre>
+<span class="c-cmt">-- 2. DISTINCT ON (customer_id)：一行取出每位客户最新的一笔订单</span>
+<span class="c-kw">SELECT DISTINCT ON</span> (customer_id)
+  customer_id, id <span class="c-kw">AS</span> latest_order_id, amount, created_at
+<span class="c-kw">FROM</span> customer_orders
+<span class="c-kw">ORDER BY</span> customer_id, created_at <span class="c-kw">DESC</span>, id <span class="c-kw">DESC</span>;</code></pre>
   </div>
 </div>
 
-<!-- 03.3 · 分组聚合（GROUP BY）、FILTER 条件聚合与 WHERE vs HAVING 对照 -->
+<!-- 03.3 · 分组聚合（GROUP BY）、FILTER 条件聚合与高级聚合函数 -->
 <div class="wb-card" id="dml-groupby-having" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 03.3 · 分组与聚合：COUNT/SUM/AVG、string_agg/array_agg、FILTER 子句以及 WHERE 与 HAVING 的区别</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 03.3 分组聚合（<code>GROUP BY</code>）、<code>FILTER</code> 子句与 <code>WHERE</code> vs <code>HAVING</code></h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 03.3 · 分组汇总：<code>FILTER (WHERE ...)</code> 条件聚合、<code>string_agg / jsonb_agg</code> 与 <code>WHERE vs HAVING</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-chart"></use></svg> 03.3 分组聚合与 <code>FILTER</code> 子句</h3>
 
   <div class="wb-grid-2">
     <div>
@@ -152,30 +155,22 @@
         <table class="plop-table">
           <thead>
             <tr>
-              <th style="width:22%">对比维度</th>
-              <th style="width:39%"><code>WHERE</code> 子句</th>
-              <th><code>HAVING</code> 子句</th>
+              <th style="width:24%">维度 / 函数</th>
+              <th>语义规则与推荐写法</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>过滤阶段</strong></td>
-              <td>在 <strong><code>GROUP BY</code> 分组前</strong>逐行过滤原始表记录</td>
-              <td>在 <strong><code>GROUP BY</code> 聚合计算后</strong>过滤分组汇总结果</td>
+              <td><strong><code>WHERE</code> vs <code>HAVING</code></strong></td>
+              <td><code>WHERE</code> 在分组前逐行过滤，<strong>可利用索引提前裁剪扫描量</strong>；<code>HAVING</code> 在分组汇总后筛选聚合值（如 <code>HAVING sum(amount) &gt;= 1000</code>）。普通列条件一律放进 <code>WHERE</code>。</td>
             </tr>
             <tr>
-              <td><strong>聚合函数支持</strong></td>
-              <td><strong>不可包含聚合函数</strong>（此时尚未执行分组汇总）</td>
-              <td><strong>专门用于筛选聚合结果</strong>（如 <code>HAVING sum(amount) &gt;= 5000</code>）</td>
+              <td><strong><code>FILTER (WHERE ...)</code></strong></td>
+              <td>PostgreSQL 标准条件聚合语法：<code>count(*) FILTER (WHERE status = 'paid')</code>，比冗长的 <code>SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END)</code> 更易读且更不易写错空值。</td>
             </tr>
             <tr>
-              <td><strong>索引利用</strong></td>
-              <td>可直接利用索引提前裁剪扫描行数，<strong>普通列条件应始终优先放入 <code>WHERE</code></strong></td>
-              <td>聚合完成后在内存中过滤，不走原表索引</td>
-            </tr>
-            <tr>
-              <td><strong>PG 高级聚合函数</strong></td>
-              <td colspan="2">除标准 <code>count / sum / avg / max / min</code> 外，PG 原生支持 <strong><code>string_agg(col, ', ')</code></strong>（拼接字符串）、<strong><code>array_agg(col)</code></strong>（聚合成数组）、<strong><code>jsonb_agg(col)</code></strong>（聚合成 JSON 数组）以及 <strong><code>FILTER (WHERE ...)</code></strong> 条件聚合。</td>
+              <td><strong>多值聚合函数</strong></td>
+              <td><code>string_agg(col, ', ' ORDER BY ...)</code> 拼接文本；<code>array_agg(col)</code> 聚合成数组；<code>jsonb_agg(col)</code> 直接聚合成 JSON 数组返回给前端。</td>
             </tr>
           </tbody>
         </table>
@@ -184,31 +179,30 @@
 
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> groupby_having_filter.sql · FILTER 条件聚合与 string_agg</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> groupby_filter.sql · 单次扫描统计多状态订单指标</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-groupby', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="code-pg-groupby"><code><span class="c-cmt">-- 统计 2026 年每个用户的总订单数、已支付单数、已支付总额与商品名称列表</span>
-<span class="c-cmt">-- 仅保留已支付总额 &gt;= 1000 的用户：</span>
+      <pre class="plop-code-pre" id="code-pg-groupby"><code><span class="c-cmt">-- 统计 2026 年每位客户的总单数、大额单数与大额实付总额（仅保留大额总额 >= 1000 的客户）</span>
 <span class="c-kw">SELECT</span>
-  user_id,
-  <span class="c-fn">count</span>(*) <span class="c-kw">AS</span> total_orders,
-  <span class="c-fn">count</span>(*) <span class="c-kw">FILTER</span> (<span class="c-kw">WHERE</span> status = <span class="c-str">'paid'</span>) <span class="c-kw">AS</span> paid_orders,
-  <span class="c-fn">coalesce</span>(<span class="c-fn">sum</span>(amount) <span class="c-kw">FILTER</span> (<span class="c-kw">WHERE</span> status = <span class="c-str">'paid'</span>), <span class="c-num">0</span>) <span class="c-kw">AS</span> paid_sum,
-  <span class="c-fn">string_agg</span>(<span class="c-kw">DISTINCT</span> item_name, <span class="c-str">', '</span> <span class="c-kw">ORDER BY</span> item_name) <span class="c-kw">AS</span> items
-<span class="c-kw">FROM</span> orders
+  customer_id,
+  <span class="c-fn">count</span>(*) <span class="c-kw">AS</span> total_cnt,
+  <span class="c-fn">count</span>(*) <span class="c-kw">FILTER</span> (<span class="c-kw">WHERE</span> amount &gt;= <span class="c-num">500</span>) <span class="c-kw">AS</span> big_order_cnt,
+  <span class="c-fn">coalesce</span>(<span class="c-fn">sum</span>(amount) <span class="c-kw">FILTER</span> (<span class="c-kw">WHERE</span> amount &gt;= <span class="c-num">500</span>), <span class="c-num">0.00</span>) <span class="c-kw">AS</span> big_order_sum,
+  <span class="c-fn">array_agg</span>(id <span class="c-kw">ORDER BY</span> created_at <span class="c-kw">DESC</span>) <span class="c-kw">AS</span> order_ids
+<span class="c-kw">FROM</span> customer_orders
 <span class="c-kw">WHERE</span> created_at &gt;= <span class="c-str">'2026-01-01 00:00:00+08'</span>
-<span class="c-kw">GROUP BY</span> user_id
-<span class="c-kw">HAVING</span> <span class="c-fn">coalesce</span>(<span class="c-fn">sum</span>(amount) <span class="c-kw">FILTER</span> (<span class="c-kw">WHERE</span> status = <span class="c-str">'paid'</span>), <span class="c-num">0</span>) &gt;= <span class="c-num">1000</span>
-<span class="c-kw">ORDER BY</span> paid_sum <span class="c-kw">DESC</span>;</code></pre>
+<span class="c-kw">GROUP BY</span> customer_id
+<span class="c-kw">HAVING</span> <span class="c-fn">coalesce</span>(<span class="c-fn">sum</span>(amount) <span class="c-kw">FILTER</span> (<span class="c-kw">WHERE</span> amount &gt;= <span class="c-num">500</span>), <span class="c-num">0.00</span>) &gt;= <span class="c-num">1000</span>
+<span class="c-kw">ORDER BY</span> big_order_sum <span class="c-kw">DESC</span>;</code></pre>
     </div>
   </div>
 </div>
 
-<!-- 03.4 · 五种标准 JOIN、LEFT JOIN LATERAL 横向关联与集合运算 -->
+<!-- 03.4 · 多表关联、LEFT JOIN 退化坑与 LATERAL 横向关联 -->
 <div class="wb-card" id="dml-joins" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.4 · 多表关联与集合：五种标准 <code>JOIN</code>、ON vs WHERE 过滤差异、<code>LEFT JOIN LATERAL</code> 与 <code>UNION ALL</code></div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.4 多表关联、<code>LATERAL</code> 横向子查询与集合运算</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.4 · 多表关联：标准 <code>JOIN</code>、<code>ON vs WHERE</code> 退化反例、<code>LEFT JOIN LATERAL</code> 取每组前 N 条</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-link"></use></svg> 03.4 多表关联与 <code>LATERAL</code> 横向子查询</h3>
 
   <div class="wb-grid-2">
     <div>
@@ -216,30 +210,26 @@
         <table class="plop-table">
           <thead>
             <tr>
-              <th style="width:28%">JOIN / 集合类型</th>
-              <th>集合语义与典型适用场景</th>
+              <th style="width:28%">关联 / 集合语法</th>
+              <th>核心行为与常见避坑要点</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><code>INNER JOIN</code></td>
-              <td><strong>交集（<code>A ∩ B</code>）</strong>：仅返回左右两张表都能匹配上连接条件的行。</td>
-            </tr>
-            <tr>
-              <td><code>LEFT JOIN</code><br>（注意 <code>ON</code> vs <code>WHERE</code>）</td>
-              <td><strong>左表全集</strong>：保留左表所有行，右表无匹配时补 <code>NULL</code>。<strong>注意：对右表的过滤条件必须写在 <code>ON</code> 子句中</strong>；若写在 <code>WHERE</code> 中会滤掉补 <code>NULL</code> 的行，使左连接退化为 <code>INNER JOIN</code>。</td>
+              <td><code>LEFT JOIN</code><br>（<code>ON</code> vs <code>WHERE</code>）</td>
+              <td>保留左表全部行，右表无匹配补 <code>NULL</code>。<br><em>翻车反例</em>：若写 <code>FROM customers c LEFT JOIN customer_orders o ON o.customer_id = c.id WHERE o.amount &gt; 100</code>，未下单客户的 <code>o.amount</code> 为 <code>NULL</code> 会被 <code>WHERE</code> 过滤掉，使左连接静默退化为 <code>INNER JOIN</code>。右表限定条件应写在 <code>ON</code> 内。</td>
             </tr>
             <tr>
               <td><code>FULL OUTER JOIN</code></td>
-              <td><strong>并集（<code>A ∪ B</code>）</strong>：左右两表的所有行全部保留，各自无匹配的一侧补 <code>NULL</code>。常用于双渠道账单核对（一条语句同时找出左边多出的账单与右边多出的账单）。</td>
+              <td>同时保留左右两表全部行，两侧各自无匹配处补 <code>NULL</code>，适合支付渠道流水与本地订单双向核账（一次找出两边差异单）。</td>
             </tr>
             <tr>
               <td><code>LEFT JOIN LATERAL</code></td>
-              <td><strong>横向关联子查询</strong>：普通 <code>JOIN</code> 右侧的子查询不能引用左表的列；加上关键字 <strong><code>LATERAL</code></strong> 后，右侧子查询可以直接引用左表当前行的字段（类似对左表每一行执行一次带 <code>LIMIT</code> 的内层索引查询）。</td>
+              <td>允许右侧子查询直接引用左表当前行的列（如 <code>WHERE o.customer_id = c.id ORDER BY o.created_at DESC LIMIT 3</code>），当客户数量少且子表有复合索引时，可直接对每个客户做 <code>LIMIT 3</code> 索引点查，无需全表窗口排序。</td>
             </tr>
             <tr>
-              <td><code>UNION ALL</code> / <code>INTERSECT</code> / <code>EXCEPT</code></td>
-              <td>纵向集合运算：<code>UNION ALL</code> 直接追加合并（不去重，性能最高，优于去重的 <code>UNION</code>）；<code>INTERSECT</code> 求两个查询结果的交集；<code>EXCEPT</code> 求差集。</td>
+              <td><code>UNION ALL</code> / <code>EXCEPT</code></td>
+              <td>两段结果纵向合并时优先用<strong>不去重的 <code>UNION ALL</code></strong>（省去全量哈希/排序去重开销）；求差集用 <code>EXCEPT</code>。</td>
             </tr>
           </tbody>
         </table>
@@ -248,47 +238,51 @@
 
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> lateral_and_anti_join.sql · LATERAL 取每组前 N 条与 NOT EXISTS</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> lateral_and_antijoin.sql · 每位客户取最新 2 单与反连接</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-lateral', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="code-pg-lateral"><code><span class="c-cmt">-- 1. LEFT JOIN LATERAL：为每个用户直接走索引取出最新的 2 笔订单</span>
-<span class="c-cmt">-- （右侧子查询中可直接引用左表的 u.id）</span>
-<span class="c-kw">SELECT</span> u.id, u.email, recent.order_id, recent.amount
-<span class="c-kw">FROM</span> users u
+      <pre class="plop-code-pre" id="code-pg-lateral"><code><span class="c-cmt">-- 1. LEFT JOIN LATERAL：配合索引 (customer_id, created_at DESC) 为这批VIP客户各取最新 2 单</span>
+<span class="c-kw">SELECT</span> c.id, c.email, recent.order_id, recent.amount
+<span class="c-kw">FROM</span> customers c
 <span class="c-kw">LEFT JOIN LATERAL</span> (
   <span class="c-kw">SELECT</span> o.id <span class="c-kw">AS</span> order_id, o.amount
-  <span class="c-kw">FROM</span> orders o
-  <span class="c-kw">WHERE</span> o.user_id = u.id
+  <span class="c-kw">FROM</span> customer_orders o
+  <span class="c-kw">WHERE</span> o.customer_id = c.id
   <span class="c-kw">ORDER BY</span> o.created_at <span class="c-kw">DESC</span>
   <span class="c-kw">LIMIT</span> <span class="c-num">2</span>
-) recent <span class="c-kw">ON true</span>;
+) recent <span class="c-kw">ON true</span>
+<span class="c-kw">WHERE</span> c.balance &gt;= <span class="c-num">1000.00</span>;
 
-<span class="c-cmt">-- 2. NOT EXISTS 反半连接（Anti-Join）：安全查询从未下过单的用户</span>
-<span class="c-kw">SELECT</span> u.id, u.email
-<span class="c-kw">FROM</span> users u
+<span class="c-cmt">-- 2. NOT EXISTS 反半连接（Anti-Join）：安全找出从未下过单的客户（不受 NULL 影响）</span>
+<span class="c-kw">SELECT</span> c.id, c.email
+<span class="c-kw">FROM</span> customers c
 <span class="c-kw">WHERE NOT EXISTS</span> (
-  <span class="c-kw">SELECT</span> <span class="c-num">1</span> <span class="c-kw">FROM</span> orders o <span class="c-kw">WHERE</span> o.user_id = u.id
+  <span class="c-kw">SELECT</span> <span class="c-num">1</span> <span class="c-kw">FROM</span> customer_orders o <span class="c-kw">WHERE</span> o.customer_id = c.id
 );</code></pre>
     </div>
   </div>
+
+  <p style="font-size:13px; color:var(--plop-ink-soft); margin:10px 0 0;">
+    <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>执行器如何在 <code>Nested Loop</code>、<code>Merge Join</code> 与双阶段 <code>Hybrid Hash Join</code> 之间做代价选择及内存溢出分批，详见 <a href="principles.html#join-algorithms">《核心原理篇 · 03.3 三大表连接算法》</a>。
+  </p>
 </div>
 
-<!-- 03.5 · 窗口函数（Window Functions）与递归 CTE -->
+<!-- 03.5 · 窗口函数（Window Functions）与带防环保护的递归 CTE -->
 <div class="wb-card" style="background:var(--plop-paper);" id="dml-window">
   <div class="washi-tape mint"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 03.5 · 分析与递归：窗口函数 <code>OVER (PARTITION BY ... ORDER BY ...)</code>、<code>WITH RECURSIVE</code> 与 9 步执行顺序</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 03.5 窗口函数（Window Functions）与递归 CTE</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 03.5 · 分析与树形遍历：窗口函数 <code>OVER(...)</code>、<code>WITH RECURSIVE</code> 树查询与 <code>CYCLE</code> 防死循环</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-code"></use></svg> 03.5 窗口函数与带防环保护的递归 CTE</h3>
 
   <p>
-    标准的 <code>GROUP BY</code> 分组聚合会将每个分组的多行数据<strong>合并折叠为一行汇总结果</strong>，无法同时展示原始明细列；而<strong>窗口函数（<code>函数() OVER (PARTITION BY 分组列 ORDER BY 排序列)</code>）在不减少原表行数的前提下</strong>，为每一行开启一个独立的计算视窗，从而算出该行在所属分组内的排名、占比、滚动累加值或与前后相邻行的差值。
+    普通 <code>GROUP BY</code> 会将同组多行折叠成一行汇总，丢失原始明细；而<strong>窗口函数 <code>函数() OVER (PARTITION BY 分组列 ORDER BY 排序列)</code> 在保留全部原始明细行的前提下</strong>，在每行右侧附加组内排名、前后相邻行差值或滚动累加值。配合 <strong>CTE（Common Table Expression，公共表表达式，即 <code>WITH</code> 子句）</strong> 还能编写自顶向下或自底向上的树形递归查询：
   </p>
 
   <!-- GROUP BY 折叠汇总 vs 窗口函数保留明细对比图 (Editorial SVG) -->
   <figure style="margin:16px 0;">
     <div style="max-width:100%; overflow-x:auto; padding-bottom:4px;">
-      <svg viewBox="0 0 920 248" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="pg-window-title pg-window-desc">
-        <title id="pg-window-title">GROUP BY 分组折叠与 OVER 窗口函数保留明细行对比图</title>
-        <desc id="pg-window-desc">左侧展示 GROUP BY 将 4 行原始订单按用户折叠为 2 行汇总结果；右侧展示 OVER 窗口函数完整保留 4 行明细，并在每行右侧附加 row_number、rank、dense_rank 与组内累计金额。</desc>
+      <svg viewBox="0 0 920 248" style="width:100%; min-width:920px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;" role="img" aria-labelledby="pg-window-title pg-window-desc">
+        <title id="pg-window-title">GROUP BY 分组折叠与 OVER 窗口函数保留明细行对比</title>
+        <desc id="pg-window-desc">左侧展示 GROUP BY 将 4 行原始订单按客户折叠为 2 行汇总结果；右侧展示 OVER 窗口函数完整保留 4 行明细，并在每行附加 row_number、rank、dense_rank 与组内累计金额。</desc>
         <defs>
           <marker id="win-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
@@ -297,83 +291,78 @@
 
         <!-- Left Zone: GROUP BY -->
         <rect x="20" y="20" width="416" height="208" rx="8" fill="rgba(45,49,66,0.02)" stroke="#2d3142" stroke-width="1.4"/>
-        <rect x="32" y="24" width="296" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="180" y="34" text-anchor="middle" fill="#5a6580" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.06em">MODE A · GROUP BY user_id（多行折叠为 1 行汇总）</text>
+        <rect x="32" y="24" width="300" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="182" y="35" text-anchor="middle" fill="#5a6580" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="600">模式 A · GROUP BY customer_id（折叠为 2 行）</text>
 
-        <!-- Connector in Left Zone drawn before boxes -->
+        <!-- Connector drawn before boxes -->
         <line x1="184" y1="136" x2="252" y2="136" stroke="#bf4520" stroke-width="1.8" marker-end="url(#win-arrow)"/>
         <rect x="192" y="112" width="52" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="218" y="122" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8" font-weight="700">COLLAPSE</text>
+        <text x="218" y="122" text-anchor="middle" fill="#bf4520" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" font-weight="700">COLLAPSE</text>
 
-        <text x="108" y="64" text-anchor="middle" fill="#4f5d75" font-size="11" font-weight="700">原始订单明细 (4 行)</text>
+        <text x="108" y="64" text-anchor="middle" fill="#4f5d75" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700">原始订单明细 (4 行)</text>
         <rect x="36" y="76" width="148" height="28" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="110" y="94" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">u1 | ¥300</text>
+        <text x="110" y="94" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" font-weight="600">c1 | 300.00</text>
         <rect x="36" y="108" width="148" height="28" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="110" y="126" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">u1 | ¥300</text>
+        <text x="110" y="126" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" font-weight="600">c1 | 300.00</text>
         <rect x="36" y="140" width="148" height="28" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="110" y="158" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">u1 | ¥100</text>
+        <text x="110" y="158" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" font-weight="600">c1 | 100.00</text>
         <rect x="36" y="172" width="148" height="28" rx="4" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="110" y="190" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">u2 | ¥500</text>
+        <text x="110" y="190" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" font-weight="600">c2 | 500.00</text>
 
-        <text x="336" y="88" text-anchor="middle" fill="#4f5d75" font-size="11" font-weight="700">折叠后结果 (2 行)</text>
+        <text x="336" y="88" text-anchor="middle" fill="#4f5d75" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700">折叠汇总 (2 行)</text>
         <rect x="256" y="100" width="160" height="32" rx="4" fill="#FFF6E5" stroke="#2d3142" stroke-width="1.4"/>
-        <text x="336" y="120" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">u1 | sum = ¥700</text>
+        <text x="336" y="120" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" font-weight="700">c1 | sum = 700.00</text>
         <rect x="256" y="140" width="160" height="32" rx="4" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.4"/>
-        <text x="336" y="160" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">u2 | sum = ¥500</text>
+        <text x="336" y="160" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" font-weight="700">c2 | sum = 500.00</text>
 
         <!-- Right Zone: Window Function -->
         <rect x="456" y="20" width="444" height="208" rx="8" fill="rgba(191,69,32,0.03)" stroke="#bf4520" stroke-width="1.4"/>
-        <rect x="468" y="24" width="388" height="14" rx="2" fill="#FFFDF7"/>
-        <text x="662" y="34" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.05em">MODE B · OVER (PARTITION BY user_id ORDER BY amount DESC)</text>
+        <rect x="468" y="24" width="388" height="16" rx="2" fill="#FFFDF7"/>
+        <text x="662" y="35" text-anchor="middle" fill="#bf4520" font-family="'Geist Mono',ui-monospace,monospace" font-size="8.5" font-weight="600" letter-spacing="0.04em">MODE B · OVER (PARTITION BY customer_id ORDER BY amount DESC)</text>
 
-        <text x="678" y="64" text-anchor="middle" fill="#2d3142" font-size="11.5" font-weight="700">保留全部 4 行原始明细，同时在每行右侧附加排名与分组汇总</text>
+        <text x="678" y="64" text-anchor="middle" fill="#2d3142" font-family="'Geist','Noto Sans SC','PingFang SC',sans-serif" font-size="12" font-weight="700">保留全部 4 行明细，并在每行附加组内排名与汇总</text>
 
         <rect x="472" y="76" width="412" height="28" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="678" y="94" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10" font-weight="600">u1 | ¥300  ➔  row_number=1 | rank=1 | dense_rank=1 | sum=¥700</text>
+        <text x="678" y="94" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" font-weight="600">c1 | 300.00  -&gt;  rn=1 | rank=1 | dense_rank=1 | sum=700</text>
 
         <rect x="472" y="108" width="412" height="28" rx="4" fill="#FFFFFF" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="678" y="126" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10" font-weight="600">u1 | ¥300  ➔  row_number=2 | rank=1 | dense_rank=1 | sum=¥700</text>
+        <text x="678" y="126" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" font-weight="600">c1 | 300.00  -&gt;  rn=2 | rank=1 | dense_rank=1 | sum=700</text>
 
         <rect x="472" y="140" width="412" height="28" rx="4" fill="#FFE8E5" stroke="#bf4520" stroke-width="1.6"/>
-        <text x="678" y="158" text-anchor="middle" fill="#bf4520" font-family="ui-monospace,monospace" font-size="10" font-weight="700">u1 | ¥100  ➔  row_number=3 | rank=3(跳号) | dense_rank=2(连续)</text>
+        <text x="678" y="158" text-anchor="middle" fill="#bf4520" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" font-weight="700">c1 | 100.00  -&gt;  rn=3 | rank=3(跳号) | dense_rank=2(连续)</text>
 
         <rect x="472" y="172" width="412" height="28" rx="4" fill="#E9F9F1" stroke="#2d3142" stroke-width="1.2"/>
-        <text x="678" y="190" text-anchor="middle" fill="#2d3142" font-family="ui-monospace,monospace" font-size="10" font-weight="600">u2 | ¥500  ➔  row_number=1 | rank=1 | dense_rank=1 | sum=¥500</text>
+        <text x="678" y="190" text-anchor="middle" fill="#2d3142" font-family="'Geist Mono',ui-monospace,monospace" font-size="9.5" font-weight="600">c2 | 500.00  -&gt;  rn=1 | rank=1 | dense_rank=1 | sum=500</text>
       </svg>
     </div>
   </figure>
 
   <div class="wb-grid-2" style="margin-bottom:14px;">
     <div>
-      <h4>1. 五类常用窗口函数行为对照</h4>
       <div class="table-wrap">
         <table class="plop-table">
           <thead>
             <tr>
               <th style="width:28%">窗口函数</th>
-              <th>并列值处理规则与典型用途</th>
+              <th>并列值处理与典型用途</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><code>row_number()</code></td>
-              <td><strong>连续唯一行号（<code>1, 2, 3, 4</code>）</strong>：即使排序字段值相同也按先后分配唯一序号，常用于“每组只取严格 1 条记录”。</td>
+              <td><strong>严格递增序号（<code>1, 2, 3</code>）</strong>：即使金额相同也分先后，用于「每组严格取前 N 条记录」。</td>
             </tr>
             <tr>
-              <td><code>rank()</code></td>
-              <td><strong>并列跳号排名（<code>1, 1, 3, 4</code>）</strong>：两个并列第 1 名后，下一名序号跳到第 3 名。</td>
+              <td><code>rank()</code> vs <code>dense_rank()</code></td>
+              <td>两个并列第 1 后：<code>rank()</code> 跳到 <code>3</code>（榜单名次），<code>dense_rank()</code> 接着排 <code>2</code>（取薪资前 3 档员工）。</td>
             </tr>
             <tr>
-              <td><code>dense_rank()</code></td>
-              <td><strong>并列连续排名（<code>1, 1, 2, 3</code>）</strong>：并列后不跳号，适合查询“每个部门薪资排名前 3 档的所有员工”。</td>
+              <td><code>lag(col, 1)</code> / <code>lead(col, 1)</code></td>
+              <td>取同分组内上一行 / 下一行字段值，免自连接直接算环比增幅或相邻两次操作间隔。</td>
             </tr>
             <tr>
-              <td><code>lag(col, n, def)</code> / <code>lead(col, n, def)</code></td>
-              <td><strong>取同分组内前第 <code>n</code> 行 / 后第 <code>n</code> 行的值</strong>（若无前/后行则返回默认值 <code>def</code>），无需自连接即可计算环比增长率或相邻两次操作的时间间隔。</td>
-            </tr>
-            <tr>
-              <td><code>sum(col) OVER (...)</code></td>
-              <td>若 <code>OVER()</code> 内不写 <code>ORDER BY</code>，计算整个分组的总和；若写了 <code>ORDER BY</code>，默认计算<strong>从分组首行到当前行的滚动累计值</strong>。</td>
+              <td><code>WITH RECURSIVE ... CYCLE</code></td>
+              <td><em>翻车反例</em>：组织架构表若因脏数据出现 <code>A.parent_id = B</code> 且 <code>B.parent_id = A</code> 的环路，不带保护的递归 CTE 会无限循环直到撑满临时文件超时。生产写法务必加上<strong>层级深度上限 <code>depth &lt; 20</code></strong> 与 PG 14+ 原生 <strong><code>CYCLE</code> 子句</strong>自动截断环路。</td>
             </tr>
           </tbody>
         </table>
@@ -382,39 +371,35 @@
 
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> window_and_recursive_cte.sql · 窗口函数与递归查树</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> window_and_safe_recursive.sql · 窗口排名与防环递归树</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-window-cte', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="pg-window-cte"><code><span class="c-cmt">-- 场景 1：使用 CTE + row_number() 取出每个用户金额最高的一笔订单</span>
-<span class="c-kw">WITH</span> ranked_orders <span class="c-kw">AS</span> (
-  <span class="c-kw">SELECT</span> id, user_id, amount,
-         <span class="c-fn">row_number</span>() <span class="c-kw">OVER</span> (
-           <span class="c-kw">PARTITION BY</span> user_id <span class="c-kw">ORDER BY</span> amount <span class="c-kw">DESC</span>, id <span class="c-kw">DESC</span>
-         ) <span class="c-kw">AS</span> rn
-  <span class="c-kw">FROM</span> orders
+      <pre class="plop-code-pre" id="pg-window-cte"><code><span class="c-cmt">-- 1. CTE + dense_rank()：查出每位客户金额排名前 2 档的订单</span>
+<span class="c-kw">WITH</span> ranked <span class="c-kw">AS</span> (
+  <span class="c-kw">SELECT</span> id, customer_id, amount,
+         <span class="c-fn">dense_rank</span>() <span class="c-kw">OVER</span> (
+           <span class="c-kw">PARTITION BY</span> customer_id <span class="c-kw">ORDER BY</span> amount <span class="c-kw">DESC</span>
+         ) <span class="c-kw">AS</span> rnk
+  <span class="c-kw">FROM</span> customer_orders
 )
-<span class="c-kw">SELECT</span> id, user_id, amount <span class="c-kw">FROM</span> ranked_orders <span class="c-kw">WHERE</span> rn = <span class="c-num">1</span>;
+<span class="c-kw">SELECT</span> id, customer_id, amount <span class="c-kw">FROM</span> ranked <span class="c-kw">WHERE</span> rnk &lt;= <span class="c-num">2</span>;
 
-<span class="c-cmt">-- 场景 2：WITH RECURSIVE 递归查询多级部门树（从根节点 id=1 向下展开）</span>
+<span class="c-cmt">-- 2. 带深度上限 + PG 14+ CYCLE 防环保护的递归部门树查询</span>
 <span class="c-kw">WITH RECURSIVE</span> dept_tree <span class="c-kw">AS</span> (
-  <span class="c-cmt">-- ① 锚点成员 (Anchor)：只执行一次，找出起始根节点</span>
-  <span class="c-kw">SELECT</span> id, name, parent_id, <span class="c-num">1</span> <span class="c-kw">AS</span> depth, name <span class="c-kw">AS</span> full_path
+  <span class="c-kw">SELECT</span> id, name, parent_id, <span class="c-num">1</span> <span class="c-kw">AS</span> depth
   <span class="c-kw">FROM</span> departments <span class="c-kw">WHERE</span> id = <span class="c-num">1</span>
   <span class="c-kw">UNION ALL</span>
-  <span class="c-cmt">-- ② 递归成员 (Recursive)：用上一轮产出的结果 tree 关联原表 d 查找子节点</span>
-  <span class="c-kw">SELECT</span> d.id, d.name, d.parent_id, tree.depth + <span class="c-num">1</span>,
-         tree.full_path || <span class="c-str">' / '</span> || d.name
+  <span class="c-kw">SELECT</span> d.id, d.name, d.parent_id, t.depth + <span class="c-num">1</span>
   <span class="c-kw">FROM</span> departments d
-  <span class="c-kw">JOIN</span> dept_tree tree <span class="c-kw">ON</span> d.parent_id = tree.id
-)
-<span class="c-kw">SELECT</span> id, name, depth, full_path <span class="c-kw">FROM</span> dept_tree;</code></pre>
+  <span class="c-kw">JOIN</span> dept_tree t <span class="c-kw">ON</span> d.parent_id = t.id
+  <span class="c-kw">WHERE</span> t.depth &lt; <span class="c-num">20</span>
+) <span class="c-kw">CYCLE</span> id <span class="c-kw">SET</span> is_cycle <span class="c-kw">USING</span> visit_path
+<span class="c-kw">SELECT</span> id, name, depth <span class="c-kw">FROM</span> dept_tree <span class="c-kw">WHERE NOT</span> is_cycle;</code></pre>
     </div>
   </div>
 
-  <div class="plop-callout tip" style="margin-bottom:0;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 概念澄清：SQL 子句的逻辑执行顺序（为什么 <code>WHERE</code> 里不能直接写窗口函数）</strong><br>
-    一条查询语句在数据库内部的逻辑求值顺序依次为：<br>
-    <code>① FROM / JOIN</code> ➔ <code>② WHERE</code>（行级过滤）➔ <code>③ GROUP BY</code>（分组汇总）➔ <code>④ HAVING</code>（分组后过滤）➔ <code>⑤ 窗口函数 OVER(...)</code> ➔ <code>⑥ SELECT 投影</code> ➔ <code>⑦ DISTINCT / DISTINCT ON</code> ➔ <code>⑧ ORDER BY</code> ➔ <code>⑨ LIMIT / OFFSET</code>。<br>
-    由于第 ② 步执行 <code>WHERE</code> 时，第 ⑤ 步的窗口函数尚未计算，因此不能直接写 <code>WHERE row_number() OVER (...) = 1</code>，而是先在 <code>WITH</code> 子句（公共表表达式 CTE）或子查询中算出别名 <code>rn</code>，再在外层查询中执行 <code>WHERE rn = 1</code>。
+  <div class="plop-callout info" style="margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> SQL 子句的 9 步逻辑求值顺序与窗口函数过滤位置：</strong><br>
+    查询在内核中的逻辑求值次序为：<code>① FROM / JOIN</code> → <code>② WHERE</code> → <code>③ GROUP BY</code> → <code>④ HAVING</code> → <code>⑤ 窗口函数 OVER(...)</code> → <code>⑥ SELECT 投影</code> → <code>⑦ DISTINCT / DISTINCT ON</code> → <code>⑧ ORDER BY</code> → <code>⑨ LIMIT / OFFSET</code>。因为第 ② 步执行 <code>WHERE</code> 时第 ⑤ 步的窗口函数尚未计算，所以对排名的筛选必须先包一层 <code>WITH</code>（或子查询）算出别名 <code>rnk</code>，再在外层执行 <code>WHERE rnk &lt;= 2</code>。
   </div>
 </div>

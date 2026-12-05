@@ -1,0 +1,383 @@
+<!-- ====================================================================
+     PART 06: 常见业务场景实战 · 8 大真实需求从建模、SQL/代码到避坑闭环
+     ==================================================================== -->
+<div class="wb-sec-header" id="scenarios" style="background:var(--plop-mustard);">
+  <span class="wb-sec-num">06</span>
+  <span class="wb-sec-title">常见业务场景实战：8 大真实需求落地与避坑闭环</span>
+  <span class="plop-tag tomato">RLS MULTI-TENANT · SOFT DELETE · RANGE EXCLUDE · SKIP LOCKED · PGVECTOR</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>把前五章的类型、锁与索引积木组装进真实业务需求，直接落地多租户行级隔离、软删除唯一约束、复合游标分页、防撞单排他约束、动态属性筛选、可靠任务队列、本地消息表与混合向量检索。
+</div>
+
+<!-- 06.1 · 多租户 SaaS 数据隔离：共享表 + RLS 行级安全策略 -->
+<div class="wb-card" id="sc-rls" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.1 · 多租户 SaaS 隔离：内核级 <code>RLS</code> 行级安全策略 + 事务级 <code>SET LOCAL</code> 防串租户</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-shield"></use></svg> 06.1 多租户 SaaS 隔离：<code>RLS</code> 行级安全策略</h3>
+
+  <p>
+    <strong>业务需求</strong>：B2B 多租户系统将上千家企业客户的数据存在同一组物理表中（共享表按 <code>tenant_id</code> 隔离）。如果仅靠业务研发每次手写 <code>WHERE tenant_id = $1</code>，一旦某条新报表漏写了该条件，就会酿成跨企业数据泄露事故。PostgreSQL 原生提供 <strong>RLS（Row-Level Security，行级安全策略）</strong>，在内核层强制为所有读写追加租户过滤网：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> rls_multi_tenant.sql · 开启强制 RLS 与连接池事务级注入</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-rls', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-rls"><code><span class="c-cmt">-- 1. 建表并把 tenant_id 放在所有复合索引最左列</span>
+<span class="c-kw">CREATE TABLE</span> invoices (
+  id         bigint        <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  tenant_id  bigint        <span class="c-kw">NOT NULL</span>,
+  amount     numeric(12,2) <span class="c-kw">NOT NULL</span>,
+  created_at timestamptz   <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-fn">now</span>()
+);
+<span class="c-kw">CREATE INDEX</span> idx_invoices_tenant_created <span class="c-kw">ON</span> invoices (tenant_id, created_at <span class="c-kw">DESC</span>);
+
+<span class="c-cmt">-- 2. 启用 RLS 并加 FORCE（连表属主自己查询也受策略约束）</span>
+<span class="c-kw">ALTER TABLE</span> invoices <span class="c-kw">ENABLE ROW LEVEL SECURITY</span>;
+<span class="c-kw">ALTER TABLE</span> invoices <span class="c-kw">FORCE ROW LEVEL SECURITY</span>;
+
+<span class="c-cmt">-- 3. 定义读写双向策略：missing_ok=true 保证未设置租户上下文时安全返回空集</span>
+<span class="c-kw">CREATE POLICY</span> tenant_isolation_pol <span class="c-kw">ON</span> invoices
+  <span class="c-kw">USING</span> (tenant_id = <span class="c-fn">nullif</span>(<span class="c-fn">current_setting</span>(<span class="c-str">'app.tenant_id'</span>, <span class="c-kw">true</span>), <span class="c-str">''</span>)::bigint)
+  <span class="c-kw">WITH CHECK</span> (tenant_id = <span class="c-fn">nullif</span>(<span class="c-fn">current_setting</span>(<span class="c-str">'app.tenant_id'</span>, <span class="c-kw">true</span>), <span class="c-str">''</span>)::bigint);
+
+<span class="c-cmt">-- 4. 后端每次请求必须在事务内用 SET LOCAL（事务结束自动清空，防连接池复用串号）</span>
+<span class="c-kw">BEGIN</span>;
+  <span class="c-kw">SELECT</span> <span class="c-fn">set_config</span>(<span class="c-str">'app.tenant_id'</span>, <span class="c-str">'10086'</span>, <span class="c-kw">true</span>); <span class="c-cmt">-- 第三参数 true 等价于 SET LOCAL</span>
+  <span class="c-kw">SELECT</span> id, amount <span class="c-kw">FROM</span> invoices;                  <span class="c-cmt">-- 自动只返回 tenant_id = 10086 的行</span>
+<span class="c-kw">COMMIT</span>;</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 通用必做防线与两类线上翻车反例</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>【通用必做】用事务级 <code>SET LOCAL</code> 而非会话级 <code>SET</code></strong>：<em>翻车反例</em>——若中间件对连接池里的连接执行了会话级 <code>SET app.tenant_id = '10086'</code>，请求结束后连接归还池中；下一个未登录的公共请求复用该连接时，会直接继承 <code>10086</code> 的身份读出私密账单。使用 <code>set_config(..., true)</code> 限定仅在当前事务内有效。</li>
+        <li><strong>【通用必做】业务连接严禁使用 <code>SUPERUSER</code> 或带 <code>BYPASSRLS</code> 的账号</strong>：超级用户无条件绕过一切 RLS 策略；同时表创建者默认也会绕过 RLS，务必加上 <code>FORCE ROW LEVEL SECURITY</code> 并用普通受限账号 <code>app_rw</code> 连接。</li>
+        <li><strong>【按需选配】何时选 Schema 隔离</strong>：仅当大客户要求单独定制表结构或按租户独立备份导出时，才采用「一租户一 Schema」（单实例控制在数百个 Schema 以内，避免元数据缓存膨胀，原理见 <a href="principles.html#process-memory-arch">原理篇 01.1</a>）。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 06.2 · 注册防重复与软删除唯一约束 -->
+<div class="wb-card" id="sc-soft-delete" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 06.2 · 注册防重与软删除：捕获 SQLSTATE <code>23505</code> 与部分唯一索引 <code>WHERE deleted_at IS NULL</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-lock"></use></svg> 06.2 账号注册防重与注销后重绑手机号</h3>
+
+  <p>
+    <strong>业务需求</strong>：同一手机号并发连点注册只能成功创建 1 个活跃账号；同时用户注销账号采用软删除（填入 <code>deleted_at</code> 时间戳保留历史审计），注销后允许该手机号重新注册新账号。
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-hex"></use></svg> register_partial_unique.ts · 部分唯一索引 + 捕获 23505 错误码</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-softdel', this)">复制代码</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-softdel"><code><span class="c-cmt">-- 【表与索引设计】不用全表 UNIQUE(phone)，改建仅约束未注销行的部分唯一索引</span>
+<span class="c-kw">CREATE TABLE</span> user_accounts (
+  id         bigint      <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  phone      varchar(<span class="c-num">20</span>) <span class="c-kw">NOT NULL</span>,
+  nickname   text        <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">''</span>,
+  deleted_at timestamptz
+);
+
+<span class="c-cmt">-- 活跃行 (deleted_at IS NULL) 手机号严格唯一；已注销行移出该唯一索引，允许反复注销重注</span>
+<span class="c-kw">CREATE UNIQUE INDEX</span> uk_accounts_active_phone
+  <span class="c-kw">ON</span> user_accounts (phone) <span class="c-kw">WHERE</span> deleted_at <span class="c-kw">IS NULL</span>;
+
+<span class="c-cm">// 【Node.js 代码】直接 INSERT，捕获 PostgreSQL 标准唯一冲突码 '23505'</span>
+<span class="c-kw">export async function</span> <span class="c-fn">registerPhone</span>(phone: <span class="c-kw">string</span>, nickname: <span class="c-kw">string</span>) {
+  <span class="c-kw">try</span> {
+    <span class="c-kw">const</span> { rows } = <span class="c-kw">await</span> pool.<span class="c-fn">query</span>(
+      <span class="c-str">'INSERT INTO user_accounts (phone, nickname) VALUES ($1, $2) RETURNING id'</span>,
+      [phone, nickname]
+    );
+    <span class="c-kw">return</span> { ok: <span class="c-kw">true</span>, userId: rows[<span class="c-num">0</span>].id };
+  } <span class="c-kw">catch</span> (err: <span class="c-kw">any</span>) {
+    <span class="c-cm">// PG 唯一约束冲突 SQLSTATE 固定为 '23505'（Go pgx 判断 pgErr.Code == "23505"）</span>
+    <span class="c-kw">if</span> (err?.code === <span class="c-str">'23505'</span>) {
+      <span class="c-kw">return</span> { ok: <span class="c-kw">false</span>, reason: <span class="c-str">'PHONE_ALREADY_EXISTS'</span> };
+    }
+    <span class="c-kw">throw</span> err;
+  }
+}</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 常见误区对比：为什么不能直接建联合唯一索引 <code>UNIQUE (phone, deleted_at)</code></div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong><code>NULL</code> 在标准唯一约束中互不相等</strong>：在 SQL 标准与 PostgreSQL 默认行为下，两个 <code>NULL</code> 被视为未知且互不相同。如果误建成普通联合唯一约束 <code>UNIQUE (phone, deleted_at)</code>，插入两条活跃记录 <code>('13800138000', NULL)</code> 与 <code>('13800138000', NULL)</code> <strong>完全不会报错</strong>，防重防线彻底失效（注：PG 15+ 虽新增了 <code>UNIQUE NULLS NOT DISTINCT</code>，但它又反过来禁止同一手机号注销两次产生两条不同时间戳吗？不，时间戳不同可存，但部分唯一索引只索引活跃行，体积最小且语义最直观）。</li>
+        <li><strong>注意</strong>：因为 <code>uk_accounts_active_phone</code> 是带 <code>WHERE</code> 的部分唯一索引，若想在该表上对活跃账号跑 <code>INSERT ... ON CONFLICT</code>，冲突子句必须写全谓词：<code>ON CONFLICT (phone) WHERE deleted_at IS NULL DO ...</code>。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 06.3 · 百万级列表分页：行值构造器复合游标分页 -->
+<div class="wb-card" id="sc-pagination" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 06.3 · 百万流水翻页：<code>OFFSET</code> 深分页退化反例与行值比较 <code>(created_at, id) &lt; ($2, $3)</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 06.3 百万级订单列表翻页：复合游标分页</h3>
+
+  <p>
+    <strong>业务需求</strong>：账单流水表按创建时间倒序展示，下拉滚动翻页或后台批量导出百万条历史流水。若写成 <code>ORDER BY created_at DESC LIMIT 20 OFFSET 500000</code>，执行器必须先取出并回表排序前 <code>500020</code> 行再丢弃前 50 万行，越往后翻越慢。PostgreSQL 原生支持多列元组字典序比较 <strong><code>(a, b) &lt; ($1, $2)</code></strong>，可直接命中复合 B-tree 索引实现恒定毫秒级定位：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> keyset_pagination.sql · 行值构造器游标分页与同毫秒防漏单</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-page', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-page"><code><span class="c-cmt">-- 1. 建立与排序方向完全一致的复合索引（含唯一列 id 作为同时间戳决胜列）</span>
+<span class="c-kw">CREATE INDEX</span> idx_orders_cid_time_id
+  <span class="c-kw">ON</span> customer_orders (customer_id, created_at <span class="c-kw">DESC</span>, id <span class="c-kw">DESC</span>);
+
+<span class="c-cmt">-- 2. 下一页查询：前端传回上一页末尾行的 created_at ($2) 与 id ($3)</span>
+<span class="c-cmt">-- PG 的行值比较 (a, b) < ($2, $3) 会直接映射为单次 B-tree 索引区间定位！</span>
+<span class="c-kw">SELECT</span> id, customer_id, amount, created_at
+<span class="c-kw">FROM</span> customer_orders
+<span class="c-kw">WHERE</span> customer_id = $1
+  <span class="c-kw">AND</span> (created_at, id) &lt; ($2::timestamptz, $3::bigint)
+<span class="c-kw">ORDER BY</span> created_at <span class="c-kw">DESC</span>, id <span class="c-kw">DESC</span>
+<span class="c-kw">LIMIT</span> <span class="c-num">20</span>;</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 为什么游标不能只传单个 <code>created_at</code>？</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>同微秒并列漏单反例</strong>：批量导入或高并发下单时，可能存在两笔订单 <code>id=101</code> 和 <code>id=100</code> 拥有完全相同的 <code>created_at</code>。若上一页末尾恰好停在 <code>id=101</code>，下一页只写 <code>WHERE created_at &lt; $2</code>，就会把同时间戳的 <code>id=100</code> 漏掉；拼上唯一主键做成复合游标 <code>(created_at, id) &lt; ($2, $3)</code> 等价于 <code>created_at &lt; $2 OR (created_at = $2 AND id &lt; $3)</code>，在 PostgreSQL 中能一步走 B-tree 精准续接，不重不漏。</li>
+        <li><strong>必须跳任意页码的管理端</strong>：先用子查询 <code>SELECT id FROM customer_orders WHERE customer_id = $1 ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET 20000</code> 走索引覆盖拿到 20 个主键，再回主表 <code>JOIN</code> 取大字段。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 06.4 · 会议室 / 酒店预订防并发撞单：tstzrange + EXCLUDE USING gist -->
+<div class="wb-card" id="sc-exclude" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 06.4 · 时段防撞单：<code>tstzrange</code> + <code>btree_gist</code> 排他约束物理杜绝重叠预订</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 06.4 会议室与酒店防并发撞单：<code>EXCLUDE USING gist</code></h3>
+
+  <p>
+    <strong>业务需求</strong>：同一间会议室在任意重叠时间段内绝不允许出现两条有效预订（例如已订 <code>14:00~15:00</code>，则并发提交的 <code>14:30~15:30</code> 必须被拦截，但紧邻的 <code>15:00~16:00</code> 允许预订）。<br>
+    <em>翻车反例</em>：若只在应用代码写 <code>SELECT count(*) FROM bookings WHERE room_id = 3 AND start_at &lt; '15:30' AND end_at &gt; '14:30'</code> 判零后再 <code>INSERT</code>，两个并发事务同时查到 <code>0</code> 行，由于表里原本没有冲突行可供 <code>FOR UPDATE</code> 锁住，双双插入成功造成撞单。PostgreSQL 通过 <strong>排他约束（Exclusion Constraint）</strong> 在 GiST 索引层像唯一索引一样原子拦截区间重叠：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> room_booking_exclude.sql · btree_gist 混合等值 (=) 与时段重叠 (&&) 约束</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-exclude', this)">复制 SQL</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-exclude"><code><span class="c-cmt">-- 1. 启用内置 btree_gist 扩展（让 GiST 索引同时支持标量等值 = 与区间重叠 &&）</span>
+<span class="c-kw">CREATE EXTENSION IF NOT EXISTS</span> btree_gist;
+
+<span class="c-cmt">-- 2. 建表：使用左闭右开区间 '[)'，使 14:00~15:00 与 15:00~16:00 边界相接而不重叠</span>
+<span class="c-kw">CREATE TABLE</span> room_bookings (
+  id          bigint    <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  room_id     int       <span class="c-kw">NOT NULL</span>,
+  booker_name text      <span class="c-kw">NOT NULL</span>,
+  period      tstzrange <span class="c-kw">NOT NULL</span>,
+  status      text      <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'confirmed'</span>,
+  <span class="c-kw">CHECK</span> (<span class="c-kw">NOT</span> <span class="c-fn">isempty</span>(period)),
+  <span class="c-cmt">-- 排他约束：当 status='confirmed' 时，禁止两条记录同时满足 room_id 相等 且 period 重叠</span>
+  <span class="c-kw">CONSTRAINT</span> excl_room_overlap <span class="c-kw">EXCLUDE USING</span> gist (
+    room_id <span class="c-kw">WITH</span> =,
+    period  <span class="c-kw">WITH</span> &amp;&amp;
+  ) <span class="c-kw">WHERE</span> (status = <span class="c-str">'confirmed'</span>)
+);
+
+<span class="c-cmt">-- 3. 验证：小林订 14:00~15:00 成功；小周订 15:00~16:00 紧邻成功；小陈并发抢 14:30~15:30 被内核直接拦截（SQLSTATE 23P01）</span>
+<span class="c-kw">INSERT INTO</span> room_bookings (room_id, booker_name, period) <span class="c-kw">VALUES</span>
+  (<span class="c-num">301</span>, <span class="c-str">'小林'</span>, <span class="c-fn">tstzrange</span>(<span class="c-str">'2026-12-05 14:00:00+08'</span>, <span class="c-str">'2026-12-05 15:00:00+08'</span>, <span class="c-str">'[)'</span>)),
+  (<span class="c-num">301</span>, <span class="c-str">'小周'</span>, <span class="c-fn">tstzrange</span>(<span class="c-str">'2026-12-05 15:00:00+08'</span>, <span class="c-str">'2026-12-05 16:00:00+08'</span>, <span class="c-str">'[)'</span>));</code></pre>
+  </div>
+</div>
+
+<!-- 06.5 · 动态商品规格筛选：JSONB jsonb_path_ops vs 表达式索引 -->
+<div class="wb-card" id="sc-jsonb-filter" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 06.5 · 动态规格筛选：<code>JSONB</code> 两种 GIN 操作符类（<code>jsonb_ops</code> vs <code>jsonb_path_ops</code>）选型</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 06.5 多品类商品动态规格检索优化</h3>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> product_specs_gin.sql · jsonb_path_ops 紧凑索引与范围提取索引</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-jsonb', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="code-sc-jsonb"><code><span class="c-kw">CREATE TABLE</span> products (
+  id          bigint        <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  category_id int           <span class="c-kw">NOT NULL</span>,
+  price       numeric(10,2) <span class="c-kw">NOT NULL</span>,
+  specs       jsonb         <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'{}'</span>
+);
+
+<span class="c-cmt">-- 1. 多键值对组合等值筛选 (@>)：使用 jsonb_path_ops 操作符类，索引体积比默认 GIN 小 40%~60%</span>
+<span class="c-kw">CREATE INDEX</span> idx_products_specs_path
+  <span class="c-kw">ON</span> products <span class="c-kw">USING GIN</span> (specs jsonb_path_ops);
+
+<span class="c-kw">SELECT</span> id, price <span class="c-kw">FROM</span> products
+<span class="c-kw">WHERE</span> category_id = <span class="c-num">12</span>
+  <span class="c-kw">AND</span> specs @&gt; <span class="c-str">'{"brand": "Acme", "storage": "512GB", "color": "black"}'</span>;
+
+<span class="c-cmt">-- 2. 若某单个 JSON 子字段需要做数值范围比较 (> / <)，GIN 无法处理数值不等式，应补建 B-tree 表达式索引：</span>
+<span class="c-kw">CREATE INDEX</span> idx_products_screen_hz
+  <span class="c-kw">ON</span> products (((specs -&gt;&gt; <span class="c-str">'refresh_hz'</span>)::int))
+  <span class="c-kw">WHERE</span> specs ? <span class="c-str">'refresh_hz'</span>;</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 两种 GIN 操作符类与写毛刺避坑</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>默认 <code>jsonb_ops</code> vs <code>jsonb_path_ops</code></strong>：默认 GIN 会把每个键和每个值拆开独立建索引项，支持 <code>@&gt;</code> 与键存在判断 <code>? / ?| / ?&amp;</code>；而 <code>jsonb_path_ops</code> 将每条「完整路径 + 值」算成一个 32 位哈希整数存入索引，<strong>专用于加速 <code>@&gt;</code> 包含查询</strong>，不支持单独查某键是否存在（<code>?</code>），但体积更小、包含求交更快。</li>
+        <li><strong>背后的原理</strong>：高频写入的表建 GIN 索引后，默认 4MB 的写缓冲链表刷盘可能引起偶发写入延迟毛刺，调优方法见 <a href="principles.html#gin-brin-internals">《核心原理篇 · 05.2 GIN Pending List 调优》</a>。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- 06.6 · 轻量级可靠异步任务队列：SKIP LOCKED + 崩溃租约超时重领 -->
+<div class="wb-card" id="sc-queue" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape periwinkle"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 06.6 · 可靠异步任务队列：<code>FOR UPDATE SKIP LOCKED</code> + <code>lease_until</code> 租约防僵尸任务</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bolt"></use></svg> 06.6 基于 <code>SKIP LOCKED</code> 的可靠异步任务队列</h3>
+
+  <p>
+    <strong>业务需求</strong>：PDF 报表生成或邮件发送每秒仅几十条任务，希望不额外引入外部消息队列，直接用 PostgreSQL 表让多个后台 Worker 并发无阻塞抢单，且<strong>保证某个 Worker 处理途中崩溃断电时任务不会永久卡死</strong>。<br>
+    <em>翻车反例</em>：如果出队 SQL 只把 <code>status = 'pending'</code> 改为 <code>'running'</code> 就提交释放了行锁，一旦该 Worker 容器被 OOM 强杀，这行记录将永远停留在 <code>'running'</code> 无人认领。正确设计必须加上<strong>租约到期时间 <code>lease_until</code> 与最大重试次数 <code>attempts</code></strong>：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> reliable_job_queue.sql · 支持崩溃超时自动重领与死信封顶的原子出队</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-queue', this)">复制 SQL</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-queue"><code><span class="c-kw">CREATE TABLE</span> async_jobs (
+  id          bigint      <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  topic       text        <span class="c-kw">NOT NULL</span>,
+  payload     jsonb       <span class="c-kw">NOT NULL</span>,
+  status      text        <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'pending'</span>, <span class="c-cmt">-- pending | running | done | dead</span>
+  attempts    int         <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-num">0</span>,
+  lease_until timestamptz,                            <span class="c-cmt">-- 租约截止时间：超时未结单则允许其他 Worker 接管</span>
+  created_at  timestamptz <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-fn">now</span>()
+);
+
+<span class="c-cmt">-- 部分索引：只索引未完结的活跃任务，哪怕历史有 5000 万条已完成任务，索引也只有几百 KB</span>
+<span class="c-kw">CREATE INDEX</span> idx_jobs_claimable
+  <span class="c-kw">ON</span> async_jobs (created_at <span class="c-kw">ASC</span>) <span class="c-kw">WHERE</span> status <span class="c-kw">IN</span> (<span class="c-str">'pending'</span>, <span class="c-str">'running'</span>);
+
+<span class="c-cmt">-- Worker 原子抢单：同时领取待处理任务 或 租约已过期且重试未满 5 次的卡死任务</span>
+<span class="c-kw">WITH</span> next_job <span class="c-kw">AS</span> (
+  <span class="c-kw">SELECT</span> id <span class="c-kw">FROM</span> async_jobs
+  <span class="c-kw">WHERE</span> (status = <span class="c-str">'pending'</span> <span class="c-kw">OR</span> (status = <span class="c-str">'running'</span> <span class="c-kw">AND</span> lease_until &lt; <span class="c-fn">now</span>()))
+    <span class="c-kw">AND</span> attempts &lt; <span class="c-num">5</span>
+  <span class="c-kw">ORDER BY</span> created_at <span class="c-kw">ASC</span>
+  <span class="c-kw">FOR UPDATE SKIP LOCKED</span>
+  <span class="c-kw">LIMIT</span> <span class="c-num">1</span>
+)
+<span class="c-kw">UPDATE</span> async_jobs j
+<span class="c-kw">SET</span> status      = <span class="c-str">'running'</span>,
+    attempts    = j.attempts + <span class="c-num">1</span>,
+    lease_until = <span class="c-fn">now</span>() + <span class="c-kw">INTERVAL</span> <span class="c-str">'5 minutes'</span>
+<span class="c-kw">FROM</span> next_job
+<span class="c-kw">WHERE</span> j.id = next_job.id
+<span class="c-kw">RETURNING</span> j.id, j.topic, j.payload, j.attempts;
+
+<span class="c-cmt">-- Worker 业务执行成功后确认结单：UPDATE async_jobs SET status = 'done' WHERE id = $1 AND status = 'running';</span></code></pre>
+  </div>
+</div>
+
+<!-- 06.7 · 支付回调状态机与本地消息表（Transactional Outbox） -->
+<div class="wb-card" id="sc-outbox" style="background:var(--plop-paper); margin-bottom:20px;">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.7 · 跨系统最终一致：状态机条件更新防重入 + 同库 <code>outbox_events</code> 本地消息表</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flow"></use></svg> 06.7 订单状态机与本地消息表（Outbox 模式）</h3>
+
+  <p>
+    <strong>业务需求</strong>：收到第三方支付成功回调时，既要把订单从 <code>pending</code> 改为 <code>paid</code>，又必须可靠投递一条事件通知履约中心发货（防止重复回调发两次货，也防止数据库提交了但消息队列网络闪断漏发货）：
+  </p>
+
+  <div class="plop-code-box">
+    <div class="plop-code-head">
+      <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> outbox_atomic_cte.sql · 单条数据修改 CTE 同时完成状态流转与消息落库</span>
+      <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-sc-outbox', this)">复制 SQL</button>
+    </div>
+    <pre class="plop-code-pre" id="code-sc-outbox"><code><span class="c-cmt">-- 利用 PostgreSQL 可写 CTE (Data-Modifying CTE)，在单次原子语句中联动更新订单并插入 Outbox</span>
+<span class="c-cmt">-- 若订单并非 pending（如重复回调或已关单），paid_order 返回 0 行，INSERT 也会自动插入 0 行！</span>
+<span class="c-kw">WITH</span> paid_order <span class="c-kw">AS</span> (
+  <span class="c-kw">UPDATE</span> orders
+  <span class="c-kw">SET</span> status  = <span class="c-str">'paid'</span>,
+      paid_at = <span class="c-fn">now</span>()
+  <span class="c-kw">WHERE</span> order_no = $1 <span class="c-kw">AND</span> status = <span class="c-str">'pending'</span>
+  <span class="c-kw">RETURNING</span> id, order_no, customer_id, amount
+)
+<span class="c-kw">INSERT INTO</span> outbox_events (aggregate_id, event_type, payload)
+<span class="c-kw">SELECT</span> order_no,
+       <span class="c-str">'ORDER_PAID'</span>,
+       <span class="c-fn">jsonb_build_object</span>(<span class="c-str">'order_id'</span>, id, <span class="c-str">'customer_id'</span>, customer_id, <span class="c-str">'amount'</span>, amount)
+<span class="c-kw">FROM</span> paid_order
+<span class="c-kw">RETURNING</span> aggregate_id;</code></pre>
+  </div>
+</div>
+
+<!-- 06.8 · AI 知识库向量与标量混合检索（pgvector） -->
+<div class="wb-card" id="sc-pgvector" style="background:var(--plop-paper);">
+  <div id="ext"></div>
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.8 · AI 混合检索：<code>pgvector</code> HNSW 索引构建与标量过滤召回空洞（Iterative Scan）对策</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-globe"></use></svg> 06.8 <code>pgvector</code> 向量与标量权限混合检索实战</h3>
+
+  <p>
+    <strong>业务需求</strong>：企业 RAG 知识库有 50 万条文档切片，查询时既要按部门权限 <code>WHERE dept_id = $1</code> 精确过滤，又要按 Embedding 余弦距离找出最相似的前 5 条切片。<br>
+    <em>真实翻车反例</em>：在向量列建立 <strong>HNSW（Hierarchical Navigable Small World，分层可导航小世界图）</strong> 索引后，默认搜索候选池大小为 <code>hnsw.ef_search = 40</code>。如果法务部文档只占全表的 0.5%，优化器走 HNSW 搜出全库最相近的 40 个节点后，再套用 <code>dept_id = 'legal'</code> 后置过滤，40 个点可能被滤得只剩 1 条甚至 0 条（召回空洞）。在 <strong><code>pgvector 0.8.0+</code></strong> 中，开启<strong>迭代扫描（<code>hnsw.iterative_scan</code>）</strong>即可让索引在过滤后不足 <code>LIMIT K</code> 条时自动扩大图遍历半径补齐结果：
+  </p>
+
+  <div class="wb-grid-2">
+    <div class="plop-code-box">
+      <div class="plop-code-head">
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> pgvector_hybrid_search.sql · halfvec 半精度降内存 + 迭代扫描防漏召回</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-part-vec', this)">复制 SQL</button>
+      </div>
+      <pre class="plop-code-pre" id="pg-part-vec"><code><span class="c-cmt">-- 1. 启用 pgvector 扩展；pgvector 0.7+ 支持 halfvec(1536) 半精度浮点，内存与索引减半</span>
+<span class="c-kw">CREATE EXTENSION IF NOT EXISTS</span> vector;
+
+<span class="c-kw">CREATE TABLE</span> kb_chunks (
+  id        bigint        <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  dept_id   text          <span class="c-kw">NOT NULL</span>,
+  content   text          <span class="c-kw">NOT NULL</span>,
+  embedding halfvec(<span class="c-num">1536</span>) <span class="c-kw">NOT NULL</span>
+);
+
+<span class="c-cmt">-- 2. 建立部门 B-tree 索引 + 余弦距离 HNSW 向量索引（<=> 为余弦距离，<-> 为欧氏距离）</span>
+<span class="c-kw">CREATE INDEX</span> idx_kb_dept <span class="c-kw">ON</span> kb_chunks (dept_id);
+<span class="c-kw">CREATE INDEX</span> idx_kb_hnsw <span class="c-kw">ON</span> kb_chunks
+  <span class="c-kw">USING</span> hnsw (embedding halfvec_cosine_ops) <span class="c-kw">WITH</span> (m = <span class="c-num">16</span>, ef_construction = <span class="c-num">64</span>);
+
+<span class="c-cmt">-- 3. 混合检索事务：开启 relaxed_order 迭代扫描，确保小众部门过滤下仍能凑齐 Top 5</span>
+<span class="c-kw">BEGIN</span>;
+  <span class="c-kw">SET LOCAL</span> hnsw.iterative_scan = relaxed_order;
+  <span class="c-kw">SELECT</span> id, content, <span class="c-num">1</span> - (embedding &lt;=&gt; $2::halfvec) <span class="c-kw">AS</span> cosine_sim
+  <span class="c-kw">FROM</span> kb_chunks
+  <span class="c-kw">WHERE</span> dept_id = $1
+  <span class="c-kw">ORDER BY</span> embedding &lt;=&gt; $2::halfvec
+  <span class="c-kw">LIMIT</span> <span class="c-num">5</span>;
+<span class="c-kw">COMMIT</span>;</code></pre>
+    </div>
+
+    <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:12px 14px;">
+      <div style="font-weight:900; font-size:14px; color:var(--plop-ink); margin-bottom:8px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> <code>pgvector</code> 生产调优与平滑演进边界</div>
+      <ul style="margin:0; padding-left:18px; font-size:12.8px; line-height:1.68; color:var(--plop-ink-text);">
+        <li><strong>建索引前临时调大维护内存</strong>：大表构建 HNSW 图若超出默认的 <code>maintenance_work_mem (64MB)</code>，构建速度会显著下降。建索引前可在当前会话执行 <code>SET maintenance_work_mem = '2GB';</code> 加速内存建图。</li>
+        <li><strong>优先用 <code>halfvec</code> 节省一半共享缓冲池</strong>：<code>1536</code> 维单精度 <code>vector</code> 每行占 <code>6 KB</code>（触发 TOAST 线外切片），改用 16 位半精度 <code>halfvec(1536)</code> 每行仅 <code>3 KB</code>，召回率损失不到 0.5%，但索引常驻内存成本直降一半。</li>
+        <li><strong>何时拆分到专用向量库</strong>：当向量突破数百万至千万行、HNSW 索引挤占核心交易表的 <code>Shared Buffers</code> 缓存，或需要稠密+稀疏多路子图联动时，再将检索流量拆至 <a href="../ai/qdrant.html">Qdrant 检索底座</a>。</li>
+      </ul>
+    </div>
+  </div>
+</div>

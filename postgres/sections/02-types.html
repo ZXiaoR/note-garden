@@ -1,20 +1,24 @@
 <!-- ====================================================================
-     PART 02: 数据类型选型、特色类型（JSONB / 数组）与表关系建模
+     PART 02: 数据类型与关系建模 · 标量选型、JSONB/数组/范围、事务性 DDL 与速查表
      ==================================================================== -->
 <div class="wb-sec-header" id="types">
   <span class="wb-sec-num">02</span>
-  <span class="wb-sec-title">数据类型选型、特色类型（JSONB / 数组）与表关系建模</span>
-  <span class="plop-tag mint">DATA TYPES × JSONB &amp; ARRAY × TRANSACTIONAL DDL</span>
+  <span class="wb-sec-title">数据类型与关系建模：标量选型、JSONB/数组/范围与事务性 DDL</span>
+  <span class="plop-tag mint">SCALAR TYPES · JSONB &amp; RANGE · CONSTRAINTS · TRANSACTIONAL DDL</span>
+</div>
+
+<div class="plop-callout tip" style="margin-bottom:18px;">
+  <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 学完本章你能做什么：</strong>避开 <code>serial</code> 序列冲突、浮点金额丢精度与不带时区时间的常见建表坑，熟练操作 <code>JSONB</code>、原生数组与时间区间类型，并为多表外键和迁移脚本配齐完整性约束与事务回滚保护。
 </div>
 
 <!-- 02.1 · 核心标量数据类型选型规范 -->
 <div class="wb-card" id="scalar-types" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 02.1 · 标量类型：整数自增、精确十进制金额、文本、带时区时间戳与类型转换语法</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 02.1 核心标量数据类型选型表</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 02.1 · 标量类型规范：<code>IDENTITY</code> 自增、精确金额 <code>numeric</code>、<code>text</code>、<code>timestamptz</code> 与 <code>::</code> 转换</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-flask"></use></svg> 02.1 核心标量数据类型选型与常见反例</h3>
 
   <p>
-    在设计 PostgreSQL 表结构时，选择合适的数据类型既能节省存储空间，也能利用数据库层的类型约束提前拦截脏数据。下表汇总了日常建表最常用的标量类型与选型建议：
+    跑通了四级目录与首张表读写后，正式进入业务表结构设计。PostgreSQL 对字段类型执行严格校验（不会静默截断超长字符串或把非法日期存成 <code>0000-00-00</code>），选对标量类型能在入口处直接拦住脏数据：
   </p>
 
   <div class="table-wrap">
@@ -22,114 +26,112 @@
       <thead>
         <tr>
           <th style="width:15%;">数据类别</th>
-          <th style="width:28%;">类型名称与字节数</th>
-          <th>选型规范与日常注意事项</th>
+          <th style="width:27%;">类型与存储开销</th>
+          <th>选型规范与线上翻车反例</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td rowspan="2"><strong>整数与自增</strong></td>
           <td><code>smallint</code> (2B) / <code>integer</code> (4B) / <code>bigint</code> (8B)</td>
-          <td><code>integer</code> 上限约为 21.4 亿（<code>2<sup>31</sup> - 1</code>）。业务主键、订单流水或埋点表<strong>建议统一优先使用 <code>bigint</code></strong>，避免数据量增长后在线修改主键列类型引发全表重写。</td>
+          <td><code>integer</code> 上限约 21.4 亿（<code>2<sup>31</sup> - 1</code>）。业务主键、流水表与埋点表统一优先用 <strong><code>bigint</code></strong>，避免数据破二十亿后在线将 <code>int</code> 改为 <code>bigint</code> 引发全表物理重写。</td>
         </tr>
         <tr>
           <td><code>GENERATED ALWAYS AS IDENTITY</code> vs <code>serial</code></td>
-          <td><strong>推荐使用 SQL 标准语法 <code>bigint GENERATED ALWAYS AS IDENTITY</code></strong>。早期写法 <code>serial / bigserial</code> 是语法宏，在导出备份或管理序列（<code>SEQUENCE</code>）权限时不如标准语法清晰，且默认无法阻止手动插入显式 ID 导致序列冲突。</td>
+          <td><strong>统一使用标准语法 <code>bigint GENERATED ALWAYS AS IDENTITY</code></strong>。<br><em>翻车反例</em>：旧版 <code>serial / bigserial</code> 允许业务手动执行 <code>INSERT INTO t(id, ...) VALUES (1, ...)</code>，但底层序列指针仍停在 <code>1</code>；下一条不传 <code>id</code> 的正常插入拿到 <code>1</code> 时会直接触发唯一键冲突报错。<code>GENERATED ALWAYS</code> 默认禁止手工塞入显式 ID（导数据时可显式声明 <code>OVERRIDING SYSTEM VALUE</code>）。</td>
         </tr>
         <tr>
           <td rowspan="2"><strong>小数与金额</strong></td>
           <td><code>numeric(p, s)</code> / <code>decimal(p, s)</code></td>
-          <td><strong>十进制精确存储</strong>（<code>p</code> 为总有效位数，<code>s</code> 为小数位数，如 <code>numeric(12, 2)</code>）。<strong>凡涉及金额、账户余额、税率与账务计算均应使用此类型</strong>，不会产生精度误差。</td>
+          <td><strong>十进制精确存储</strong>（<code>p</code> 为总有效位数，<code>s</code> 为小数位数，如 <code>numeric(12, 2)</code>）。凡涉及订单金额、账户余额、税率与清结算一律使用此类型。</td>
         </tr>
         <tr>
           <td><code>real</code> (4B) / <code>double precision</code> (8B)</td>
-          <td>遵循 IEEE 754 标准的二进制浮点数，计算速度快但存在二进制舍入误差（如 <code>0.1 + 0.2</code> 不严格等于 <code>0.3</code>），仅用于科学计算或监控指标，不用于存储金额。</td>
+          <td>遵循 IEEE 754 的二进制浮点数，存在舍入误差（如 <code>SELECT 0.1::float8 + 0.2::float8 = 0.3::float8</code> 在严格比较或累加对账时产生尾差），仅用于科学计算或监控指标。</td>
         </tr>
         <tr>
           <td rowspan="2"><strong>字符串文本</strong></td>
           <td><code>text</code> vs <code>varchar(n)</code></td>
-          <td>在 PostgreSQL 中，<strong><code>text</code> 与 <code>varchar(n)</code> 底层使用完全相同的可变长结构体（<code>varlena</code>），读写性能一致</strong>。若无特殊长度限制可直接使用 <code>text</code>；若需限制长度，可使用 <code>varchar(100)</code> 或 <code>text CHECK (length(col) &lt;= 100)</code>（后者后续调大上限无需锁表改类型）。</td>
+          <td>在 PostgreSQL 中，<strong><code>text</code> 与 <code>varchar(n)</code> 底层共享完全相同的可变长结构体（<code>varlena</code>），读写性能没有任何差别</strong>。无长度校验需求直接用 <code>text</code>；需限制长度可用 <code>varchar(100)</code> 或 <code>text CHECK (char_length(col) &lt;= 100)</code>。</td>
         </tr>
         <tr>
           <td><code>char(n)</code></td>
-          <td>定长字符串，内容不足 <code>n</code> 个字符时会自动在末尾填充空格，既浪费空间又容易在字符串比较时引发歧义，日常开发不建议使用。</td>
+          <td>定长字符串，不足 <code>n</code> 个字符时自动在右侧补空格，不仅多占空间，做拼接或正则匹配时还需额外去空格，日常建表不使用。</td>
         </tr>
         <tr>
           <td rowspan="2"><strong>时间与日期</strong></td>
           <td><code>timestamptz</code>（8B，推荐）</td>
-          <td>全称 <code>timestamp with time zone</code>。<strong>写入时统一转换为 UTC 微秒时间戳落盘</strong>，查询输出时自动按当前会话的 <code>TimeZone</code> 设置转换为对应时区时间，跨时区与现代业务系统首选。</td>
+          <td>全称 <code>timestamp with time zone</code>。<strong>写入时统一换算为 UTC 微秒整数落盘</strong>，读取时按当前会话 <code>TimeZone</code> 自动转为对应时区输出，跨地域服务首选。</td>
         </tr>
         <tr>
-          <td><code>timestamp</code> / <code>date</code> / <code>time</code> / <code>interval</code></td>
-          <td><code>timestamp</code>（不带时区）不保存时区上下文，服务器迁移时区时容易引发时间偏移；<code>date</code> 存纯日期（如生日），<code>interval</code> 表示时间跨度（如 <code>now() - INTERVAL '7 days'</code>）。</td>
+          <td><code>timestamp</code> / <code>date</code> / <code>interval</code></td>
+          <td><em>翻车反例</em>：<code>timestamp</code>（不带时区）直接丢弃输入中的 <code>+08</code> 偏移量，一旦容器镜像忘设 <code>TZ=Asia/Shanghai</code>，入库时间就会整体偏差 8 小时。纯生日或账期用 <code>date</code>，时间跨度计算用 <code>interval</code>（如 <code>now() - INTERVAL '7 days'</code>）。</td>
         </tr>
         <tr>
           <td><strong>布尔与唯一标识</strong></td>
           <td><code>boolean</code> (1B) / <code>uuid</code> (16B)</td>
-          <td><code>boolean</code> 取值为 <code>true / false / NULL</code>；<code>uuid</code> 原生以 16 字节二进制存储（比存 36 字符文本节省一半空间，且 PG 13+ 内置 <code>gen_random_uuid()</code> 函数，PG 17+ 原生支持按时间有序的 <code>uuidv7</code> 生态）。</td>
+          <td>原生 <code>uuid</code> 类型占 16 字节二进制（比 <code>varchar(36)</code> 省一半空间）。PG 13+ 内置生成随机 v4 的 <code>gen_random_uuid()</code>；若用 UUID 做大表主键，为避免随机写入拆碎索引页，<strong>PG 16 / 17 建议由应用端生成按时间递增的 UUIDv7 存入 <code>uuid</code> 列（或安装 <code>pg_uuidv7</code> 扩展；PG 18 起已原生内置 <code>uuidv7()</code> 函数）</strong>。</td>
         </tr>
       </tbody>
     </table>
   </div>
 
-  <div class="plop-callout tip" style="margin-top:12px; margin-bottom:0;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 语法说明：双冒号类型转换操作符 <code>::</code></strong><br>
-    在阅读 PostgreSQL 代码时，经常会看到形如 <code>'2026-11-15'::date</code>、<code>'123'::int</code> 或 <code>'{"a":1}'::jsonb</code> 的写法。这里的双冒号 <strong><code>值::目标类型</code></strong> 是 PostgreSQL 提供的简写类型转换语法，完全等价于 SQL 标准的 <code>CAST('123' AS int)</code>，书写更加简洁直观。
+  <div class="plop-callout info" style="margin-top:12px; margin-bottom:0;">
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 双冒号类型转换操作符 <code>::</code> 说明：</strong>PostgreSQL 中的 <code>'2026-11-15'::date</code>、<code>'42'::bigint</code>、<code>'{"vip":true}'::jsonb</code> 等价于 SQL 标准语法 <code>CAST('42' AS bigint)</code>，用于显式指定字面量或表达式的目标类型。
   </div>
 </div>
 
 <!-- 02.2 · 特色复合类型实战：JSONB、一维数组与范围类型 -->
 <div class="wb-card" id="types-json" style="background:var(--plop-paper); margin-bottom:20px;">
   <div class="washi-tape periwinkle"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 02.2 · 特色类型：<code>JSONB</code> 结构化文档、原生数组 <code>text[]</code> 与范围类型 <code>tstzrange</code> 的日常读写</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 02.2 <code>JSONB</code>、数组与范围类型的日常操作</h3>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 02.2 · 特色复合类型：<code>JSONB</code> 二进制文档、原生数组 <code>text[]</code> 与范围类型 <code>tstzrange</code></div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 02.2 <code>JSONB</code>、数组与范围类型的读写及建模边界</h3>
 
   <p>
-    PostgreSQL 提供了两种 JSON 类型：<code>json</code>（原封不动保存原始文本，每次查询都要重新解析）与 <strong><code>jsonb</code>（写入时解析为二进制结构化存储，去除多余空格与重复键，支持按键偏移快速读取与建立 GIN 索引）</strong>。在日常业务开发中，除极少数需要严格保留原始空格或键顺序的审计日志外，<strong>统一选用 <code>jsonb</code></strong>。
+    PostgreSQL 内置两种 JSON 类型：<code>json</code> 原样保存纯文本，每次读取都要重头解析；<strong><code>jsonb</code> 在写入时解析为紧凑的二进制键值结构（自动去重键名与多余空格），支持毫秒级二分跳读并可建立 GIN（Generalized Inverted Index，通用倒排索引）</strong>。除需逐字节保留原始报文空格的审计归档外，业务表一律选用 <code>jsonb</code>。
   </p>
 
   <div class="wb-grid-2" style="margin-bottom:14px;">
     <div>
-      <h4><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-search"></use></svg> <code>JSONB</code> 与数组的常用操作符对照表</h4>
       <div class="table-wrap">
         <table class="plop-table">
           <thead>
             <tr>
               <th style="width:22%">操作符 / 函数</th>
               <th style="width:36%">调用示例</th>
-              <th>返回类型与含义说明</th>
+              <th>返回类型与索引能力</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><code>-&gt;</code></td>
               <td><code>profile -&gt; 'address'</code></td>
-              <td>按对象键名（或数组下标）提取子元素，<strong>返回值仍为带引号的 <code>jsonb</code> 类型</strong>（用于继续链式向下取值）。</td>
+              <td>按键名或下标提取子对象，<strong>返回带引号的 <code>jsonb</code> 类型</strong>（用于继续链式取值）。</td>
             </tr>
             <tr>
               <td><code>-&gt;&gt;</code></td>
               <td><code>profile -&gt;&gt; 'city'</code></td>
-              <td>提取字段并<strong>直接转为纯文本 <code>text</code> 类型</strong>（去掉外层 JSON 双引号，适合用于展示或字符串比较）。</td>
+              <td>提取字段并<strong>转为纯文本 <code>text</code> 类型</strong>（去掉外层双引号，直接用于展示或等值比较）。</td>
             </tr>
             <tr>
               <td><code>@&gt;</code>（包含）</td>
               <td><code>profile @&gt; '{"vip": true}'</code></td>
-              <td>判断左侧 <code>jsonb</code>（或数组 <code>tags @&gt; ARRAY['go']</code>）是否完整包含右侧的子结构，<strong>可直接命中 GIN 索引</strong>。</td>
+              <td>判断左侧 <code>jsonb</code> 或数组 <code>tags @&gt; ARRAY['go']</code> 是否包含右侧子结构，<strong>可直接走 GIN 索引</strong>。</td>
             </tr>
             <tr>
               <td><code>?</code> / <code>?|</code> / <code>?&amp;</code></td>
               <td><code>profile ? 'phone'</code></td>
-              <td>判断 <code>jsonb</code> 顶层是否存在指定键名 <code>'phone'</code>（<code>?|</code> 为存在任意一个键，<code>?&amp;</code> 为同时存在所有键）。</td>
+              <td>判断顶层是否存在指定键 <code>'phone'</code>（<code>?|</code> 存在任一键，<code>?&amp;</code> 同时存在全部键）。</td>
             </tr>
             <tr>
-              <td><code>jsonb_set()</code> / <code>||</code></td>
+              <td><code>jsonb_set()</code> / <code>||</code> / <code>-</code></td>
               <td><code>jsonb_set(profile, '{vip}', 'true')</code></td>
-              <td>局部修改嵌套路径的值，或使用连接符 <code>profile || '{"level": 2}'::jsonb</code> 合并更新顶层键值，以及用 <code>profile - 'temp_key'</code> 删除指定键。</td>
+              <td>修改指定路径值、用 <code>||</code> 合并顶层键值，或用 <code>profile - 'temp_key'</code> 删除键。</td>
             </tr>
             <tr>
-              <td><code>&amp;&amp;</code>（重叠）</td>
-              <td><code>tags &amp;&amp; ARRAY['pg', 'sql']</code></td>
-              <td>判断两个数组是否存在至少一个公共元素，或判断两个时间范围 <code>tstzrange</code> 是否存在时段重叠。</td>
+              <td><code>&amp;&amp;</code> / <code>@&gt;</code>（区间）</td>
+              <td><code>slot &amp;&amp; '[2026-11-01 10:00+08, 11:00+08)'::tstzrange</code></td>
+              <td>判断两个数组是否有交集，或判断两个左闭右开时间区间 <code>tstzrange</code> 是否重叠。</td>
             </tr>
           </tbody>
         </table>
@@ -138,195 +140,194 @@
 
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> jsonb_array_range.sql · 特色类型建表与查询实战</span>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> jsonb_array_range.sql · 真实表结构与读写数据长相</span>
         <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('pg-jsonb-demo', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="pg-jsonb-demo"><code><span class="c-cmt">-- 1. 建表：同时包含 IDENTITY 自增、text[] 数组与 jsonb 扩展属性</span>
+      <pre class="plop-code-pre" id="pg-jsonb-demo"><code><span class="c-cmt">-- 1. 建表：包含 text[] 标签数组、jsonb 扩展画像与 tstzrange 会员有效期</span>
 <span class="c-kw">CREATE TABLE</span> user_profiles (
-  id         bigint <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
-  email      text   <span class="c-kw">NOT NULL UNIQUE</span>,
-  tags       text[] <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'{}'</span>,
-  profile    jsonb  <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'{}'</span>,
-  created_at timestamptz <span class="c-kw">NOT NULL DEFAULT</span> now()
+  id           bigint    <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  email        text      <span class="c-kw">NOT NULL UNIQUE</span>,
+  tags         text[]    <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'{}'</span>,
+  profile      jsonb     <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-str">'{}'</span>,
+  vip_validity tstzrange
 );
 
-<span class="c-cmt">-- 2. 插入带数组与嵌套 JSON 的数据</span>
-<span class="c-kw">INSERT INTO</span> user_profiles (email, tags, profile)
-<span class="c-kw">VALUES</span> (
-  <span class="c-str">'alice@example.com'</span>,
+<span class="c-cmt">-- 2. 插入嵌套文档与左闭右开时间段 [起始, 结束)</span>
+<span class="c-kw">INSERT INTO</span> user_profiles (email, tags, profile, vip_validity) <span class="c-kw">VALUES</span> (
+  <span class="c-str">'lin@example.com'</span>,
   <span class="c-kw">ARRAY</span>[<span class="c-str">'golang'</span>, <span class="c-str">'postgres'</span>],
-  <span class="c-str">'{"vip": true, "level": 3, "address": {"city": "Shanghai"}}'</span>
+  <span class="c-str">'{"vip": true, "level": 3, "address": {"city": "杭州"}}'</span>,
+  <span class="c-fn">tstzrange</span>(<span class="c-str">'2026-01-01 00:00:00+08'</span>, <span class="c-str">'2027-01-01 00:00:00+08'</span>, <span class="c-str">'[)'</span>)
 );
 
-<span class="c-cmt">-- 3. 提取嵌套字段 ( -> 返回 jsonb, ->> 返回 text ) 与包含过滤 (@>)</span>
-<span class="c-kw">SELECT</span> email,
-       profile -&gt; <span class="c-str">'address'</span> -&gt;&gt; <span class="c-str">'city'</span> <span class="c-kw">AS</span> city
+<span class="c-cmt">-- 3. 包含过滤 (@>) + 提取纯文本 (->>) + 判断当前时刻是否落在有效期内 (@>)</span>
+<span class="c-kw">SELECT</span> email, profile -&gt; <span class="c-str">'address'</span> -&gt;&gt; <span class="c-str">'city'</span> <span class="c-kw">AS</span> city
 <span class="c-kw">FROM</span> user_profiles
 <span class="c-kw">WHERE</span> profile @&gt; <span class="c-str">'{"vip": true, "level": 3}'</span>
-  <span class="c-kw">AND</span> tags @&gt; <span class="c-kw">ARRAY</span>[<span class="c-str">'postgres'</span>];
+  <span class="c-kw">AND</span> tags @&gt; <span class="c-kw">ARRAY</span>[<span class="c-str">'postgres'</span>]
+  <span class="c-kw">AND</span> vip_validity @&gt; <span class="c-fn">now</span>();
+<span class="c-cmt">-- 返回: email = 'lin@example.com' | city = '杭州'</span>
 
-<span class="c-cmt">-- 4. 局部修改 JSONB 中的字段值并追加数组元素</span>
+<span class="c-cmt">-- 4. 修改嵌套路径并向数组追加元素</span>
 <span class="c-kw">UPDATE</span> user_profiles
-<span class="c-kw">SET</span> profile = <span class="c-fn">jsonb_set</span>(profile, <span class="c-str">'{address,city}'</span>, <span class="c-str">'"Beijing"'</span>),
-    tags    = <span class="c-fn">array_append</span>(tags, <span class="c-str">'ai'</span>)
-<span class="c-kw">WHERE</span> email = <span class="c-str">'alice@example.com'</span>;</code></pre>
+<span class="c-kw">SET</span> profile = <span class="c-fn">jsonb_set</span>(profile, <span class="c-str">'{address,city}'</span>, <span class="c-str">'"上海"'</span>),
+    tags    = <span class="c-fn">array_append</span>(tags, <span class="c-str">'rag'</span>)
+<span class="c-kw">WHERE</span> email = <span class="c-str">'lin@example.com'</span>;</code></pre>
     </div>
   </div>
 
   <div class="plop-callout warn" style="margin-bottom:0;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 建模边界建议：什么时候用独立关系列，什么时候用 <code>jsonb</code>？</strong><br>
-    • <strong>优先拆为独立关系列</strong>：核心业务状态、高频用于 <code>JOIN</code> 关联或 <code>ORDER BY</code> 排序的字段、需要外键或非空唯一约束的字段，拆成独立列能让查询优化器收集精确的列级统计信息。<br>
-    • <strong>适合放入 <code>jsonb</code></strong>：不同品类商品的动态扩展规格、用户个性化偏好配置、第三方回调报文存档等半结构化稀疏属性。
+    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-scale"></use></svg> 独立关系列与 <code>JSONB</code> 扩展列的建模边界及反例：</strong><br>
+    • <strong>拆为独立关系列</strong>：高频用于 <code>JOIN</code> 关联、<code>ORDER BY</code> 排序、外键引用以及<strong>高频单字段更新</strong>的状态与计数器。<em>翻车反例</em>：若把每秒更新的进度百分比塞进一个 80 KB 的大 <code>jsonb</code> 字段，每次调用 <code>jsonb_set()</code> 修改这几个字节时，PostgreSQL 都必须将整份 80 KB 二进制文档完整拷贝重写一份，引发严重的磁盘写放大。<br>
+    • <strong>放入 <code>jsonb</code> 列</strong>：读多写少的各品类动态规格参数、用户个性化开关配置、第三方回调原始载荷（底层存储编码见 <a href="principles.html#jsonb-internals">原理篇 02.1</a>）。
   </div>
 </div>
 
-<!-- 02.3 · DDL 建表约束、事务性 DDL 与多表关系建模 -->
+<!-- 02.3 · 完整性约束、多表关系与事务性 DDL -->
 <div class="wb-card" id="ddl" style="background:var(--plop-paper); margin-bottom:20px;">
-  <div class="washi-tape pink"></div>
   <div id="relation"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 02.3 · 约束与关系：五大完整性约束、<code>STORED</code> 生成列、事务性 DDL 与表间外键关系（<code>1:1 / 1:N / M:N</code>）</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 02.3 DDL 建表约束、事务性 DDL 与多表关系建模</h3>
-
-  <div class="wb-grid-2" style="margin-bottom:14px;">
-    <div>
-      <h4>1. 建表约束、生成列与外键级联示例</h4>
-      <div class="plop-code-box">
-        <div class="plop-code-head">
-          <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> ddl_constraints_and_relations.sql</span>
-          <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-ddl', this)">复制 SQL</button>
-        </div>
-        <pre class="plop-code-pre" id="code-pg-ddl"><code><span class="c-cmt">-- 开启事务包裹 DDL：若中途任意语句报错，整组建表/改表可原子回滚</span>
-<span class="c-kw">BEGIN</span>;
-
-<span class="c-kw">CREATE TABLE</span> customers (
-  id         bigint <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
-  email      text   <span class="c-kw">NOT NULL UNIQUE</span>,
-  age        int    <span class="c-kw">CHECK</span> (age &gt;= 0 <span class="c-kw">AND</span> age &lt;= 150),
-  first_name text   <span class="c-kw">NOT NULL</span>,
-  last_name  text   <span class="c-kw">NOT NULL</span>,
-  <span class="c-cmt">-- STORED 生成列：由其他列自动拼接计算并持久化存储</span>
-  full_name  text   <span class="c-kw">GENERATED ALWAYS AS</span> (first_name || <span class="c-str">' '</span> || last_name) <span class="c-kw">STORED</span>
-);
-
-<span class="c-cmt">-- 一对多关系 (1:N)：一个客户拥有多笔订单，外键建在“多”的一方</span>
-<span class="c-kw">CREATE TABLE</span> customer_orders (
-  id          bigint        <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
-  customer_id bigint        <span class="c-kw">NOT NULL REFERENCES</span> customers(id) <span class="c-kw">ON DELETE RESTRICT</span>,
-  amount      numeric(12,2) <span class="c-kw">NOT NULL CHECK</span> (amount &gt;= 0),
-  created_at  timestamptz   <span class="c-kw">NOT NULL DEFAULT</span> now()
-);
-
-<span class="c-cmt">-- 为外键列显式创建索引（PostgreSQL 不会自动为外键列建索引）</span>
-<span class="c-kw">CREATE INDEX</span> idx_cust_orders_cid <span class="c-kw">ON</span> customer_orders (customer_id);
-
-<span class="c-kw">COMMIT</span>;</code></pre>
-      </div>
-    </div>
-
-    <div>
-      <h4>2. 三种表间关系设计与外键删除策略</h4>
-      <div class="table-wrap">
-        <table class="plop-table">
-          <thead>
-            <tr>
-              <th style="width:28%">关系类型 / 外键动作</th>
-              <th>建表实现方式与行为说明</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>一对一 (<code>1:1</code>)</strong></td>
-              <td>子表的主键同时作为指向父表的外键，或者在外键列上添加 <code>UNIQUE</code> 唯一约束（例如将不常读取的实名认证长字段拆分到 <code>user_kyc</code> 扩展表）。</td>
-            </tr>
-            <tr>
-              <td><strong>一对多 (<code>1:N</code>)</strong></td>
-              <td>在“多”的子表上定义外键列（如 <code>customer_orders.customer_id</code> 引用 <code>customers.id</code>）。<strong>注意：PostgreSQL 只会自动为主键和 <code>UNIQUE</code> 列建索引，不会自动为外键列建索引，请务必手动为外键列建立索引以加速关联查询与父表删除检查。</strong></td>
-            </tr>
-            <tr>
-              <td><strong>多对多 (<code>M:N</code>)</strong></td>
-              <td>建立独立的中间关联表（如 <code>student_courses</code>），包含两个外键列并声明为复合主键 <code>PRIMARY KEY (student_id, course_id)</code>。</td>
-            </tr>
-            <tr>
-              <td><code>ON DELETE RESTRICT</code> / <code>NO ACTION</code>（默认）</td>
-              <td>当尝试删除父表记录时，如果子表中仍存在引用该记录的行，数据库直接报错拒绝删除，防止产生孤儿数据（账务与订单表常用）。</td>
-            </tr>
-            <tr>
-              <td><code>ON DELETE CASCADE</code> / <code>SET NULL</code></td>
-              <td>父表记录删除时：<code>CASCADE</code> 自动级联删除子表关联行（适合从属明细表）；<code>SET NULL</code> 将子表外键列置为 <code>NULL</code>。</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- 02.4 · DDL 表结构日常管理与 DELETE / TRUNCATE / DROP 对比 -->
-<div class="wb-card" id="pg-ddl-basics" style="background:var(--plop-paper); margin-bottom:20px;">
-  <div class="washi-tape"></div>
-  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 02.4 · DDL 表生命周期操作：修改列类型与默认值、复制表结构以及 DELETE / TRUNCATE / DROP 对比</div>
-  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-cog"></use></svg> 02.4 DDL 表结构日常管理与 <code>DELETE / TRUNCATE / DROP</code> 对比</h3>
+  <div id="pg-ddl-basics"></div>
+  <div class="washi-tape pink"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 02.3 · 约束与迁移：五大约束、外键索引要求、事务性 DDL 与 <code>DELETE / TRUNCATE / DROP</code> 对比</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blocks"></use></svg> 02.3 建表约束、多表外键关系与事务性 DDL</h3>
 
   <div class="wb-grid-2" style="margin-bottom:14px;">
     <div class="plop-code-box">
       <div class="plop-code-head">
-        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> pg_ddl_ops.sql · PostgreSQL 表结构修改、复制与清空语法</span>
-        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-ddl-ops', this)">复制 SQL</button>
+        <span><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-pg"></use></svg> ddl_constraints_and_lifecycle.sql · 事务包裹迁移脚本</span>
+        <button type="button" class="sticker-btn" style="padding:2px 9px; font-size:11px;" onclick="copyText('code-pg-ddl', this)">复制 SQL</button>
       </div>
-      <pre class="plop-code-pre" id="code-pg-ddl-ops"><code><span class="c-cmt">-- 1. 修改表结构（新增列 / 改类型 USING 显式转换 / 改默认值 / 重命名列 / 删列）</span>
-<span class="c-kw">ALTER TABLE</span> users
-  <span class="c-kw">ADD COLUMN IF NOT EXISTS</span> phone <span class="c-fn">varchar</span>(<span class="c-num">20</span>),
-  <span class="c-kw">ALTER COLUMN</span> balance <span class="c-kw">TYPE</span> <span class="c-fn">numeric</span>(<span class="c-num">14</span>, <span class="c-num">2</span>),
-  <span class="c-kw">ALTER COLUMN</span> status <span class="c-kw">SET DEFAULT</span> <span class="c-num">1</span>,
-  <span class="c-kw">DROP COLUMN IF EXISTS</span> legacy_flag;
+      <pre class="plop-code-pre" id="code-pg-ddl"><code><span class="c-cmt">-- 1. 开启事务包裹 DDL：中途任意一步失败，整组迁移可原子回滚（不留半成品表）</span>
+<span class="c-kw">BEGIN</span>;
 
-<span class="c-kw">ALTER TABLE</span> users <span class="c-kw">RENAME COLUMN</span> nick <span class="c-kw">TO</span> nickname;
+<span class="c-kw">CREATE TABLE</span> customers (
+  id         bigint        <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  email      text          <span class="c-kw">NOT NULL UNIQUE</span>,
+  balance    numeric(10,2) <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-num">0.00</span> <span class="c-kw">CHECK</span> (balance &gt;= <span class="c-num">0</span>),
+  first_name text          <span class="c-kw">NOT NULL</span>,
+  last_name  text          <span class="c-kw">NOT NULL</span>,
+  <span class="c-cmt">-- STORED 生成列：按表达式自动计算并落盘存储</span>
+  full_name  text          <span class="c-kw">GENERATED ALWAYS AS</span> (first_name || <span class="c-str">' '</span> || last_name) <span class="c-kw">STORED</span>
+);
 
-<span class="c-cmt">-- 2. 复制表结构（INCLUDING ALL 会连同主键、索引、约束、默认值与注释一并复制）</span>
-<span class="c-kw">CREATE TABLE</span> users_template (<span class="c-kw">LIKE</span> users <span class="c-kw">INCLUDING ALL</span>);
+<span class="c-cmt">-- 2. 一对多关系 (1:N)：外键建在“多”的一侧，ON DELETE RESTRICT 阻止误删有订单的客户</span>
+<span class="c-kw">CREATE TABLE</span> customer_orders (
+  id          bigint        <span class="c-kw">GENERATED ALWAYS AS IDENTITY PRIMARY KEY</span>,
+  customer_id bigint        <span class="c-kw">NOT NULL REFERENCES</span> customers(id) <span class="c-kw">ON DELETE RESTRICT</span>,
+  amount      numeric(12,2) <span class="c-kw">NOT NULL CHECK</span> (amount &gt;= <span class="c-num">0</span>),
+  created_at  timestamptz   <span class="c-kw">NOT NULL DEFAULT</span> <span class="c-fn">now</span>()
+);
 
-<span class="c-cmt">-- 3. 快速清空整表并重置自增序列（RESTART IDENTITY）</span>
-<span class="c-kw">TRUNCATE TABLE</span> users_template <span class="c-kw">RESTART IDENTITY CASCADE</span>;
-<span class="c-kw">DROP TABLE IF EXISTS</span> users_template;</code></pre>
+<span class="c-cmt">-- 【关键】PostgreSQL 不会自动给外键列建索引，必须显式补建！</span>
+<span class="c-kw">CREATE INDEX</span> idx_cust_orders_cid <span class="c-kw">ON</span> customer_orders (customer_id);
+
+<span class="c-cmt">-- 3. 表结构演进：加列、同小数精度放宽 numeric 整数位（免全表重写）</span>
+<span class="c-kw">ALTER TABLE</span> customers
+  <span class="c-kw">ADD COLUMN IF NOT EXISTS</span> phone varchar(<span class="c-num">20</span>),
+  <span class="c-kw">ALTER COLUMN</span> balance <span class="c-kw">TYPE</span> numeric(<span class="c-num">14</span>, <span class="c-num">2</span>);
+
+<span class="c-kw">COMMIT</span>;</code></pre>
     </div>
 
     <div>
-      <div class="table-wrap">
+      <div class="table-wrap" style="margin-bottom:12px;">
         <table class="plop-table">
           <thead>
             <tr>
-              <th style="width:20%">对比维度</th>
+              <th style="width:22%">对比维度</th>
               <th style="width:26%"><code>DELETE FROM t</code></th>
-              <th style="width:27%"><code>TRUNCATE TABLE t</code></th>
+              <th style="width:26%"><code>TRUNCATE TABLE t</code></th>
               <th><code>DROP TABLE t</code></th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>操作效果</strong></td>
-              <td>支持 <code>WHERE</code> 按条件逐行标记删除（生成死元组 <code>Dead Tuple</code>），保留表结构</td>
-              <td>快速分配一个全新的空底层物理数据文件（<code>relfilenode</code>），清空全表行，保留表结构</td>
-              <td>彻底删除表元数据、索引与底层数据文件</td>
+              <td><strong>执行效果</strong></td>
+              <td>支持 <code>WHERE</code> 逐行标记删除，保留表结构</td>
+              <td>切换全新空物理文件清空整表行，保留表结构</td>
+              <td>删除表定义、索引与全部数据文件</td>
             </tr>
             <tr>
-              <td><strong>事务回滚支持</strong></td>
-              <td><strong>支持事务回滚（<code>ROLLBACK</code>）</strong></td>
-              <td><strong>PostgreSQL 特色：同样支持在事务内 <code>ROLLBACK</code> 回滚恢复</strong>（因旧物理文件直到事务提交才真正删除）</td>
-              <td><strong>支持在事务内 <code>ROLLBACK</code> 回滚恢复</strong>（Transactional DDL）</td>
+              <td><strong>事务回滚</strong></td>
+              <td>支持 <code>ROLLBACK</code></td>
+              <td><strong>支持在事务内 <code>ROLLBACK</code> 恢复</strong></td>
+              <td><strong>支持在事务内 <code>ROLLBACK</code> 恢复</strong></td>
             </tr>
             <tr>
-              <td><strong>序列与空间释放</strong></td>
-              <td>不重置序列；死元组占用的磁盘空间需等待 <code>VACUUM</code> 清理复用</td>
-              <td>加 <code>RESTART IDENTITY</code> 可重置自增序列；提交后立即将磁盘空间归还操作系统</td>
-              <td>提交后立即释放全部磁盘空间</td>
+              <td><strong>空间与序列</strong></td>
+              <td>不重置序列；旧行空间待 <code>VACUUM</code> 复用</td>
+              <td>加 <code>RESTART IDENTITY</code> 重置序列；提交即释放磁盘</td>
+              <td>提交后立即归还操作系统空间</td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      <div style="background:#FFFDF7; border:2.2px solid var(--plop-ink); border-radius:12px; padding:11px 13px; font-size:12.8px; line-height:1.65;">
+        <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-warn"></use></svg> 外键缺索引的真实翻车现场：</strong>PostgreSQL 只会自动为主键和 <code>UNIQUE</code> 约束建索引，<strong>不会自动为外键列建索引</strong>。若 <code>customer_orders(customer_id)</code> 漏建索引，每当在父表执行 <code>DELETE FROM customers WHERE id = 99</code> 时，数据库为了检查是否存在关联子订单，会被迫对几千万行的 <code>customer_orders</code> 执行全表顺序扫描。<br>
+        <span style="color:var(--plop-ink-soft);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-bulb"></use></svg> <strong>背后的原理：</strong>系统表如何支持事务性 DDL 回滚及哪些命令不可放入事务块（如 <code>CREATE DATABASE / CREATE INDEX CONCURRENTLY</code>），详见 <a href="principles.html#transactional-ddl-internals">《核心原理篇 · 02.2 事务性 DDL 与 02.3 免重写边界》</a>。</span>
+      </div>
     </div>
   </div>
+</div>
 
-  <div class="plop-callout info" style="margin-bottom:0;">
-    <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 底层原理延伸：</strong>为什么 PostgreSQL 连 <code>ALTER TABLE</code>、<code>TRUNCATE</code> 和 <code>DROP TABLE</code> 都能放进事务里通过 <code>ROLLBACK</code> 瞬间回滚，以及超大字段超过 <code>2 KiB</code> 时 <code>TOAST</code> 是如何自动压缩切片的，详见 <a href="principles.html#types"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-blueprint"></use></svg> 核心原理篇 · 02 JSONB 二进制树与系统目录 MVCC ↗</a>。
+<!-- 02.4 · 业务字段需求 → PostgreSQL 类型一屏速查表 -->
+<div class="wb-card" id="type-cheatsheet" style="background:var(--plop-paper);">
+  <div class="washi-tape mint"></div>
+  <div class="chapter-q-pill"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 02.4 · 建表一屏速查：常见业务字段需求与推荐 PostgreSQL 定义直接对照</div>
+  <h3><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> 02.4 日常建表「字段需求 → 推荐类型」速查表</h3>
+
+  <div class="table-wrap">
+    <table class="plop-table">
+      <thead>
+        <tr>
+          <th style="width:24%">业务字段需求</th>
+          <th style="width:36%">推荐 PostgreSQL 列定义</th>
+          <th>避免使用的写法与理由</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>单机自增业务主键</strong></td>
+          <td><code>bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY</code></td>
+          <td>避免 <code>int</code>（21 亿上限）与旧式 <code>serial</code>（防不住手工插入同号）</td>
+        </tr>
+        <tr>
+          <td><strong>对外暴露的资源全局 ID</strong></td>
+          <td><code>uuid NOT NULL DEFAULT gen_random_uuid()</code>（高频写主键用有序 UUIDv7）</td>
+          <td>避免 <code>varchar(36)</code>（体积翻倍且缺少格式合法性校验）</td>
+        </tr>
+        <tr>
+          <td><strong>订单金额 / 账户余额</strong></td>
+          <td><code>numeric(14, 2) NOT NULL DEFAULT 0.00</code></td>
+          <td>禁止 <code>float / double precision</code>（二进制舍入尾差）或内置 <code>money</code> 类型（受区域货币符号影响）</td>
+        </tr>
+        <tr>
+          <td><strong>昵称 / 标题 / 备注正文</strong></td>
+          <td><code>text NOT NULL DEFAULT ''</code>（或 <code>varchar(100)</code>）</td>
+          <td>禁止定长 <code>char(n)</code>（自动尾部补空格）</td>
+        </tr>
+        <tr>
+          <td><strong>创建 / 支付 / 过期时间</strong></td>
+          <td><code>timestamptz NOT NULL DEFAULT now()</code></td>
+          <td>避免不带时区的 <code>timestamp</code>（容器或跨区迁移易偏移 8 小时）</td>
+        </tr>
+        <tr>
+          <td><strong>轻量多值标签（3~20 个）</strong></td>
+          <td><code>text[] NOT NULL DEFAULT '{}'</code>（配 GIN 索引）</td>
+          <td>避免存逗号拼接字符串 <code>'go,pg,ai'</code>（无法精准索引单个标签）</td>
+        </tr>
+        <tr>
+          <td><strong>动态扩展规格 / 配置</strong></td>
+          <td><code>jsonb NOT NULL DEFAULT '{}'</code></td>
+          <td>避免纯文本 <code>json</code>（不支持 <code>@&gt;</code> 倒排索引且每次重解析）</td>
+        </tr>
+        <tr>
+          <td><strong>排班 / 预订有效时段</strong></td>
+          <td><code>tstzrange NOT NULL</code>（配 <code>EXCLUDE USING gist</code>）</td>
+          <td>避免只拆成独立的 <code>start_at / end_at</code> 在业务代码里手写防重叠查询（并发下易漏判）</td>
+        </tr>
+      </tbody>
+    </table>
   </div>
 </div>
