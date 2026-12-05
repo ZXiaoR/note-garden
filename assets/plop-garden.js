@@ -48,7 +48,16 @@
     return `<svg class="plop-ico" aria-hidden="true"><use href="#${id}"></use></svg>`;
   }
 
-  // 2. 立即恢复用户上次选择的桌面材质，避免首屏闪烁
+  // 2. 立即恢复用户上次选择的桌面材质，避免首屏闪烁；按需异步补齐标题圆体（避免 CSS @import 阻塞首屏）
+  try {
+    if (document.head && !document.querySelector('link[href*="fonts.googleapis.com"]')) {
+      const fontLink = document.createElement('link');
+      fontLink.rel = 'stylesheet';
+      fontLink.href = 'https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&display=swap';
+      document.head.appendChild(fontLink);
+    }
+  } catch (e) {}
+
   try {
     const savedSurface = localStorage.getItem(STORAGE_SURFACE_KEY);
     if (savedSurface) {
