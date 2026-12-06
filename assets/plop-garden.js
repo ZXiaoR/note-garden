@@ -766,7 +766,7 @@
   }
 
   // 10. 自动并行加载拆分的纯 HTML 章节子文件 ([data-plop-section="sections/01-xxx.html"])
-  const SECTION_CACHE_PREFIX = 'plop-sec-v26:';
+  const SECTION_CACHE_PREFIX = 'plop-sec-v27:';
 
   const EMOJI_TO_PLOP_ICON = {
     '🌱': 'plop-ico-sprout',
