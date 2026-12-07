@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-plop-surface="poster" data-font="hand-crisp">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>评估体系、核心监控数据与线上治理排障篇：让 RAG 可度量、不腐烂 | note-garden</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="stylesheet" href="../assets/plop-garden.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Patrick+Hand&display=swap" rel="stylesheet" />
+  <script src="../assets/plop-garden.js"></script>
+  <style>
+    .rag-sub-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 16px;
+      font-weight: 900;
+      color: var(--plop-ink);
+      margin: 20px 0 8px;
+      padding-bottom: 5px;
+      border-bottom: 2px dashed rgba(45, 49, 66, 0.18);
+      flex-wrap: wrap;
+    }
+    .rag-sub-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 900;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--plop-mustard);
+      border: 1.8px solid var(--plop-ink);
+      color: var(--plop-ink);
+      flex-shrink: 0;
+    }
+    .rag-io-box {
+      margin-top: 8px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--plop-sheet);
+      border: 1.4px solid rgba(45, 49, 66, 0.2);
+      font-size: 12.6px;
+      line-height: 1.68;
+      color: var(--plop-ink-text);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ==========================================================================
+       顶部手账贴纸控制台 (Sticky Craft Console)
+       ========================================================================== -->
+  <header class="plop-console">
+    <div class="console-group">
+      <a href="../index.html" class="mode-switch-btn">
+        <svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-home"></use></svg> 返回花园首页
+      </a>
+      <div style="display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+        <svg width="30" height="25" class="anim-bob"><use href="#plop-buddy-cap"></use></svg>
+        <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:19px; color:var(--plop-ink);">note-garden</span>
+      </div>
+      <nav class="plop-edition-switch" aria-label="RAG 专栏三篇导航" style="margin-left:6px;">
+        <a href="rag-retrieval.html" title="第一篇：稠密向量三处静默坑、BM25 与五种中文分词探索、RRF 与交叉精排、HNSW 与引擎选型"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> ① 检索原理与底座篇 ↗</a>
+        <a href="rag-pipeline.html" title="第二篇：架构边界与结构化禁区、外部多源标准化与存量文档切块、从单轮改写到 Agentic RAG 与开源优化"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-spark"></use></svg> ② 数据准备与查询演进篇 ↗</a>
+        <a href="rag-governance.html" class="active" aria-current="page" title="第三篇：四大核心观测数据大盘、防过拟合评测、知识库权限时效治理、五层排障与实战闭环"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> ③ 评估指标与治理排障篇</a>
+      </nav>
+    </div>
+
+    <div class="console-group">
+      <span class="console-label"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-palette"></use></svg> 切换手账桌面材质：</span>
+      <button class="sticker-btn" onclick="setSurface('mat', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-mat"></use></svg> 切割垫</button>
+      <button class="sticker-btn active" onclick="setSurface('poster', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-poster"></use></svg> 奶油画纸</button>
+      <button class="sticker-btn" onclick="setSurface('notebook', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-note"></use></svg> 横线本</button>
+      <button class="sticker-btn" onclick="setSurface('kraft', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-kraft"></use></svg> 牛皮纸</button>
+      <button class="sticker-btn" onclick="setSurface('riso', this)"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-sw-riso"></use></svg> 孔版粉</button>
+    </div>
+  </header>
+
+  <!-- ==========================================================================
+       手账工作台全览 (Craft Desk Stage)
+       ========================================================================== -->
+  <div class="plop-desk-stage">
+    <!-- ==================== 左侧手账贴纸列 ==================== -->
+    <aside class="plop-side-rail left" aria-label="本篇章节导航与阅读进度">
+      <div class="rail-sticky-cluster">
+        <!-- 1. 吉祥物模切贴纸 + 实时阅读进度条 -->
+        <div class="diecut-sticker tilt-left" onclick="this.classList.remove('sticker-pop-click'); void this.offsetWidth; this.classList.add('sticker-pop-click');">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <svg width="44" height="38" class="anim-bob" style="flex-shrink:0;"><use href="#plop-buddy-cap"></use></svg>
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-family:var(--font-head); font-style:italic; font-weight:900; font-size:12px; color:var(--plop-tomato);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-book"></use></svg> 阅读进度</span>
+                <span id="read-progress-text" style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">0%</span>
+              </div>
+              <div class="plop-progress-track">
+                <div class="plop-progress-bar" id="read-progress-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 手账章节书签耳标 -->
+        <nav class="plop-index-tabs" id="toc-tabs">
+          <a href="#rag-01" class="plop-ear-tab active" data-toc="rag-01">
+            <span class="ear-dot tomato"></span>
+            <span>01 四维核心数据大盘</span>
+          </a>
+          <a href="#rag-02" class="plop-ear-tab" data-toc="rag-02">
+            <span class="ear-dot mint"></span>
+            <span>02 防刷题评测与标定</span>
+          </a>
+          <a href="#rag-03" class="plop-ear-tab" data-toc="rag-03">
+            <span class="ear-dot pink"></span>
+            <span>03 时效权限与扩容</span>
+          </a>
+          <a href="#rag-04" class="plop-ear-tab" data-toc="rag-04">
+            <span class="ear-dot periwinkle"></span>
+            <span>04 五层止损排障法</span>
+          </a>
+          <a href="#rag-05" class="plop-ear-tab" data-toc="rag-05">
+            <span class="ear-dot"></span>
+            <span>05 生产实战与自测</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- ==================== 中央手账主工作台 ==================== -->
+    <main class="plop-workbench" id="full-broadsheet-view">
+      <!-- 窄屏横向章节导航栏 -->
+      <nav class="plop-mobile-toc" aria-label="章节快速跳转">
+        <a href="#rag-01" class="active">01 核心数据</a>
+        <a href="#rag-02">02 评测标定</a>
+        <a href="#rag-03">03 权限生命周期</a>
+        <a href="#rag-04">04 五层排障</a>
+        <a href="#rag-05">05 实战闭环</a>
+      </nav>
+
+      <div class="wb-sheet">
+        <div class="washi-tape" style="width:130px; height:24px; margin-left:-65px; top:-12px;"></div>
+
+        <!-- 刊头 -->
+        <header class="wb-masthead">
+          <div class="wb-card wb-date-card tomato">
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:900; color:var(--plop-ink);">RAG SERIES · EP.03</span>
+            <div style="font-family:var(--font-head); font-style:italic; font-size:44px; font-weight:900; color:var(--plop-ink); line-height:1; margin:6px 0;">03/03</div>
+            <span style="font-family:var(--font-mono); font-size:11.5px; font-weight:800; color:var(--plop-ink-text);">METRICS &amp; GOVERNANCE</span>
+          </div>
+
+          <div class="wb-masthead-main">
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
+              <span class="plop-tag tomato">评估与监控指标</span>
+              <span class="plop-tag mint">生命周期与 RBAC 权限</span>
+              <span class="plop-tag periwinkle">线上错题五层排障</span>
+            </div>
+            <h1 style="font-family:var(--font-head); font-size:clamp(24px, 3vw, 35px); font-weight:900; color:var(--plop-ink-text); line-height:1.2; margin:0 0 8px;">
+              评估体系、核心监控数据与线上治理排障篇：让 RAG 可度量、不腐烂
+            </h1>
+            <p style="font-size:14.8px; color:var(--plop-ink-soft); margin:0; font-weight:600;">
+              前两篇搭好了检索引擎、理顺了多源数据切块与多轮查询链路；收官第三篇回答上线后最关键的工程问题——日常到底关注哪些评估与监控数据、怎么建不骗自己的评测集与分数线、怎么防止旧规过期与跨角色越权、收到答错反馈怎么在 30 秒内精准定界，并用一套完整的生产项目架构把三篇知识点合拢落地。
+            </p>
+          </div>
+        </header>
+
+        <!-- 刊头下方三篇专栏切换卡片 -->
+        <div class="plop-edition-banner" style="margin:20px 0 22px; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));">
+          <a href="rag-retrieval.html" class="plop-edition-card">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                <span class="plop-tag mint"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> 第一篇 · 检索底座 ↗</span>
+                <span style="font-family:var(--font-mono); font-size:11px; font-weight:800; color:var(--plop-ink-soft);">01/03</span>
+              </div>
+              <div style="font-family:var(--font-head); font-size:15.5px; font-weight:900; color:var(--plop-ink); margin-bottom:4px;">① 检索原理与存储底座篇</div>
+              <div style="font-size:12.4px; line-height:1.58; color:var(--plop-ink-soft);">稠密向量三坑 · BM25 与五路分词权衡 · RRF 与精排 · HNSW 与引擎选型</div>
+            </div>
+          </a>
+          <a href="rag-pipeline.html" class="plop-edition-card">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                <span class="plop-tag periwinkle"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-spark"></use></svg> 第二篇 · 数据与查询 ↗</span>
+                <span style="font-family:var(--font-mono); font-size:11px; font-weight:800; color:var(--plop-ink-soft);">02/03</span>
+              </div>
+              <div style="font-family:var(--font-head); font-size:15.5px; font-weight:900; color:var(--plop-ink); margin-bottom:4px;">② 数据准备与查询演进篇</div>
+              <div style="font-size:12.4px; line-height:1.58; color:var(--plop-ink-soft);">入库边界 · 多源标准化与 PDF/AST 切块 · 路由改写 · Agentic RAG 与开源优化</div>
+            </div>
+          </a>
+          <a href="rag-governance.html" class="plop-edition-card active" aria-current="page">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                <span class="plop-tag" style="background:var(--plop-paper);"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 当前阅读 · 第三篇</span>
+                <span style="font-family:var(--font-mono); font-size:11px; font-weight:800; color:var(--plop-ink-text);">03/03</span>
+              </div>
+              <div style="font-family:var(--font-head); font-size:15.5px; font-weight:900; color:var(--plop-ink); margin-bottom:4px;">③ 评估指标与治理排障篇</div>
+              <div style="font-size:12.4px; line-height:1.58; color:var(--plop-ink-text);">四大监控数据大盘 · 防刷题评测集 · 权限时效生命周期 · 五层排障与实战闭环</div>
+            </div>
+          </a>
+        </div>
+
+        <div class="plop-callout tip" style="margin:0 0 22px;">
+          <strong><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-compass"></use></svg> 本篇五章导览：</strong>没有量化指标，就很难判断改切块或换模型究竟是正向提升还是负优化。<strong>§01</strong> 先梳理涵盖检索、生成、耗时成本与线上隐式负反馈的<strong>四维监控数据大盘</strong>；<strong>§02</strong> 拆解防过拟合三集分离评测与分数阈值离线标定；<strong>§03</strong> 说明促销过期旧规自动下线、零停机切流与多租户权限隔离；<strong>§04</strong> 给出基于审计日志的五层止损排障手册；<strong>§05</strong> 通过一套完整的 <strong>SaaS（Software as a Service，软件即服务）</strong>生产架构把三篇专栏串联收官。
+        </div>
+
+        <!-- ====================================================================
+             SECTION 01: RAG 四大核心观测与评估指标大盘
+             ==================================================================== -->
+        <div class="wb-sec-header tomato" id="rag-01">
+          <span class="wb-sec-num">01</span>
+          <span class="wb-sec-title">RAG 四大核心观测与评估指标大盘：检索、生成、延迟成本与隐式反馈</span>
+          <span class="plop-tag tomato">四维核心监控大盘</span>
+        </div>
+
+        <p style="font-size:14.5px; line-height:1.85; margin-bottom:14px;">
+          生产环境中的 <strong>RAG（Retrieval-Augmented Generation，检索增强生成）</strong>系统上线后，真实用户主动点击“点踩”的比例往往不足 <code>1%</code>。要持续看清每次迭代有没有引入退化、线上回答有没有静默腐烂，评估与可观测体系需要同时覆盖<strong>离线评测基准</strong>（参考业界常用的 <strong>RAGAS——Retrieval Augmented Generation Assessment 检索增强生成评估框架</strong>口径）与<strong>在线实时监控</strong>四个正交维度：
+        </p>
+
+        <h4 class="rag-sub-title" style="margin-top:12px;">
+          <span class="rag-sub-badge">1.1</span>
+          <span>一屏总览：RAG 日常盯盘的四个核心数据维度</span>
+        </h4>
+
+        <div class="wb-grid-2" style="margin-bottom:16px;">
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag tomato" style="margin-bottom:6px;">维度 ① · 检索层准确度（书翻对页没）</span>
+            <ul style="font-size:13px; padding-left:18px; line-height:1.72; margin:4px 0 0; color:var(--plop-ink-text);">
+              <li><strong><code>Recall@K</code>（前 K 名召回率）：</strong>标准答案切片进入前 K 名的题目占比（粗排看 <code>Recall@15~20</code> 查全保底，精排看 <code>Recall@5</code>）；</li>
+              <li><strong><code>MRR@K</code>（Mean Reciprocal Rank，平均倒数排名）与 <code>NDCG@K</code>（Normalized Discounted Cumulative Gain，归一化折损累计增益）：</strong>前者按首个正确切片排名 <code>r</code> 记 <code>1/r</code> 均值（适合单答案题），后者按多块相关度分级折损加权（适合多跳多证据题）；</li>
+              <li><strong><code>Hit@1</code> 与 <code>RankDelta</code>：</strong>首位命中率，以及精排相对粗排的名次提拔幅度（检验重排模型是否真正发挥作用）。</li>
+            </ul>
+          </div>
+
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag mint" style="margin-bottom:6px;">维度 ② · 生成层三指标（话答准没）</span>
+            <ul style="font-size:13px; padding-left:18px; line-height:1.72; margin:4px 0 0; color:var(--plop-ink-text);">
+              <li><strong><code>Faithfulness</code>（忠实度）：</strong>回答里的每一项事实与数字在召回切片中是否有据可查（专门抓生成层擅自脑补幻觉）；</li>
+              <li><strong><code>Answer Relevancy</code>（答案相关性）：</strong>是否正面完整回答了用户的所有子问题（抓答非所问或漏答后半句）；</li>
+              <li><strong><code>Answer Correctness</code>（答案正确性）：</strong>最终结论与当前最新业务标准答案是否一致（抓知识源过期旧规未下线）。</li>
+            </ul>
+          </div>
+
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag periwinkle" style="margin-bottom:6px;">维度 ③ · 延迟与成本账本（快不快、贵不贵）</span>
+            <ul style="font-size:13px; padding-left:18px; line-height:1.72; margin:4px 0 0; color:var(--plop-ink-text);">
+              <li><strong><code>TTFT</code>（Time To First Token，首字延迟）：</strong>统计中位数 <code>P50</code> 与 95% 分位 <code>P95</code> 首字响应耗时，直接决定用户在聊天框前的体感等待；</li>
+              <li><strong>五阶段分步耗时：</strong>拆解改写、编码、检索、精排与生成各自耗时，精确定位慢在网络还是推理；</li>
+              <li><strong>缓存命中率与单次 Token 消耗：</strong>监控多级缓存拦截比例及 Agent 模式下单次提问平均搜索轮次。</li>
+            </ul>
+          </div>
+
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag pink" style="margin-bottom:6px;">维度 ④ · 线上隐式负反馈（无需人工标答案）</span>
+            <ul style="font-size:13px; padding-left:18px; line-height:1.72; margin:4px 0 0; color:var(--plop-ink-text);">
+              <li><strong>30 秒内换词重问率：</strong>用户围绕同一实体连续追问或敲入“不是问这个”，是最真实的检索未命中信号；</li>
+              <li><strong>转人工率与建议采纳率：</strong>客服侧边栏推荐话术的点击采纳率、用户主动点击“转人工客服”比例；</li>
+              <li><strong>空召回率与低分拒答率：</strong>每日监控 <code>coarse_top20</code> 为空或精排最高分 <code>&lt; 0.12</code> 的占比突增告警。</li>
+            </ul>
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">1.2</span>
+          <span>检索层指标实测算例：30 题黄金基准集上「纯稠密 vs 双路混合」的量化收益</span>
+        </h4>
+
+        <div class="wb-card" style="background:var(--plop-paper); margin-bottom:16px;">
+          <p style="font-size:13.4px; line-height:1.74; margin:0 0 10px; color:var(--plop-ink-soft);">
+            以 §05 落地项目（<code>560</code> 条产品与运维手册切片、<strong>30 道真实高频工单提问</strong>，每题预先标注目标分册与核心验证词）的离线评测数据为例，可以把第一篇讲的“双路混合补齐专有代号盲区”转化为可复核的量化对比：
+          </p>
+          <div class="table-wrap" style="margin-bottom:10px;">
+            <table class="plop-table">
+              <thead>
+                <tr>
+                  <th style="width:30%">检索指标与计算口径（N = 30）</th>
+                  <th style="width:19%">升级前：<code>纯稠密</code></th>
+                  <th style="width:19%">升级后：<code>双路混合</code></th>
+                  <th style="width:32%">量化收益解读</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>粗排 Recall@5</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);">前 5 名含标准答案的题数 &divide; 30</span></td>
+                  <td><code>93.3%</code> (28/30)</td>
+                  <td><strong style="color:var(--plop-tomato);"><code>100.0%</code> (30/30)</strong></td>
+                  <td>捞回了单向量掉出前 5 名的 2 道专有缩写与多词组合长尾题，精排服务临时降级时也不漏网。</td>
+                </tr>
+                <tr>
+                  <td><strong>引擎服务端平均检索耗时</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);">单次查询引擎内部响应时间</span></td>
+                  <td><code>3.0 ms</code></td>
+                  <td><strong style="color:var(--plop-tomato);"><code>5.7 ms</code></strong></td>
+                  <td>多加一路稀疏倒排预取与服务端 <strong>RRF（Reciprocal Rank Fusion，倒数秩融合）</strong>，<strong>仅增加 2.7 ms</strong>，投产比很高。</td>
+                </tr>
+                <tr>
+                  <td><strong>精排后 Hit@1 与 MRR@5</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);">27 题排第 1 (记 1.0)，3 题排第 2 (记 0.5)</span></td>
+                  <td colspan="2" style="text-align:center;"><code>Hit@1 = 90.0%</code> · <code>MRR@5 = (27&times;1 + 3&times;0.5)/30 = 0.9500</code></td>
+                  <td>两套方案粗排 <code>Recall@15</code> 均为 100%，经同一交叉精排后首位命中稳定在 90%。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="rag-io-box" style="margin-top:0;">
+            <strong>被双路混合捞回的 2 道典型长尾题：</strong>① 英文缩写题<em>“开启 <strong>SSO（Single Sign-On，单点登录）</strong>会影响本地管理员权限吗”</em>——纯稠密被泛谈权限章节挤到 <code>#6</code>，稀疏路凭全库罕见词 <code>"sso"</code> 的高 <strong>IDF（Inverse Document Frequency，逆文档频率）</strong>权重推至 <code>#3</code>；② 多词组合题<em>“客户需先走内部采购审批再决定续费怎么推进”</em>——稀疏滑窗同时锁住<code>采购 + 审批 + 续费</code>三词，从 <code>#7</code> 直升粗排 <code>#1</code>。
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">1.3</span>
+          <span>生成层三指标交叉诊断：一道题分清“模型瞎编”、“漏答半截”与“知识过期”</span>
+        </h4>
+
+        <div class="wb-card" style="background:var(--plop-paper); margin-bottom:16px;">
+          <p style="font-size:13.2px; line-height:1.72; margin:0 0 10px; color:var(--plop-ink-soft);">
+            检索指标满分只能证明“参考书翻对了页”。假设提问<em>“企业版年费多少？支持私有化部署吗？”</em>（当前最新权威标准答案：<code>9800 元/年，支持私有化</code>），用经 30~50 条人工校准过的裁判模型（<code>LLM-as-a-Judge</code>）对下面三种故障答案交叉打分，故障根因立刻显形：
+          </p>
+          <div class="table-wrap">
+            <table class="plop-table" style="font-size:12.9px;">
+              <thead>
+                <tr>
+                  <th style="width:19%">生成侧指标</th>
+                  <th style="width:22%">核心核验问题</th>
+                  <th style="width:35%">典型不及格反例（低分现场）</th>
+                  <th style="width:24%">对应的真实故障层</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>1. 忠实度</strong><br/><code>Faithfulness</code></td>
+                  <td>回答每句话在召回切片里<strong>有据可查吗</strong></td>
+                  <td>切片写“9800元、支持私有化”，模型答：<em>“9800元，支持私有化，<strong>且首年免费送 2 台服务器</strong>。”</em></td>
+                  <td><strong>生成层幻觉：</strong>提示词约束不严或温度过高，脱离参考材料擅自承诺。</td>
+                </tr>
+                <tr>
+                  <td><strong>2. 答案相关性</strong><br/><code>Answer Relevancy</code></td>
+                  <td><strong>正面答全</strong>用户的所有子问题了吗</td>
+                  <td>模型答：<em>“企业版年费为 9800 元，含 500 并发配额。”</em>（完全忠实材料，但漏答“支持私有化吗”）</td>
+                  <td><strong>指令遵循或切块截断：</strong>漏看复合问句后半段，或私有化条款被切在另一块未召回。</td>
+                </tr>
+                <tr>
+                  <td><strong>3. 答案正确性</strong><br/><code>Answer Correctness</code></td>
+                  <td>最终结论跟<strong>最新真实业务事实</strong>一致吗</td>
+                  <td>检索误捞回去年未删的旧切片（写着 6800 元），模型照抄答：<em>“6800 元，支持私有化。”</em></td>
+                  <td><strong>知识源治理故障：</strong>忠实度满分 <code>1.0</code>、正确性 <code>0</code> 分，说明模型很听话但旧切片未下线。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">1.4</span>
+          <span>端到端五步延迟账本：在线耗时分布与针对性降延迟手段</span>
+        </h4>
+
+        <div class="wb-card" style="background:var(--plop-paper); margin-bottom:20px;">
+          <div class="table-wrap">
+            <table class="plop-table">
+              <thead>
+                <tr>
+                  <th style="width:20%">在线流水线阶段</th>
+                  <th style="width:18%">典型耗时量级</th>
+                  <th style="width:62%">生产降延迟手段</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>1. Query 改写</strong></td>
+                  <td><code>0 ms</code> 或 <code>300 ms</code></td>
+                  <td>首轮清晰无指代词时直接跳过；必须消解指代时调用低延迟小模型或关闭长思维链。</td>
+                </tr>
+                <tr>
+                  <td><strong>2. 问题向量化</strong></td>
+                  <td><code>20 ~ 80 ms</code></td>
+                  <td>同机房内网常驻推理容器（避免跨公网调外部接口），高频问句命中 Redis 向量缓存；本地特征哈希稀疏编码耗时 <code>&lt; 0.1 ms</code>。</td>
+                </tr>
+                <tr>
+                  <td><strong>3. 混合检索召回</strong></td>
+                  <td><code>3 ~ 10 ms</code></td>
+                  <td>高频过滤字段显式建立二级索引触发可过滤 <strong>HNSW（Hierarchical Navigable Small World，分层可导航小世界图）</strong>；开启 <code>INT8</code> 量化驻留内存。</td>
+                </tr>
+                <tr>
+                  <td><strong>4. 交叉注意力精排</strong></td>
+                  <td><code>60 ~ 180 ms</code></td>
+                  <td>粗排送审条数控制在 <code>Top-15 ~ 20</code>（不传 Top-100），且精排审卷时仅拼接<code>章节路径 + 正文前 360 字</code>批量打分。</td>
+                </tr>
+                <tr>
+                  <td><strong>5. 流式生成（占大头）</strong></td>
+                  <td>总长 <code>2 ~ 8 s</code><br/>TTFT <code>350 ~ 600 ms</code></td>
+                  <td>采用 <strong>SSE（Server-Sent Events，服务端推送事件）</strong>逐字流式输出、固定提示词前缀命中服务端缓存、只喂精选 Top-5 切片压低首轮预填充耗时。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ====================================================================
+             SECTION 02: 防刷题三集评测体系与线上分数阈值标定
+             ==================================================================== -->
+        <div class="wb-sec-header mint" id="rag-02">
+          <span class="wb-sec-num">02</span>
+          <span class="wb-sec-title">科学评估集与阈值标定：防过拟合三集分离与正负样本分数线</span>
+          <span class="plop-tag mint">防刷题评测与阈值标定</span>
+        </div>
+
+        <p style="font-size:14.5px; line-height:1.85; margin-bottom:12px;">
+          明确 §01 的评估指标后，评测落地还需要解决两个实际工程问题：一是若长期对着同一小批题目反复调切块和词典，跑分容易虚高但在新问法上泛化失灵；二是不同重排模型的输出分值区间差异很大，直接写死经验数字（如 <code>0.5</code>）容易把正常口语提问误伤拒答或放过超纲闲聊。
+        </p>
+
+        <div class="wb-grid-2" style="margin-bottom:20px;">
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <h4 style="font-size:14.8px; margin:0 0 8px; color:var(--plop-ink);">2.1 防刷题过拟合：回归集、错题集与盲测留出集分离</h4>
+            <p style="font-size:13px; line-height:1.72; margin:0 0 8px; color:var(--plop-ink-text);">
+              像区分“平时练习题”与“考场密封真卷”一样，将评测数据拆为职责独立的三份：
+            </p>
+            <div class="rag-io-box">
+              <ul style="margin:0; padding-left:18px; line-height:1.7;">
+                <li><strong>1. 固定回归集（<code>Regression</code>）：</strong>覆盖核心模块高频题，每次改切块、换模型时自动执行，验证存量能力不退化；</li>
+                <li><strong>2. 线上错题集（<code>BadCase</code>）：</strong>由 §01 隐式负反馈与用户点踩沉淀而来，修好一题沉淀一题，防止同类问题复发；</li>
+                <li><strong>3. 独立留出集（<span style="color:var(--plop-tomato); font-weight:800;"><code>Holdout 盲测卷</code></span>）：</strong>定期从最新线上脱敏日志抽样更新，日常调参不公开题目明细，专门检验真实泛化水平。</li>
+              </ul>
+              <div style="margin-top:6px; padding-top:6px; border-top:1px dashed rgba(45,49,66,0.18);">
+                <strong>复现快照：</strong>每次评测报告同步记录 <code>文档版本 + 切块参数 + 向量模型 + 评测集版本</code> 四项快照号以便横向对比。
+              </div>
+            </div>
+          </div>
+
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <h4 style="font-size:14.8px; margin:0 0 8px; color:var(--plop-tomato);">2.2 线上采用与拒答阈值：基于正负样本离线分布划界</h4>
+            <p style="font-size:13px; line-height:1.72; margin:0 0 8px; color:var(--plop-ink-text);">
+              线上阈值需结合具体重排模型与自有语料做离线分布标定。以准备 <strong>50 道库内有答案正样本 + 30 道库外超纲闲聊负样本</strong>在 <code>bge-reranker-v2-m3</code> 上跑出的分布为例（更换模型或语料时需重跑标定）：
+            </p>
+            <div class="rag-io-box">
+              <ul style="margin:0; padding-left:18px; line-height:1.7;">
+                <li><strong>正样本 95% 落在 <code>0.26 ~ 0.96</code></strong> &rarr; 定出高置信采用线 <code>minScore = 0.25</code>（直接送入生成）；</li>
+                <li><strong>超纲负样本 95% 落在 <code>0.01 ~ 0.10</code></strong> &rarr; 定出低分拒答线 <code>reject = 0.12</code>（直接拒答防编造）；</li>
+                <li><strong>中间 <code>0.12 ~ 0.25</code> 灰色带</strong> &rarr; 多为口语词未对齐书面词，作为触发 <a href="rag-pipeline.html#ar-04" style="color:var(--plop-tomato); font-weight:700;">② 篇 §04.3</a> 有界纠错改写重搜的区间。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- ====================================================================
+             SECTION 03: 动态知识生命周期、零停机切流与多租户权限隔离
+             ==================================================================== -->
+        <div class="wb-sec-header pink" id="rag-03">
+          <span class="wb-sec-num">03</span>
+          <span class="wb-sec-title">动态知识生命周期与多租户治理：时效自动下线、蓝绿追平与零信任隔离</span>
+          <span class="plop-tag pink">时效过滤、蓝绿切流与权限</span>
+        </div>
+
+        <p style="font-size:14.5px; line-height:1.85; margin-bottom:14px;">
+          上线第一周静态手册怎么搜都准，真正的工程事故往往出在持续运营期：<strong>双十一促销结束半个月了还在往外报 8 折旧价、全量重建向量库那 15 分钟里后台刚改的公告丢了、华南大区的内部底价表被其他大区普通销售搜了出来</strong>。下面给出这三类问题的字段设计与生产代码实现：
+        </p>
+
+        <h4 class="rag-sub-title" style="margin-top:12px;">
+          <span class="rag-sub-badge">3.1</span>
+          <span>运营期三大高频事故防线：时间窗过滤、水位线补追与服务端强注权限</span>
+        </h4>
+
+        <div class="wb-grid-3" style="margin-bottom:14px;">
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag tomato" style="margin-bottom:6px;">治理 ① · 防报过期旧价格</span>
+            <h4 style="font-size:14.6px; margin-bottom:6px;">时间窗自动上下架 + 禁塞聊天记录</h4>
+            <p style="font-size:12.8px; line-height:1.7; margin:0; color:var(--plop-ink-text);">
+              切片入库时写入生效时间 <code>effective_at</code> 与过期时间 <code>expire_at</code>，检索时前置附带当前时间戳过滤，<strong>到点自动失效，无需人工值守删数据</strong>。此外不宜将未经审核的历史人工客服聊天记录直接入库（其中常混有一次性特批报价），需先整理为正式条款再入库。
+            </p>
+          </div>
+
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag mint" style="margin-bottom:6px;">治理 ② · 零停机重建防丢增量</span>
+            <h4 style="font-size:14.6px; margin-bottom:6px;">Alias 蓝绿切流 + <code>t0</code> 水位线补追</h4>
+            <p style="font-size:12.8px; line-height:1.7; margin:0; color:var(--plop-ink-text);">
+              业务代码固定访问逻辑别名 <code>kb_articles_active</code>。换模型旁路重建新集合 <code>kb_v2</code> 若耗时 15 分钟，记录全量导出起始时刻 <code>t0</code>；灌完库切流前查一次主库 <code>updated_at &gt;= t0</code> 补同步窗口期内改动的词条，追平后再微秒级原子切 <code>Alias</code>。
+            </p>
+          </div>
+
+          <div class="wb-card" style="background:var(--plop-paper);">
+            <span class="plop-tag periwinkle" style="margin-bottom:6px;">治理 ③ · 多角色零信任隔离</span>
+            <h4 style="font-size:14.6px; margin-bottom:6px;">JWT 服务端强注 + 隐私脱敏</h4>
+            <p style="font-size:12.8px; line-height:1.7; margin:0; color:var(--plop-ink-text);">
+              基于 <strong>RBAC（Role-Based Access Control，基于角色的访问控制）</strong>挂载 <code>tenant_id</code> 与可见角色数组 <code>allowed_roles</code>。过滤条件<strong>统一由后端从验签后的登录态 JWT（JSON Web Token，JSON 网络令牌）提取注入</strong>；手机号、身份证等 <strong>PII（Personally Identifiable Information，个人身份信息）</strong>在入库前脱敏剔除，不写入向量库。
+            </p>
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">3.2</span>
+          <span>生产代码对照：时效权限前置过滤 + 静态源 Alias 切流与动态源幂等双写</span>
+        </h4>
+
+        <div class="wb-grid-2" style="margin-bottom:14px;">
+          <div class="plop-code-box" style="margin:0;">
+            <div class="plop-code-head">
+              <span>入库 Payload 标准字段 + 检索侧 JWT 时效权限注入</span>
+              <span style="opacity:0.75;">JSON + Python Pre-filter</span>
+            </div>
+            <pre class="plop-code-pre"><code><span class="c-cm"># 1. 切片 Payload：绑定租户、可见角色、生效/过期时间戳与内容哈希</span>
+{<span class="c-str">"doc_id"</span>: <span class="c-str">"promo_q4"</span>, <span class="c-str">"tenant_id"</span>: <span class="c-str">"org_42"</span>,
+ <span class="c-str">"allowed_roles"</span>: [<span class="c-str">"sales_mgr"</span>, <span class="c-str">"finance"</span>], <span class="c-str">"status"</span>: <span class="c-str">"published"</span>,
+ <span class="c-str">"effective_at"</span>: <span class="c-num">1761926400</span>, <span class="c-str">"expire_at"</span>: <span class="c-num">1762876800</span>}
+
+<span class="c-cm"># 2. 检索过滤条件：身份完全取自后端验签 JWT，促销到期零点自动静默下线</span>
+now_ts = <span class="c-fn">int</span>(time.<span class="c-fn">time</span>())
+sec_filter = models.Filter(must=[
+    models.FieldCondition(key=<span class="c-str">"tenant_id"</span>,     match=models.MatchValue(value=jwt.org_id)),
+    models.FieldCondition(key=<span class="c-str">"status"</span>,        match=models.MatchValue(value=<span class="c-str">"published"</span>)),
+    models.FieldCondition(key=<span class="c-str">"allowed_roles"</span>, match=models.MatchAny(any=jwt.roles)),
+    models.FieldCondition(key=<span class="c-str">"effective_at"</span>,  range=models.Range(lte=now_ts)),
+    models.FieldCondition(key=<span class="c-str">"expire_at"</span>,     range=models.Range(gt=now_ts)),
+])</code></pre>
+          </div>
+
+          <div class="plop-code-box" style="margin:0;">
+            <div class="plop-code-head">
+              <span>静态手册单事务切 Alias + 动态词条 Go 幂等双写</span>
+              <span style="opacity:0.75;">Python + Go KnowledgeService</span>
+            </div>
+            <pre class="plop-code-pre"><code><span class="c-cm"># 1. 旁路绿集合灌完并追平 t0 增量后，单事务微秒级原子切换别名</span>
+<span class="c-fn">http_json</span>(<span class="c-str">"POST"</span>, <span class="c-str">f"{QDRANT_URL}/collections/aliases"</span>, {<span class="c-str">"actions"</span>: [
+    {<span class="c-str">"delete_alias"</span>: {<span class="c-str">"alias_name"</span>: <span class="c-str">"kb_articles_active"</span>}},
+    {<span class="c-str">"create_alias"</span>: {<span class="c-str">"collection_name"</span>: <span class="c-str">"kb_v2_hybrid"</span>, <span class="c-str">"alias_name"</span>: <span class="c-str">"kb_articles_active"</span>}}
+]})
+
+<span class="c-cm">// 2. Go 后台编辑动态补充词条：按主键生成确定性 UUID 幂等覆盖或停用删除</span>
+<span class="c-kw">func</span> (s *KnowledgeService) <span class="c-fn">syncEntryToQdrant</span>(ctx context.Context, e *model.Entry) {
+    <span class="c-kw">if</span> e.Status != <span class="c-str">"active"</span> {
+        _ = s.qdrant.<span class="c-fn">DeletePoint</span>(ctx, e.PointID); <span class="c-kw">return</span>
+    }
+    text := fmt.<span class="c-fn">Sprintf</span>(<span class="c-str">"【动态补充库 &gt; %s &gt; %s】\n%s"</span>, e.Category, e.Title, e.Content)
+    dense, _ := s.embedder.<span class="c-fn">EmbedQuery</span>(ctx, text)
+    _ = s.qdrant.<span class="c-fn">UpsertHybridPoint</span>(ctx, e.PointID, dense, ai.<span class="c-fn">EncodeSparseText</span>(text), payload)
+}</code></pre>
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">3.3</span>
+          <span>规模增长至十万篇级的扩容策略：<code>SHA-256</code> 切片级增量重算与队列削峰</span>
+        </h4>
+
+        <div class="rag-io-box" style="margin-bottom:20px;">
+          当文档规模从几百篇增长到 <strong>10 万篇（数百万切片）</strong>时，改一篇万字手册里的一个联系电话就整篇重跑向量化会浪费大量推理算力。扩容三步标准做法：① <strong>切片级 <code>SHA-256（Secure Hash Algorithm 256-bit，256 位安全哈希算法）</code>跳过未改块：</strong>万字文档切 25 块只改了第 8 块时，其余 24 块哈希未变直接跳过，<strong>仅对第 8 块调 1 次编码接口覆盖更新（节省约 96% 重算开销）</strong>；② <strong>消息队列削峰：</strong>批量上传走异步队列限流消费，避免瞬时打满推理容器；③ <strong>水平分片与量化：</strong>开启多节点分片与 <code>INT8 / Binary</code> 内存压缩（见 <a href="rag-retrieval.html#qd-05" style="color:var(--plop-tomato); font-weight:700;">① 底座篇 §05.1</a>）。
+        </div>
+
+        <!-- ====================================================================
+             SECTION 04: 线上 BadCase 五层止损排障法
+             ==================================================================== -->
+        <div class="wb-sec-header periwinkle" id="rag-04">
+          <span class="wb-sec-num">04</span>
+          <span class="wb-sec-title">线上 BadCase 30 秒定界：五层止损排障栈与审计日志排查表</span>
+          <span class="plop-tag periwinkle">图 4.0 · 五层止损排障栈</span>
+        </div>
+
+        <p style="font-size:14.5px; line-height:1.85; margin-bottom:14px;">
+          收到用户反馈“AI 答错了”时，如果不看链路日志就直接改提示词或往知识库里堆砌相似问答，往往会导致召回冲突越修越乱。高效排障遵循<strong>“从数据源头向生成末端自上而下核验，命中哪层就在哪层修复，修完跑单题验证加回归集”</strong>：
+        </p>
+
+        <!-- FIG 4.0: 线上 BadCase 五层止损排障漏斗栈 -->
+        <div class="wb-card" style="background:var(--plop-paper); margin-bottom:16px; padding:16px;">
+          <div style="font-size:12.5px; font-weight:800; color:var(--plop-ink-soft); margin-bottom:10px;">
+            图 4.0 · 线上错题自上而下五层定位顺序
+          </div>
+          <div style="overflow-x:auto; -webkit-overflow-scrolling:touch;">
+            <svg role="img" aria-labelledby="rag-triage-title rag-triage-desc" viewBox="0 0 860 380" style="width:100%; min-width:860px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;">
+              <title id="rag-triage-title">RAG 线上错题自上而下五层止损排障架构图</title>
+              <desc id="rag-triage-desc">按排查先后顺序依次叠放知识源与时效核查、解析与结构切块核查、双路召回与权限过滤核查、交叉精排与阈值核查以及上下文组装与模型生成核查五层，命中根因即停。</desc>
+              <defs>
+                <marker id="tr-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#4f5d75" />
+                </marker>
+              </defs>
+
+              <!-- Left Direction Indicator -->
+              <text x="48" y="34" fill="#5a6580" font-size="8" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">排查顺序</text>
+              <line x1="48" y1="44" x2="48" y2="292" stroke="#4f5d75" stroke-width="1.3" marker-end="url(#tr-arr)" />
+
+              <!-- Layer 1 -->
+              <rect x="96" y="24" width="736" height="56" rx="4" fill="#FFFDF7" />
+              <rect x="96" y="24" width="736" height="56" rx="4" fill="#f7f5ee" stroke="#2d3142" stroke-width="1" />
+              <text x="116" y="56" fill="#5a6580" font-size="9.5" font-family="system-ui, sans-serif" font-weight="700">L1 · 知识源</text>
+              <text x="236" y="56" fill="#2d3142" font-size="13" font-weight="700" font-family="system-ui, sans-serif">知识源在不在、准不准</text>
+              <text x="440" y="56" fill="#4f5d75" font-size="9.5" font-family="ui-monospace, monospace">核查权威答案是否缺失 · 作废旧规是否未下线（缺知识调算法无效）</text>
+
+              <!-- Layer 2 -->
+              <rect x="96" y="80" width="736" height="56" rx="4" fill="#FFFDF7" />
+              <rect x="96" y="80" width="736" height="56" rx="4" fill="#FFFDF7" stroke="#2d3142" stroke-width="1" />
+              <text x="116" y="112" fill="#5a6580" font-size="9.5" font-family="system-ui, sans-serif" font-weight="700">L2 · 解析切块</text>
+              <text x="236" y="112" fill="#2d3142" font-size="13" font-weight="700" font-family="system-ui, sans-serif">解析与切块断没断</text>
+              <text x="440" y="112" fill="#4f5d75" font-size="9.5" font-family="ui-monospace, monospace">核查双栏串行与表格腰斩 · 切片脱离标题后是否丢失主语面包屑</text>
+
+              <!-- Layer 3 (Focal) -->
+              <rect x="96" y="136" width="736" height="56" rx="4" fill="#FFFDF7" />
+              <rect x="96" y="136" width="736" height="56" rx="4" fill="#fdf1ed" stroke="#bf4520" stroke-width="1.6" />
+              <text x="116" y="168" fill="#bf4520" font-size="9.5" font-family="system-ui, sans-serif" font-weight="700">L3 · 粗排召回</text>
+              <text x="236" y="168" fill="#bf4520" font-size="13" font-weight="700" font-family="system-ui, sans-serif">粗排召回进没进 Top-20</text>
+              <text x="440" y="168" fill="#2d3142" font-size="9.5" font-family="ui-monospace, monospace">核查多轮指代缺失 · 稠密/稀疏哪路漏检 · 是否被门店或窄标签误滤</text>
+
+              <!-- Layer 4 -->
+              <rect x="96" y="192" width="736" height="56" rx="4" fill="#FFFDF7" />
+              <rect x="96" y="192" width="736" height="56" rx="4" fill="#f7f5ee" stroke="#2d3142" stroke-width="1" />
+              <text x="116" y="224" fill="#5a6580" font-size="9.5" font-family="system-ui, sans-serif" font-weight="700">L4 · 交叉精排</text>
+              <text x="236" y="224" fill="#2d3142" font-size="13" font-weight="700" font-family="system-ui, sans-serif">交叉精排进没进 Top-5</text>
+              <text x="440" y="224" fill="#4f5d75" font-size="9.5" font-family="ui-monospace, monospace">在 Top-20 却未进 Top-5 &rarr; 核查精排截断长度与 minScore 阈值误杀</text>
+
+              <!-- Layer 5 -->
+              <rect x="96" y="248" width="736" height="56" rx="4" fill="#FFFDF7" />
+              <rect x="96" y="248" width="736" height="56" rx="4" fill="#FFFDF7" stroke="#2d3142" stroke-width="1" />
+              <text x="116" y="280" fill="#5a6580" font-size="9.5" font-family="system-ui, sans-serif" font-weight="700">L5 · 生成约束</text>
+              <text x="236" y="280" fill="#2d3142" font-size="13" font-weight="700" font-family="system-ui, sans-serif">材料准确但生成编造</text>
+              <text x="440" y="280" fill="#4f5d75" font-size="9.5" font-family="ui-monospace, monospace">收紧仅依据资料作答约束 · 首尾重排防遗忘 · 实时算账改走数据库工具</text>
+
+              <!-- Bottom Legend -->
+              <line x1="28" y1="328" x2="836" y2="328" stroke="rgba(45,49,66,0.14)" stroke-width="1" />
+              <text x="28" y="352" fill="#5a6580" font-size="9.5" font-family="system-ui, sans-serif" font-weight="700">图例</text>
+
+              <rect x="104" y="342" width="24" height="12" rx="2" fill="#fdf1ed" stroke="#bf4520" stroke-width="1.5" />
+              <text x="136" y="352" fill="#2d3142" font-size="10.5" font-family="system-ui, sans-serif">线上最高频故障断层（召回与过滤层）</text>
+
+              <rect x="380" y="342" width="24" height="12" rx="2" fill="#f7f5ee" stroke="#2d3142" stroke-width="1" />
+              <text x="412" y="352" fill="#2d3142" font-size="10.5" font-family="system-ui, sans-serif">逐层定界项（命中即停 &rarr; 单题验证 + 全量回归）</text>
+            </svg>
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">4.1</span>
+          <span>实战排障手册：基于结构化审计日志 <code>kb_search_logs</code> 快速定位根因</span>
+        </h4>
+
+        <p style="font-size:14.2px; line-height:1.82; margin-bottom:10px;">
+          每次在线检索落一条结构化审计日志，记录 6 个核心字段：<code>raw_query</code>（原话）、<code>rewritten_query</code>（改写词）、<code>applied_filter</code>（实际生效过滤条件）、<code>coarse_top20_ids</code>（粗排候选）、<code>rerank_top5_scores</code>（精排前五及分数）与 <code>llm_answer</code>。先在后台全文搜出正确条款切片 ID（记为 <code>target_id</code>），再从上往下逐行对照：
+        </p>
+
+        <div class="table-wrap" style="margin-bottom:20px;">
+          <table class="plop-table">
+            <thead>
+              <tr>
+                <th style="width:27%;">审计日志表现（对照正确切片 <code>target_id</code>）</th>
+                <th style="width:13%;">责任层</th>
+                <th style="width:30%;">高频真实根因</th>
+                <th style="width:30%;">对症修复动作（定位到哪层修哪层）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>后台搜标准答案关键词，<strong>连源文档都搜不到</strong>，或新旧两份冲突版本并存</td>
+                <td><strong>L1 知识源</strong></td>
+                <td>新规未入库；或上新规时未下线旧切片</td>
+                <td>补齐权威文档，或按 <code>doc_id</code> 下线旧版并递增缓存版本，无需改动检索与排序参数</td>
+              </tr>
+              <tr>
+                <td>点开 <code>target_id</code> 切片发现<strong>双栏串行、表格断头、或开头总前提在上一块</strong></td>
+                <td><strong>L2 解析切块</strong></td>
+                <td>纯文本硬抽 PDF 双栏；定长硬切腰斩表格或丢失标题面包屑</td>
+                <td>改用版面分析解析、表格拼表头或父子块切分（见 <a href="rag-pipeline.html#ar-03" style="color:var(--plop-tomato); font-weight:700;">② 篇 §03</a>），单篇重灌</td>
+              </tr>
+              <tr>
+                <td><code>target_id</code> 切片完整清晰，但<strong>没进 <code>coarse_top20_ids</code></strong></td>
+                <td><strong style="color:var(--plop-tomato);">L3 粗排召回</strong></td>
+                <td>多轮指代漏消解；被窄 <code>domain</code> 分类误挡；或冷门专有代号漏走稀疏路</td>
+                <td>补齐指代消解、开启窄分类不足 3 条自动放宽重搜，或核对角色可见标签</td>
+              </tr>
+              <tr>
+                <td><code>target_id</code> <strong>进了 <code>coarse_top20_ids</code></strong>（如 #12），但<strong>掉出 <code>rerank_top5_scores</code></strong></td>
+                <td><strong>L4 交叉精排</strong></td>
+                <td>800 字长切片送精排只截前 360 字恰好切丢段尾关键数字；或阈值过高误杀</td>
+                <td>改用“小块精排打分、回表取父块”，或用正负样本集重新标定 <code>minScore</code></td>
+              </tr>
+              <tr>
+                <td><code>target_id</code> <strong>稳居 <code>rerank_top5_scores</code> 第 1 名</strong>（<code>0.91</code> 分），依然答错金额</td>
+                <td><strong>L5 生成约束</strong></td>
+                <td>排中间触发遗忘；让模型心算阶梯折扣；或试图在切片上做跨行统计</td>
+                <td>首尾重排、收紧 <code>XML（Extensible Markup Language，可扩展标记语言）</code>边界，算账与实时数剥离给代码/SQL 工具</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- ====================================================================
+             SECTION 05: 生产项目全链路实战串联与三篇收官自测
+             ==================================================================== -->
+        <div class="wb-sec-header" id="rag-05">
+          <span class="wb-sec-num">05</span>
+          <span class="wb-sec-title">生产项目全链路串联与三篇收官自测：把三篇机制装进真实 SaaS 系统</span>
+          <span class="plop-tag">图 5.0–5.1 · 生产部署串联与收官自测</span>
+        </div>
+
+        <p style="font-size:14.5px; line-height:1.85; margin-bottom:12px;">
+          最后，用一套真实的<strong>多租户研发与工单协作 SaaS 知识助手</strong>（约 40 万字 10 卷手册共 <code>560</code> 条切片 + 运营动态补充词条）把三篇专栏的组件合拢到一张生产蓝图上。受限于核心交易库已运行在 <code>MySQL 8.0</code> 且需与常驻加载的 <code>bge-m3</code>、<code>bge-reranker-v2-m3</code> 推理容器（<strong>BGE——BAAI General Embedding 智源通用向量与重排模型族</strong>）共享机器内存，项目采用单容器内存不足 <code>150 MB</code> 的 <code>Qdrant</code> 与 <code>Go</code> 业务后端解耦部署；离线按切片标识生成确定性 <code>UUIDv5</code> 幂等入库，在线通过本地 <code>EncodeSparseText</code>（1/2/3 字滑动窗口配合 <strong>FNV-1a——Fowler–Noll–Vo 1a 快速非加密哈希算法</strong>，原理见 <a href="rag-retrieval.html#qd-02" style="color:var(--plop-tomato); font-weight:700;">① 底座篇 §02.3 路线 ④</a>）实现跨 Python 入库脚本与 Go 在线服务的零词典稀疏对齐：
+        </p>
+
+        <h4 class="rag-sub-title" style="margin-top:12px;">
+          <span class="rag-sub-badge">5.1</span>
+          <span>生产解耦部署拓扑、在线五步检索漏斗与 4 个防翻车工程细节</span>
+        </h4>
+
+        <!-- FIG 5.0: 生产部署拓扑图 -->
+        <div class="wb-card" style="background:var(--plop-paper); margin-bottom:14px; padding:16px;">
+          <div style="font-size:12.5px; font-weight:800; color:var(--plop-ink-soft); margin-bottom:10px;">
+            图 5.0 · 生产环境双源入库、独立推理存储节点与业务双入口拓扑
+          </div>
+          <div style="overflow-x:auto; -webkit-overflow-scrolling:touch; margin-bottom:10px;">
+            <svg role="img" aria-labelledby="qd-topo-title qd-topo-desc" viewBox="0 0 820 360" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;">
+              <title id="qd-topo-title">企业级 RAG 生产解耦部署拓扑与双源入库架构图</title>
+              <desc id="qd-topo-desc">展示静态手册通过别名蓝绿切换、动态补充词条通过实时双写汇入独立部署的 Qdrant 与 BGE 推理容器，并由 Go 后端支撑工单侧边栏与智能助手双消费入口。</desc>
+              <defs>
+                <marker id="pr-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+                </marker>
+                <marker id="pr-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+                </marker>
+                <marker id="pr-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+                </marker>
+              </defs>
+
+              <!-- 1. Three Flat Zones -->
+              <rect x="18" y="20" width="232" height="320" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.14)" stroke-width="0.9"/>
+              <rect x="28" y="24" width="144" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="100" y="33.5" fill="#5a6580" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">1. 双源知识入库层</text>
+
+              <rect x="290" y="20" width="240" height="320" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.14)" stroke-width="0.9"/>
+              <rect x="300" y="24" width="188" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="394" y="33.5" fill="#bf4520" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">2. 独立 RAG 推理与存储节点</text>
+
+              <rect x="570" y="20" width="232" height="320" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.14)" stroke-width="0.9"/>
+              <rect x="580" y="24" width="188" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="674" y="33.5" fill="#5a6580" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">3. Go 业务后端与双消费入口</text>
+
+              <!-- 2. Orthogonal Connectors -->
+              <line x1="134" y1="120" x2="134" y2="152" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#pr-arr)"/>
+
+              <path d="M 232,176 H 262 Q 270,176 270,168 V 112 Q 270,104 278,104 H 310" fill="none" stroke="#bf4520" stroke-width="1.4" marker-end="url(#pr-arr-accent)"/>
+              <rect x="246" y="128" width="48" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="270" y="137.5" fill="#bf4520" font-size="8" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">切别名</text>
+
+              <path d="M 232,284 H 248 Q 256,284 256,276 V 92 Q 256,84 264,84 H 310" fill="none" stroke="#2e5aa8" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#pr-arr-link)"/>
+              <rect x="234" y="218" width="52" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="260" y="227.5" fill="#2e5aa8" font-size="8" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">实时双写</text>
+
+              <path d="M 588,94 H 510" fill="none" stroke="#bf4520" stroke-width="1.5" marker-end="url(#pr-arr-accent)"/>
+              <rect x="522" y="74" width="54" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="549" y="83.5" fill="#bf4520" font-size="8" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">双路检索</text>
+
+              <path d="M 588,114 H 558 Q 550,114 550,122 V 176 Q 550,184 542,184 H 510" fill="none" stroke="#2e5aa8" stroke-width="1.3" marker-end="url(#pr-arr-link)"/>
+              <rect x="520" y="142" width="58" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="549" y="151.5" fill="#2e5aa8" font-size="8" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">编码/精排</text>
+
+              <line x1="686" y1="132" x2="686" y2="160" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#pr-arr)"/>
+              <line x1="686" y1="224" x2="686" y2="252" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#pr-arr)"/>
+
+              <path d="M 588,284 H 510" fill="none" stroke="#4f5d75" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#pr-arr)"/>
+              <rect x="524" y="266" width="50" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="549" y="275.5" fill="#4f5d75" font-size="8" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">审计日志</text>
+
+              <!-- 3. Nodes -->
+              <rect x="36" y="58" width="196" height="62" rx="6" fill="#FFFDF7"/>
+              <rect x="36" y="58" width="196" height="62" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="44" y="64" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="70" y="73.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">静态手册</text>
+              <text x="134" y="92" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">10 卷产品与运维手册 (.md)</text>
+              <text x="134" y="108" fill="#4f5d75" font-size="8.8" font-family="ui-monospace, monospace" text-anchor="middle">约 40 万字 · 多级标题树结构</text>
+
+              <rect x="36" y="152" width="196" height="68" rx="6" fill="#FFFDF7"/>
+              <rect x="36" y="152" width="196" height="68" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="44" y="158" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="70" y="167.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">蓝绿入库</text>
+              <text x="134" y="186" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">结构感知切片 + 蓝绿入库脚本</text>
+              <text x="134" y="204" fill="#4f5d75" font-size="8.5" font-family="ui-monospace, monospace" text-anchor="middle">560 切片 · UUIDv5 · 原子切别名</text>
+
+              <rect x="36" y="252" width="196" height="66" rx="6" fill="#FFFDF7"/>
+              <rect x="36" y="252" width="196" height="66" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="44" y="258" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="70" y="267.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">动态词条</text>
+              <text x="134" y="286" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">动态运营补充词条 (MySQL)</text>
+              <text x="134" y="304" fill="#4f5d75" font-size="8.8" font-family="ui-monospace, monospace" text-anchor="middle">volume_no=99 · 增删改实时同步</text>
+
+              <rect x="310" y="58" width="200" height="74" rx="6" fill="#FFFDF7"/>
+              <rect x="310" y="58" width="200" height="74" rx="6" fill="#fdf1ed" stroke="#bf4520" stroke-width="1.5"/>
+              <rect x="318" y="64" width="50" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.5)" stroke-width="0.8"/>
+              <text x="343" y="73" fill="#bf4520" font-size="7" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">QDRANT</text>
+              <text x="410" y="94" fill="#bf4520" font-size="12" font-weight="700" font-family="sans-serif" text-anchor="middle">Qdrant 向量检索引擎</text>
+              <text x="410" y="110" fill="#2d3142" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">Alias: kb_articles_active</text>
+              <text x="410" y="123" fill="#4f5d75" font-size="8.4" font-family="ui-monospace, monospace" text-anchor="middle">Dense(1024d) + Sparse(IDF)</text>
+
+              <rect x="310" y="152" width="200" height="72" rx="6" fill="#FFFDF7"/>
+              <rect x="310" y="152" width="200" height="72" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="318" y="158" width="60" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="348" y="167" fill="#4f5d75" font-size="7" font-family="ui-monospace, monospace" text-anchor="middle">BGE SERVER</text>
+              <text x="410" y="187" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">BGE 模型推理容器</text>
+              <text x="410" y="203" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">BAAI/bge-m3 (Embedding 双塔)</text>
+              <text x="410" y="216" fill="#4f5d75" font-size="8.4" font-family="ui-monospace, monospace" text-anchor="middle">bge-reranker-v2-m3 (交叉精排)</text>
+
+              <rect x="310" y="252" width="200" height="66" rx="6" fill="#FFFDF7"/>
+              <rect x="310" y="252" width="200" height="66" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="318" y="258" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="344" y="267.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">观测审计</text>
+              <text x="410" y="286" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">检索审计与黄金评测集</text>
+              <text x="410" y="304" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">kb_search_logs · RankDelta 追踪</text>
+
+              <rect x="588" y="58" width="196" height="74" rx="6" fill="#FFFDF7"/>
+              <rect x="588" y="58" width="196" height="74" rx="6" fill="#fdf1ed" stroke="#bf4520" stroke-width="1.5"/>
+              <rect x="596" y="64" width="56" height="13" rx="2" fill="transparent" stroke="rgba(191,69,32,0.5)" stroke-width="0.8"/>
+              <text x="624" y="73.5" fill="#bf4520" font-size="7.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">Go 检索层</text>
+              <text x="686" y="94" fill="#bf4520" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">KnowledgeService (Go)</text>
+              <text x="686" y="110" fill="#2d3142" font-size="8.4" font-family="ui-monospace, monospace" text-anchor="middle">稀疏哈希 + RRF 融合 + Rerank</text>
+              <text x="686" y="123" fill="#4f5d75" font-size="8.4" font-family="ui-monospace, monospace" text-anchor="middle">窄域自动放宽 + 高危词硬拦截</text>
+
+              <rect x="588" y="160" width="196" height="64" rx="6" fill="#FFFDF7"/>
+              <rect x="588" y="160" width="196" height="64" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="596" y="166" width="46" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="619" y="175.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">入口 1</text>
+              <text x="686" y="193" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">工单侧边栏 · 应答推荐卡片</text>
+              <text x="686" y="210" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">模块+阶段+阻塞项 &rarr; Top-3 模板</text>
+
+              <rect x="588" y="252" width="196" height="66" rx="6" fill="#FFFDF7"/>
+              <rect x="588" y="252" width="196" height="66" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="596" y="258" width="46" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="619" y="267.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">入口 2</text>
+              <text x="686" y="286" fill="#2d3142" font-size="11.2" font-weight="700" font-family="sans-serif" text-anchor="middle">AI 智能助手 (SSE + 7 工具)</text>
+              <text x="686" y="304" fill="#4f5d75" font-size="8.5" font-family="ui-monospace, monospace" text-anchor="middle">Tool Calling / Pipeline 自动降级</text>
+            </svg>
+          </div>
+          <div class="rag-io-box" style="margin-top:0;">
+            <strong>多模型双模自适应兜底：</strong>Go 后端抽象统一 <code>ChatProvider</code> 接口支持多厂商模型热切换——切到支持工具调用的模型时走 Agent 工具协同（知识库工具 + 6 个实时业务查询工具）；切到暂不支持工具调用的纯推理模型时，自动降级为前置单次混合检索 Pipeline，保证线上服务不中断。
+          </div>
+        </div>
+
+        <!-- FIG 5.1: 在线五步漏斗总图 -->
+        <div class="wb-card" style="background:var(--plop-paper); margin-bottom:20px; padding:16px;">
+          <div style="font-size:12.5px; font-weight:800; color:var(--plop-ink-soft); margin-bottom:10px;">
+            图 5.1 · 在线混合检索与交叉精排五步全流程
+          </div>
+          <div style="overflow-x:auto; -webkit-overflow-scrolling:touch; margin-bottom:12px;">
+            <svg role="img" aria-labelledby="qd-funnel-title qd-funnel-desc" viewBox="0 0 820 420" style="width:100%; min-width:820px; height:auto; display:block; background:#FFFDF7; border:2.4px solid var(--plop-ink); border-radius:14px;">
+              <title id="qd-funnel-title">在线两阶段检索漏斗与精排生成五步全流程图</title>
+              <desc id="qd-funnel-desc">展示用户提问同步经双塔稠密编码与本地特征哈希稀疏编码后，由 Qdrant 并发预取并执行倒数秩融合筛出粗排前 15 名，再经交叉注意力模型重排截取前 5 名送入大模型流式生成。</desc>
+              <defs>
+                <marker id="fn-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+                </marker>
+                <marker id="fn-arr-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+                </marker>
+                <marker id="fn-arr-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+                </marker>
+              </defs>
+
+              <!-- 1. Three Flat Zones -->
+              <rect x="18" y="20" width="236" height="380" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.14)" stroke-width="0.9"/>
+              <rect x="28" y="24" width="198" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="127" y="33.5" fill="#5a6580" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">第一步 · 提问与双向量转化（编码层）</text>
+
+              <rect x="288" y="20" width="244" height="380" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.14)" stroke-width="0.9"/>
+              <rect x="298" y="24" width="188" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="392" y="33.5" fill="#bf4520" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">第二步 · Qdrant 双路海选粗排</text>
+
+              <rect x="566" y="20" width="236" height="380" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.14)" stroke-width="0.9"/>
+              <rect x="576" y="24" width="196" height="13" rx="2" fill="#FFFDF7"/>
+              <text x="674" y="33.5" fill="#5a6580" font-size="8.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">第三步 · 终审精排与大模型回答</text>
+
+              <!-- 2. Orthogonal Connectors -->
+              <line x1="136" y1="120" x2="136" y2="160" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#fn-arr)"/>
+              <path d="M 36,96 H 28 Q 22,96 22,104 V 328 Q 22,336 28,336 H 36" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#fn-arr-link)"/>
+
+              <path d="M 236,200 H 306" fill="none" stroke="#bf4520" stroke-width="1.4" marker-end="url(#fn-arr-accent)"/>
+              <rect x="246" y="180" width="50" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="271" y="189" fill="#bf4520" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">1024维向量</text>
+
+              <path d="M 236,336 H 306" fill="none" stroke="#2e5aa8" stroke-width="1.3" marker-end="url(#fn-arr-link)"/>
+              <rect x="246" y="316" width="50" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="271" y="325" fill="#2e5aa8" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">词频编号</text>
+
+              <line x1="410" y1="120" x2="410" y2="160" stroke="#4f5d75" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#fn-arr)"/>
+              <rect x="418" y="133" width="84" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="460" y="142" fill="#4f5d75" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">560条已建索引</text>
+
+              <line x1="410" y1="244" x2="410" y2="296" stroke="#bf4520" stroke-width="1.3" marker-end="url(#fn-arr-accent)"/>
+              <rect x="418" y="264" width="90" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="463" y="273" fill="#bf4520" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">两路各取 TOP 20</text>
+
+              <path d="M 514,336 H 542 Q 550,336 550,328 V 104 Q 550,96 558,96 H 584" fill="none" stroke="#bf4520" stroke-width="1.5" marker-end="url(#fn-arr-accent)"/>
+              <rect x="520" y="204" width="58" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="549" y="213" fill="#bf4520" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">粗排 TOP 15</text>
+
+              <line x1="684" y1="142" x2="684" y2="188" stroke="#bf4520" stroke-width="1.4" marker-end="url(#fn-arr-accent)"/>
+              <rect x="692" y="159" width="88" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="736" y="168" fill="#bf4520" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">0~1 精确相关性分</text>
+
+              <line x1="684" y1="258" x2="684" y2="296" stroke="#2e5aa8" stroke-width="1.4" marker-end="url(#fn-arr-link)"/>
+              <rect x="692" y="271" width="76" height="12" rx="2" fill="#FFFDF7"/>
+              <text x="730" y="280" fill="#2e5aa8" font-size="7.5" font-family="ui-monospace, monospace" font-weight="700" text-anchor="middle">精选 TOP 5</text>
+
+              <!-- 3. Nodes -->
+              <rect x="36" y="56" width="200" height="64" rx="6" fill="#FFFDF7"/>
+              <rect x="36" y="56" width="200" height="64" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="44" y="62" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="70" y="71.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">用户提问</text>
+              <text x="136" y="90" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">工程师提问 / 工单侧边栏唤起</text>
+              <text x="136" y="107" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">"Plan-A/B/C配额和报价是什么？"</text>
+
+              <rect x="36" y="160" width="200" height="84" rx="6" fill="#FFFDF7"/>
+              <rect x="36" y="160" width="200" height="84" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1.2"/>
+              <rect x="44" y="166" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="70" y="175.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">稠密编码</text>
+              <text x="136" y="196" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">BAAI/bge-m3 (Embedding)</text>
+              <text x="136" y="213" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">Bi-Encoder 稠密编码 (~80ms)</text>
+              <text x="136" y="229" fill="#2e5aa8" font-size="8.4" font-family="sans-serif" text-anchor="middle">把问题浓缩成 1024 维稠密语义向量</text>
+
+              <rect x="36" y="296" width="200" height="80" rx="6" fill="#FFFDF7"/>
+              <rect x="36" y="296" width="200" height="80" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="44" y="302" width="68" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="78" y="311.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">Go 本地哈希</text>
+              <text x="136" y="331" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">EncodeSparseText 哈希编码</text>
+              <text x="136" y="348" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">1/2/3字滑动窗口 + FNV-1a (&lt;0.1ms)</text>
+              <text x="136" y="363" fill="#2e5aa8" font-size="8.4" font-family="sans-serif" text-anchor="middle">跨 Python/Go 零词典比特级对齐</text>
+
+              <rect x="306" y="56" width="208" height="64" rx="6" fill="#FFFDF7"/>
+              <rect x="306" y="56" width="208" height="64" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="314" y="62" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="340" y="71.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">双源底库</text>
+              <text x="410" y="90" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">10卷标准手册 + 动态补充词条</text>
+              <text x="410" y="107" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">入库时已存好 Dense+Sparse 双向量</text>
+
+              <rect x="306" y="160" width="208" height="84" rx="6" fill="#FFFDF7"/>
+              <rect x="306" y="160" width="208" height="84" rx="6" fill="#fdf1ed" stroke="#bf4520" stroke-width="1.5"/>
+              <rect x="314" y="166" width="68" height="13" rx="2" fill="transparent" stroke="rgba(191,69,32,0.5)" stroke-width="0.8"/>
+              <text x="348" y="175.5" fill="#bf4520" font-size="7.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">Qdrant 预取</text>
+              <text x="410" y="196" fill="#bf4520" font-size="11.8" font-weight="700" font-family="sans-serif" text-anchor="middle">双路并发召回 + 标签过滤</text>
+              <text x="410" y="213" fill="#2d3142" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">路1: HNSW 子图搜语义最近 Top-20</text>
+              <text x="410" y="229" fill="#2d3142" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">路2: 倒排×IDF 搜精确词项 Top-20</text>
+
+              <rect x="306" y="296" width="208" height="80" rx="6" fill="#FFFDF7"/>
+              <rect x="306" y="296" width="208" height="80" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="314" y="302" width="54" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="341" y="311.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">RRF 融合</text>
+              <text x="410" y="331" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">Qdrant 内置 RRF 融合粗排</text>
+              <text x="410" y="348" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">合并两路榜单 &rarr; 筛出粗排 Top-15</text>
+              <text x="410" y="363" fill="#bf4520" font-size="8.4" font-family="ui-monospace, monospace" text-anchor="middle">(若带 domain 命中&lt;3条则自动放宽)</text>
+
+              <rect x="584" y="56" width="200" height="86" rx="6" fill="#FFFDF7"/>
+              <rect x="584" y="56" width="200" height="86" rx="6" fill="#fdf1ed" stroke="#bf4520" stroke-width="1.5"/>
+              <rect x="592" y="62" width="52" height="13" rx="2" fill="transparent" stroke="rgba(191,69,32,0.5)" stroke-width="0.8"/>
+              <text x="618" y="71.5" fill="#bf4520" font-size="7.5" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle">交叉精排</text>
+              <text x="684" y="92" fill="#bf4520" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">bge-reranker-v2-m3 (精排)</text>
+              <text x="684" y="109" fill="#2d3142" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">Cross-Encoder 交叉注意力重排</text>
+              <text x="684" y="125" fill="#4f5d75" font-size="8.3" font-family="sans-serif" text-anchor="middle">[问题 + 面包屑 + 360字正文] 逐字比对</text>
+
+              <rect x="584" y="188" width="200" height="70" rx="6" fill="#FFFDF7"/>
+              <rect x="584" y="188" width="200" height="70" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="592" y="194" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="618" y="203.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">阈值截断</text>
+              <text x="684" y="223" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">阈值过滤与名次跃升记录</text>
+              <text x="684" y="241" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">剔除 &lt;0.25 噪音 · 算 RankDelta</text>
+
+              <rect x="584" y="296" width="200" height="80" rx="6" fill="#FFFDF7"/>
+              <rect x="584" y="296" width="200" height="80" rx="6" fill="#f7f5ee" stroke="#2d3142" stroke-width="1"/>
+              <rect x="592" y="302" width="52" height="13" rx="2" fill="transparent" stroke="rgba(45,49,66,0.35)" stroke-width="0.8"/>
+              <text x="618" y="311.5" fill="#4f5d75" font-size="7.5" font-family="system-ui, sans-serif" text-anchor="middle">回答输出</text>
+              <text x="684" y="331" fill="#2d3142" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle">DeepSeek 生成 / 应答卡渲染</text>
+              <text x="684" y="348" fill="#4f5d75" font-size="8.6" font-family="ui-monospace, monospace" text-anchor="middle">① 工单侧栏直接展示 Top-3 模板</text>
+              <text x="684" y="363" fill="#4f5d75" font-size="8.4" font-family="ui-monospace, monospace" text-anchor="middle">② 问答助手拼入上下文带出处回答</text>
+            </svg>
+          </div>
+
+          <div class="wb-grid-2" style="margin:0; gap:10px;">
+            <div style="padding:10px 12px; border-radius:10px; background:#FFFDF7; border:1.8px solid rgba(45,49,66,0.22); font-size:13px; line-height:1.7;">
+              <strong style="color:var(--plop-ink); display:block; margin-bottom:4px;">【通用必做】① 窄类目不足 3 条自动放宽（始终保留 <code>tenant_id</code>）</strong>
+              模型或路由猜错模块分类（如问升级补差价却挂了 <code>domain="权限安全"</code>）导致命中不足 3 条时，后端自动摘除该业务模块条件在同租户内重搜一次。
+            </div>
+            <div style="padding:10px 12px; border-radius:10px; background:#FFFDF7; border:1.8px solid rgba(45,49,66,0.22); font-size:13px; line-height:1.7;">
+              <strong style="color:var(--plop-ink); display:block; margin-bottom:4px;">【通用必做】② 精排“带面包屑看前 360 字”，生成喂完整块</strong>
+              仅在调交叉精排快速审卷排序时传入<code>章节路径 + 正文前 360 字</code>压低延迟；挑出 Top-5 后，最终送入生成大模型的仍是完整未截断原文。
+            </div>
+            <div style="padding:10px 12px; border-radius:10px; background:#FFF9F5; border:1.8px solid rgba(191,69,32,0.4); font-size:13px; line-height:1.7;">
+              <strong style="color:#bf4520; display:block; margin-bottom:4px;">【通用必做】③ <code>0.25 / 0.12</code> 三档分数闸门与降级容错</strong>
+              <code>&gt;= 0.25</code> 正常带引用作答，<code>0.12 ~ 0.25</code> 触发改写重搜，<code>&lt; 0.12</code> 直接拒答；当精排容器偶发超时不可用时，平滑退回 Qdrant <code>RRF</code> 前 5 名保障服务可用。
+            </div>
+            <div style="padding:10px 12px; border-radius:10px; background:#FFFDF7; border:1.8px solid rgba(45,49,66,0.22); font-size:13px; line-height:1.7;">
+              <strong style="color:var(--plop-ink); display:block; margin-bottom:4px;">【按需选配】④ 高危操作与赔付敏感词确定性代码拦截</strong>
+              命中“删库、清空表、<strong>SLA（Service Level Agreement，服务等级协议）</strong>赔付比例”等资损词时，代码直接向前端推送红色风险警示条要求转交人工复核，并强制挂载合规红线文档。
+            </div>
+          </div>
+        </div>
+
+        <h4 class="rag-sub-title">
+          <span class="rag-sub-badge">5.2</span>
+          <span>本篇核心评估与治理自测（点击展开核对解析）</span>
+        </h4>
+
+        <div style="display:grid; gap:10px; margin-bottom:20px;">
+          <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
+            <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
+              场景题 1：RAG 上线后用户主动点踩率不到 1%，日常监控大盘到底应该关注哪四类数据才能及时发现质量退化？
+            </summary>
+            <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
+              <strong>解析：</strong>应同时盯住四个正交维度：① <strong>检索层准确度</strong>（离线评测集的 <code>Recall@K</code>、<code>MRR@K</code>、<code>Hit@1</code> 及线上精排 <code>RankDelta</code>）；② <strong>生成层三指标</strong>（抽样跑 <code>LLM-as-a-Judge</code> 核验忠实度 <code>Faithfulness</code>、答案相关性与答案正确性）；③ <strong>延迟与成本账本</strong>（<code>P50/P95 TTFT</code> 首字延迟、五阶段分步耗时、缓存命中率与单次提问搜索轮次）；④ <strong>线上隐式负反馈信号</strong>（30 秒内换说法重问率、主动转人工率、粗排空召回率与精排低分拒答率突增告警，回顾 <a href="#rag-01" style="color:var(--plop-tomato); font-weight:700;">§01.1</a>）。
+            </p>
+          </details>
+
+          <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
+            <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
+              场景题 2：评测报告显示某批题目的「忠实度 Faithfulness = 1.0 满分」，但「答案正确性 Answer Correctness = 0 分」，这说明哪一层出了故障？怎么根治？
+            </summary>
+            <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
+              <strong>解析：</strong>忠实度满分证明生成大模型完全没有脱离材料瞎编，正确性为 0 则说明<strong>喂给它的召回切片本身就是过期的旧知识（L1 知识源治理故障）</strong>——例如双十一促销已结束或去年旧报价单未下线，模型如实照抄了旧价格。解决做法是切片入库写入 <code>effective_at / expire_at</code> 时间窗由检索前置过滤到期自动下线，修订文档时按 <code>doc_id</code> 删旧块并递增缓存版本号，且不将未经审核的客服一次性特批聊天记录直接入库（回顾 <a href="#rag-01" style="color:var(--plop-tomato); font-weight:700;">§01.3</a> 与 <a href="#rag-03" style="color:var(--plop-tomato); font-weight:700;">§03.1</a>）。
+            </p>
+          </details>
+
+          <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
+            <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
+              场景题 3：为什么不能一直对着同一份 30 题评测集调参？线上精排的采用线（如 <code>0.25</code>）和拒答线（如 <code>0.12</code>）又是怎么科学定出来的？
+            </summary>
+            <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
+              <strong>解析：</strong>① <strong>防刷题过拟合：</strong>长期盯着同一小批题目调切块和词典会变成“背题”，需拆分为<strong>固定回归集 + 线上回流错题集 + 日常调参不公开明细的独立留出集（Holdout 盲测卷）</strong>，且跑分报告绑定文档、切块、模型与评测集四项版本号；② <strong>分数阈值离线标定：</strong>准备库内有答案正样本与超纲闲聊负样本跑目标重排模型统计分数分布——取正样本 95% 下界（如 <code>0.25</code>）为直接采用线，取负样本 95% 上界（如 <code>0.12</code>）为低分拒答线，中间灰色带触发改写重搜（回顾 <a href="#rag-02" style="color:var(--plop-tomato); font-weight:700;">§02</a>）。
+            </p>
+          </details>
+
+          <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
+            <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
+              场景题 4：更换向量模型需要 15 分钟全量重灌新集合，如何保证线上服务零停机，且不弄丢这 15 分钟里运营后台刚修改的 3 条公告？
+            </summary>
+            <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
+              <strong>解析：</strong>业务代码始终固定读写逻辑别名 <code>Alias</code>（如 <code>kb_articles_active</code>）而非物理集合名。重建时先记录导出起始时间戳 <code>t0</code>，在旁路新建绿环境物理集合全量灌库；灌完切流前查询主库 <code>WHERE updated_at &gt;= t0</code> 将这 15 分钟内新增、修改或停用的词条补同步至新集合（或重建期间开启新旧双写）；核验无误后调用单事务 <code>aliases</code> 接口微秒级原子切流并支持随时秒级回滚（回顾 <a href="#rag-03" style="color:var(--plop-tomato); font-weight:700;">§03.1 ~ §03.2</a>）。
+            </p>
+          </details>
+
+          <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
+            <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
+              场景题 5：收到用户投诉某次问答报漏了条件，如何对照一条 <code>kb_search_logs</code> 审计日志在 30 秒内锁定属于 L1~L5 哪一层的责任？
+            </summary>
+            <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
+              <strong>解析：</strong>先在后台搜出正确条款切片 <code>target_id</code>，按自上而下顺序止损核对：① 库里根本没这句或新旧冲突 &rarr; <strong>L1 知识源</strong>；② 点开 <code>target_id</code> 发现双栏串行或前提切在上一块 &rarr; <strong>L2 解析切块</strong>；③ 切片完好却未进 <code>coarse_top20_ids</code> &rarr; 查 <code>rewritten_query</code> 与 <code>applied_filter</code> 定位 <strong>L3 粗排与过滤</strong>；④ 进了粗排 Top-20 却掉出 <code>rerank_top5_scores</code> &rarr; 查精排截断长度与阈值定位 <strong>L4 交叉精排</strong>；⑤ 稳居精排榜首却仍答错 &rarr; 定位 <strong>L5 生成约束或工具分工</strong>（回顾 <a href="#rag-04" style="color:var(--plop-tomato); font-weight:700;">§04</a>）。
+            </p>
+          </details>
+        </div>
+
+        <!-- 三篇专栏总收束公开卡 -->
+        <div class="wb-card notebook-lines" style="padding:12px 16px 12px 30px; margin-bottom:20px;">
+          <strong style="color:var(--plop-tomato); display:block; margin-bottom:6px;"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-check"></use></svg> RAG 三篇专栏总收束：从底层混合检索底座，到多源 Agentic 查询，再到数据度量闭环</strong>
+          <ul style="font-size:13.4px; line-height:1.78; margin:0; padding-left:18px; color:var(--plop-ink-text);">
+            <li><strong>① 检索原理与底座篇：</strong>梳理从稠密语义向量、五种中文稀疏词面路线权衡，到双路 RRF 融合、交叉注意力精排与可过滤 HNSW 存储选型的底层机制。</li>
+            <li><strong>② 数据准备与查询演进篇：</strong>划清实时结构化数据与向量库的职责边界，覆盖外部异构源标准化与存量 PDF / 代码仓切块两条数据入口，并按问题复杂度在单轮改写、两轮 CRAG 与带护栏的 Agentic 多轮混合搜索间分层调度。</li>
+            <li><strong>③ 评估指标与治理排障篇：</strong>通过四维监控大盘、三集盲测分离、时效权限生命周期治理与五层审计日志排障法，让整套系统上线后指标可度量、知识不腐烂、排障有章法。</li>
+          </ul>
+        </div>
+
+        <div class="plop-bridge-dual" style="margin-top:22px;">
+          <div class="bridge-next">
+            已读完 RAG 工程专栏全部三篇，可随时按需回看底层检索存储原理或数据准备与 Agentic 查询演进细节：
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <a href="rag-retrieval.html" class="bridge-peer primer"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-target"></use></svg> ← 回看 ① 检索原理与底座篇</a>
+            <a href="rag-pipeline.html" class="bridge-peer"><svg class="plop-ico" aria-hidden="true"><use href="#plop-ico-spark"></use></svg> ← 回看 ② 数据准备与查询演进篇</a>
+          </div>
+        </div>
+
+      </div>
+    </main>
+  </div>
+</body>
+</html>

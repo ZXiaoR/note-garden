@@ -19,7 +19,7 @@
     { path: 'webrtc/index.html', aliases: ['webrtc/principles.html', 'webrtc/principles'], icon: 'plop-ico-video', title: '音视频与 WebRTC', dot: 'mint', group: 'fe', recent: true },
     { path: 'ai/index.html', icon: 'plop-ico-spark', title: 'Gemini 4 Carbon', dot: '', group: 'ai' },
     { path: 'ai/memory.html', icon: 'plop-ico-moon', title: 'Agent 记忆架构', dot: 'pink', group: 'ai' },
-    { path: 'ai/qdrant.html', aliases: ['ai/rag-engineering.html', 'ai/rag-engineering'], icon: 'plop-ico-target', title: 'Qdrant 与 RAG 全链路', dot: 'tomato', group: 'ai', recent: true },
+    { path: 'ai/rag-retrieval.html', aliases: ['ai/rag-retrieval', 'ai/rag-pipeline.html', 'ai/rag-pipeline', 'ai/rag-governance.html', 'ai/rag-governance'], icon: 'plop-ico-target', title: 'RAG 工程全链路三部曲', dot: 'tomato', group: 'ai', recent: true },
     { path: 'ai/sse-idempotency.html', aliases: ['ai/context-memory.html', 'ai/context-memory', 'ai/agent-production.html', 'ai/agent-production'], icon: 'plop-ico-shield', title: 'Agent 系统工程三部曲', dot: 'pink', group: 'ai', recent: true },
     { path: 'pi-agent/index.html', aliases: ['pi-agent/basics.html', 'pi-agent/basics', 'pi-agent/guide.html', 'pi-agent/guide'], icon: 'plop-ico-bot', title: 'Coding Agent (pi) 源码导读', dot: 'periwinkle', group: 'ai' },
     { path: 'mysql/index.html', aliases: ['mysql/principles.html', 'mysql/principles'], icon: 'plop-ico-db', title: 'MySQL 基础与原理', dot: 'mint', group: 'db' },
