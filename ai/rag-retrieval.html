@@ -502,7 +502,7 @@
               哪怕新旧两个模型输出的都是 <code>1024</code> 维数组，各自训练出的高维空间旋转方向也完全独立，直接拿新模型算出的提问向量去搜旧模型入库的向量，余弦距离等同于随机数且不会报错。
             </p>
             <div style="font-size:12.3px; line-height:1.65; padding:8px 10px; border-radius:8px; background:var(--plop-sheet); border:1.4px solid rgba(45,49,66,0.18);">
-              <strong>工程解法：</strong>① 物理集合名绑定模型与维度标识（如 <code>kb_v2_bgem3_1024</code>），启动时强校验配置防错连；② 业务代码只读逻辑别名 <code>Alias</code>，换模型时旁路新建绿集合全量重灌，追平增量后单事务微秒级切流（见<a href="rag-governance.html#rag-03" style="color:var(--plop-tomato); font-weight:700;">③ 篇 §03.1</a>）。
+              <strong>工程解法：</strong>① 物理集合名绑定模型与维度标识（如 <code>kb_v2_bgem3_1024</code>），启动时强校验配置防错连；② 同模型重建可用逻辑别名 <code>Alias</code> 原子切流，但<strong>更换 Embedding 模型不能只切 <code>Alias</code></strong>（别名不切换应用侧查询编码模型），须按请求绑定「模型版本 + 集合版本」路由并配合双写/CDC（含删除事件）追平水位后统一切流（见<a href="rag-governance.html#rag-03" style="color:var(--plop-tomato); font-weight:700;">③ 篇 §03.1</a>）。
             </div>
           </div>
         </div>
@@ -599,7 +599,7 @@
         </h4>
 
         <p style="font-size:14.3px; line-height:1.82; margin-bottom:12px;">
-          无论是传统全文检索引擎（Lucene / Elasticsearch / SQLite FTS5），还是向量数据库里的统计型稀疏向量，计算“词项匹配该得多少分”的工业标准都是 <strong>BM25</strong>（经典 <strong>TF-IDF——Term Frequency-Inverse Document Frequency，词频-逆文档频率</strong> 的饱和与篇幅归一化改进版）。它纯靠数学统计，单次耗时低于 <code>0.1ms</code>：
+          在传统全文检索引擎（Lucene / Elasticsearch / SQLite FTS5）与统计型稀疏检索中，<strong>BM25</strong>（经典 <strong>TF-IDF——Term Frequency-Inverse Document Frequency，词频-逆文档频率</strong> 的饱和与篇幅归一化改进版）是最常用的词面评分方法。它纯靠数学统计，单次耗时低于 <code>0.1ms</code>（注：下文路线 ④ 的跨语言 N-gram 哈希方案采用对数词频与 Qdrant <code>modifier="idf"</code> 加权点积，不含篇幅长度归一化，并非严格的 BM25）：
         </p>
 
         <div class="wb-card" id="qd-bm25-calc" style="background:var(--plop-paper); margin-bottom:16px;">
@@ -696,9 +696,9 @@
                 </tr>
                 <tr>
                   <td><strong>⑤ 神经网络稀疏模型</strong><br><span style="font-size:11.5px; color:var(--plop-ink-soft);">如 <code>SPLADE</code> / <code>BGE-M3 Sparse</code></span></td>
-                  <td>模型预测词表激活权重，甚至自动扩展未出现的同义词（如激活 <code>"训练": 1.4</code>）</td>
-                  <td><strong>语义感知词权重，单路稀疏召回上限最高</strong>，能区分句子里的核心实词与修饰废话。</td>
-                  <td>不再是 <code>&lt;0.1ms</code> 的纯 CPU 统计运算，需承担神经网络推理延迟与显存开销；且在双路架构中同义扩展能力与稠密路有一定重叠。</td>
+                  <td><code>SPLADE</code> 可借助词表头扩展未出现的同义词（如激活 <code>"训练": 1.4</code>）；<code>BGE-M3 Sparse</code> 则主要针对输入中已出现的 Token 预测上下文词面权重</td>
+                  <td><strong>语义感知词权重，单路稀疏召回上限高</strong>，能按上下文区分句子里的核心实词与修饰废话。</td>
+                  <td>不再是 <code>&lt;0.1ms</code> 的纯 CPU 统计运算，需承担神经网络推理延迟与显存开销；且在双路架构中，扩展能力与稠密路有一定重叠。</td>
                 </tr>
               </tbody>
             </table>
@@ -721,7 +721,7 @@
     }
     <span class="c-cm">// 1. 提取连续 ASCII 字母数字串（如 "plan-a"、"4029"、"sso"），权重 1.0</span>
     <span class="c-cm">// 2. 提取连续中文字符段的多粒度滑窗：单字 Unigram(0.5 保底) + 双字 Bigram(1.0 主力) + 三字 Trigram(0.8 锁长专名)</span>
-    <span class="c-cm">// 3. 遍历非零键升序排列，词频做 math.Log(1.0 + tf) 次线性平滑，交由 Qdrant modifier="idf" 乘算全局 IDF</span>
+    <span class="c-cm">// 3. 遍历非零键升序排列，词频做 math.Log(1.0 + tf) 平滑，交由 Qdrant modifier="idf" 乘算全局 IDF（对数 TF×IDF 点积，非严格 BM25）</span>
     <span class="c-kw">return</span> <span class="c-fn">buildSortedSparseVector</span>(tf)
 }</code></pre>
         </div>
@@ -741,7 +741,7 @@
         </h4>
 
         <p style="font-size:14.4px; line-height:1.85; margin-bottom:12px;">
-          现在稠密语义路（余弦相似度区间 <code>[-1, 1]</code>，典型高分 <code>0.85</code>）和稀疏词面路（无上限词频点积，典型高分 <code>18.6</code>）各自召回了前 20 条候选。由于两路原始分数的量纲与分布完全不在一个世界，直接加权相加会被稀疏路的大数值彻底吞没。为此工业界普遍采用 <strong>RRF（Reciprocal Rank Fusion，倒数秩融合）</strong>：<strong>完全抛弃原始分数，只看每篇切片在两张榜单里分别排第几名（<code>rank</code>）</strong>，按公式 <code>score(d) = &Sigma; 1 / (k + rank<sub>i</sub>(d))</code>（平滑常数 <code>k</code> 默认取 <code>60</code>）累加名次分。
+          现在稠密语义路（余弦相似度区间 <code>[-1, 1]</code>，典型高分 <code>0.85</code>）和稀疏词面路（无上限词频点积，典型高分 <code>18.6</code>）各自召回了前 20 条候选。由于两路原始分数的量纲与分布完全不在一个世界，直接加权相加会被稀疏路的大数值彻底吞没。为此工业界普遍采用 <strong>RRF（Reciprocal Rank Fusion，倒数秩融合）</strong>：<strong>完全抛弃原始分数，只看每篇切片在两张榜单里分别排第几名（<code>rank</code>）</strong>，按公式 <code>score(d) = &Sigma; 1 / (k + rank<sub>i</sub>(d))</code> 累加名次分（本节教学算例采用经典论文常用值 <code>k = 60</code>；注意各引擎默认参数并不相同，如 Qdrant <code>Fusion.RRF</code> 另有默认实现且支持显式配置 <code>k</code>）。
         </p>
 
         <div class="wb-card" style="background:var(--plop-paper); margin-bottom:16px;">
@@ -858,7 +858,7 @@
                 <tr>
                   <td><strong>输入与输出结构</strong></td>
                   <td>问题与切片<strong>各自单独编码</strong>（切片向量在入库时已离线算好），输出粗排候选池。</td>
-                  <td>传入 <strong><code>(用户问题, 候选切片)</code> 文本对</strong>（分词器底层自动插入句首汇总位 <code>[CLS]</code> 与分隔符 <code>[SEP]</code>，一次批量审 15～20 对），直接在汇总位输出 <code>0.0 ~ 1.0</code> 相关性总分。</td>
+                  <td>传入 <strong><code>(用户问题, 候选切片)</code> 文本对</strong>（分词器底层自动插入句首汇总位 <code>[CLS]</code> 与分隔符 <code>[SEP]</code>，一次批量审 15～20 对），模型在汇总位输出原始无界分值（<code>logits</code>），工程上再显式经 <code>sigmoid</code> 映射到 <code>(0, 1)</code> 区间用于排序与阈值标定（并非经统计校准的“正确概率”）。</td>
                 </tr>
                 <tr>
                   <td><strong>底层注意力差异</strong></td>
@@ -883,7 +883,7 @@
 
         <div class="wb-card" style="background:var(--plop-paper); margin-bottom:18px;">
           <p style="font-size:13.5px; line-height:1.78; margin:0; color:var(--plop-ink-text);">
-            如果服务端部署了参数量充足的精排模型（如 <code>bge-reranker-v2-m3</code>），通常直接按精排分数重排即可；但在本地单机环境（如开源引擎 <code>tobi/qmd</code> 通过 <code>node-llama-cpp</code> 运行轻量级 <code>Qwen3-Reranker-0.6B</code>）下，小参数精排模型遇到紧凑配置表或冷门函数名时容易打低分。为此 <code>qmd</code>（见其 <code>src/store.ts</code>）设计了按 RRF 初排名次分三档加权的融合公式——避免小参数重排模型直接推翻 RRF 初排榜首：对 <strong>RRF 第 1～3 名</strong>取 <code>0.75 &times; RRF + 0.25 &times; Rerank</code>（保护双路强共识不被小模型误杀），对<strong>第 4～10 名</strong>取 <code>0.60 &times; RRF + 0.40 &times; Rerank</code>，对<strong>第 11 名及以后</strong>再切换为 <code>0.40 &times; RRF + 0.60 &times; Rerank</code> 让交叉注意力把深水区真答案提拔上来。
+            如果服务端部署了参数量充足的精排模型（如 <code>bge-reranker-v2-m3</code>），通常直接按精排分数重排即可；但在本地单机环境（如开源引擎 <code>tobi/qmd</code> 通过 <code>node-llama-cpp</code> 运行轻量级 <code>Qwen3-Reranker-0.6B</code>）下，小参数精排模型遇到紧凑配置表或冷门函数名时容易打低分。为此 <code>qmd</code>（见其 <code>src/store.ts</code>）先按 RRF 融合后的最终名次 <code>rrfRank</code> 换算位置倒数分 <code>positionScore = 1 / rrfRank</code>（而非直接拿量级极小的原始 RRF 分数相加），再按名次分三档加权 <code>weight &times; positionScore + (1 - weight) &times; rerankScore</code>：对 <strong>RRF 第 1～3 名</strong>取 <code>weight = 0.75</code>（保护双路强共识不被小模型误杀），对<strong>第 4～10 名</strong>取 <code>weight = 0.60</code>，对<strong>第 11 名及以后</strong>再切换为 <code>weight = 0.40</code> 让交叉注意力把深水区真答案提拔上来。
           </p>
         </div>
 
@@ -1226,7 +1226,7 @@
           </div>
 
           <div style="font-size:12.9px; line-height:1.72; color:var(--plop-ink-text); background:var(--plop-sheet); padding:9px 12px; border-radius:8px; border:1.4px solid rgba(45,49,66,0.18);">
-            <strong>千万级向量的内存量化账本（原始向量 <code>mmap</code> 落盘 + 量化向量常驻内存）：</strong>1,000 万条 1024 维 <code>float32</code> 裸向量本身约占 <code>41 GB</code>，连同 HNSW 图邻接边开销合计约需 <strong>60~65 GB 内存</strong>。生产环境首选开启 <strong><code>Scalar Quantization (INT8 标量量化)</code></strong>，将每维 4 字节压成 1 字节，<strong>向量内存直降 75%（约 41GB &rarr; 10.2GB）且召回率损失通常 <code>&lt; 1%</code></strong>；高维千万级以上场景可进一步采用 <code>Binary Quantization (1-bit 二值量化)</code> 将向量压缩 32 倍（省下 96.88% 向量体积）。
+            <strong>千万级向量的内存量化账本（原始向量 <code>on_disk=True</code> 落盘 + 量化向量常驻内存）：</strong>1,000 万条 1024 维 <code>float32</code> 裸向量本身约占 <code>41 GB</code>，连同 HNSW 图邻接边开销合计约需 <strong>60~65 GB 内存</strong>。生产环境开启 <strong><code>Scalar Quantization (INT8 标量量化)</code></strong> 并显式将原始向量设 <code>on_disk=True</code> 落盘（<code>mmap</code> 按需读取重打分）、量化向量设 <code>always_ram=True</code> 常驻内存后，<strong>向量本身常驻内存可直降 75%（约 41GB &rarr; 10.2GB）且召回率损失通常 <code>&lt; 1%</code></strong>（注意节点实际总内存仍需计入 HNSW 图索引、Payload 索引与操作系统页缓存）；高维千万级以上场景可进一步采用 <code>Binary Quantization (1-bit 二值量化)</code> 将向量压缩 32 倍（省下 96.88% 向量体积）。
           </div>
         </div>
 
@@ -1238,16 +1238,16 @@
             </div>
             <pre class="plop-code-pre"><code>client.create_collection(
     collection_name=<span class="c-str">"rag_knowledge_base"</span>,
-    vectors_config={<span class="c-str">"dense"</span>: models.VectorParams(size=<span class="c-num">1024</span>, distance=models.Distance.COSINE)},
+    vectors_config={<span class="c-str">"dense"</span>: models.VectorParams(size=<span class="c-num">1024</span>, distance=models.Distance.COSINE, on_disk=<span class="c-kw">True</span>)},
     sparse_vectors_config={<span class="c-str">"sparse"</span>: models.SparseVectorParams(modifier=models.Modifier.IDF)},
     quantization_config=models.ScalarQuantization(
         scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, always_ram=<span class="c-kw">True</span>)
     ),
 )
 client.create_payload_index(<span class="c-str">"rag_knowledge_base"</span>, <span class="c-str">"tenant_id"</span>, models.PayloadSchemaType.KEYWORD)
-<span class="c-cm"># 离线切块入库时：同一条 Point 同时写入稠密向量与稀疏词槽，服务端同步建好双路索引</span>
+<span class="c-cm"># 离线切块入库时：同一条 Point 同时写入稠密向量与稀疏词槽（Point ID 须为完整 UUID 或无符号整数）</span>
 client.upsert(<span class="c-str">"rag_knowledge_base"</span>, points=[models.PointStruct(
-    id=<span class="c-str">"c9a2-0001"</span>, payload={<span class="c-str">"tenant_id"</span>: <span class="c-str">"org_42"</span>, <span class="c-str">"content"</span>: chunk_text},
+    id=<span class="c-str">"c9a20001-7e3a-4b5d-9c12-3f8a6b4d1e20"</span>, payload={<span class="c-str">"tenant_id"</span>: <span class="c-str">"org_42"</span>, <span class="c-str">"content"</span>: chunk_text},
     vector={<span class="c-str">"dense"</span>: doc_dense, <span class="c-str">"sparse"</span>: models.SparseVector(indices=s_idx, values=s_val)},
 )])</code></pre>
           </div>
@@ -1511,7 +1511,7 @@ results = client.query_points(
               场景题 4：已把 <code>tenant_id</code> 存进 Qdrant Payload，为什么带 <code>tenant_id</code> 过滤查询时延迟仍从 8ms 退化到数百毫秒？如何优化内存？
             </summary>
             <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
-              <strong>解析：</strong>默认普通 HNSW 建图只看向量距离，不感知未建索引的 JSON 字段，大租户过滤会导致图断连退化为暴力扫描。显式调用 <code>create_payload_index("tenant_id", "keyword")</code> 后，Qdrant 才会为同租户节点补织专属橙色子图跳线；若业务 100% 请求均带租户过滤，还可设全局 <code>m = 0</code>、单设 <code>payload_m = 16</code> 省去近半建图内存（回顾 <a href="#qd-04" style="color:var(--plop-tomato); font-weight:700;">§04</a>）。
+              <strong>解析：</strong>默认普通 HNSW 建图只看向量距离，不感知未建索引的 JSON 字段，大租户过滤会导致图断连退化为暴力扫描。应在数据入库、HNSW 建图前显式调用 <code>create_payload_index("tenant_id", "keyword")</code>，Qdrant 建图时才会为同租户节点编织专属橙色子图跳线（对已有集合后补索引虽可用于过滤，但存量段需配合触发 HNSW 图重建才能补齐相应额外边）；若业务 100% 请求均带租户过滤，还可设全局 <code>m = 0</code>、单设 <code>payload_m = 16</code> 省去近半建图内存（回顾 <a href="#qd-04" style="color:var(--plop-tomato); font-weight:700;">§04</a>）。
             </p>
           </details>
 

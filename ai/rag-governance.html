@@ -226,7 +226,7 @@
           <div class="wb-card" style="background:var(--plop-paper);">
             <span class="plop-tag tomato" style="margin-bottom:6px;">维度 ① · 检索层准确度（书翻对页没）</span>
             <ul style="font-size:13px; padding-left:18px; line-height:1.72; margin:4px 0 0; color:var(--plop-ink-text);">
-              <li><strong><code>Recall@K</code>（前 K 名召回率）：</strong>标准答案切片进入前 K 名的题目占比（粗排看 <code>Recall@15~20</code> 查全保底，精排看 <code>Recall@5</code>）；</li>
+              <li><strong><code>Recall@K</code>（前 K 名召回率）与 <code>Hit Rate@K</code>（前 K 名命中率）：</strong>严格口径下 <code>Recall@K = 召回相关证据数 &divide; 该题全部相关证据数</code>（多证据题按证据完整度计算），<code>Hit Rate@K = 前 K 名命中目标的题数 &divide; 总题数</code>；当每题恰好对应 1 个目标切片时两者数值相等（粗排看 <code>Recall@15~20</code> 查全保底，精排看 <code>Recall@5</code>）；</li>
               <li><strong><code>MRR@K</code>（Mean Reciprocal Rank，平均倒数排名）与 <code>NDCG@K</code>（Normalized Discounted Cumulative Gain，归一化折损累计增益）：</strong>前者按首个正确切片排名 <code>r</code> 记 <code>1/r</code> 均值（适合单答案题），后者按多块相关度分级折损加权（适合多跳多证据题）；</li>
               <li><strong><code>Hit@1</code> 与 <code>RankDelta</code>：</strong>首位命中率，以及精排相对粗排的名次提拔幅度（检验重排模型是否真正发挥作用）。</li>
             </ul>
@@ -281,7 +281,7 @@
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>粗排 Recall@5</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);">前 5 名含标准答案的题数 &divide; 30</span></td>
+                  <td><strong>粗排 Recall@5（单目标等价 Hit@5）</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);">单目标假设下：前 5 名命中题数 &divide; 30</span></td>
                   <td><code>93.3%</code> (28/30)</td>
                   <td><strong style="color:var(--plop-tomato);"><code>100.0%</code> (30/30)</strong></td>
                   <td>捞回了单向量掉出前 5 名的 2 道专有缩写与多词组合长尾题，精排服务临时降级时也不漏网。</td>
@@ -341,7 +341,7 @@
                   <td><strong>3. 答案正确性</strong><br/><code>Answer Correctness</code></td>
                   <td>最终结论跟<strong>最新真实业务事实</strong>一致吗</td>
                   <td>检索误捞回去年未删的旧切片（写着 6800 元），模型照抄答：<em>“6800 元，支持私有化。”</em></td>
-                  <td><strong>知识源治理故障：</strong>忠实度满分 <code>1.0</code>、正确性 <code>0</code> 分，说明模型很听话但旧切片未下线。</td>
+                  <td><strong>知识源或检索范围偏离：</strong>忠实度高（如 <code>1.0</code>）而正确性偏低，说明模型严格忠于所给材料但与最新标准答案不符——常见于旧切片未下线，也可能是捞错产品/适用条件或标注过时。</td>
                 </tr>
               </tbody>
             </table>
@@ -382,7 +382,7 @@
                 <tr>
                   <td><strong>4. 交叉注意力精排</strong></td>
                   <td><code>60 ~ 180 ms</code></td>
-                  <td>粗排送审条数控制在 <code>Top-15 ~ 20</code>（不传 Top-100），且精排审卷时仅拼接<code>章节路径 + 正文前 360 字</code>批量打分。</td>
+                  <td>粗排送审条数控制在 <code>Top-15 ~ 20</code>（不传 Top-100），按模型 Token 预算控制块长或采用小块精排后取父块批量打分。</td>
                 </tr>
                 <tr>
                   <td><strong>5. 流式生成（占大头）</strong></td>
@@ -426,15 +426,15 @@
           </div>
 
           <div class="wb-card" style="background:var(--plop-paper);">
-            <h4 style="font-size:14.8px; margin:0 0 8px; color:var(--plop-tomato);">2.2 线上采用与拒答阈值：基于正负样本离线分布划界</h4>
+            <h4 style="font-size:14.8px; margin:0 0 8px; color:var(--plop-tomato);">2.2 线上采用与拒答阈值：含困难负样本的离线代价权衡标定</h4>
             <p style="font-size:13px; line-height:1.72; margin:0 0 8px; color:var(--plop-ink-text);">
-              线上阈值需结合具体重排模型与自有语料做离线分布标定。以准备 <strong>50 道库内有答案正样本 + 30 道库外超纲闲聊负样本</strong>在 <code>bge-reranker-v2-m3</code> 上跑出的分布为例（更换模型或语料时需重跑标定）：
+              仅靠“有答案正样本 + 简单库外闲聊”的 95% 分位数不足以定准阈值——线上真正容易误放行的是<strong>同主题但产品、版本、地区或适用条件不符，以及缺少必要证据的困难负样本</strong>。标定时须纳入这类困难负样本并按线上完整检索链路打分，结合<strong>误放行率、误拒答率与业务代价</strong>权衡划界，再在独立留出集上验证（更换模型或语料时需重跑）。以某 <code>bge-reranker-v2-m3</code> 项目的示例三档阈值为例：
             </p>
             <div class="rag-io-box">
               <ul style="margin:0; padding-left:18px; line-height:1.7;">
-                <li><strong>正样本 95% 落在 <code>0.26 ~ 0.96</code></strong> &rarr; 定出高置信采用线 <code>minScore = 0.25</code>（直接送入生成）；</li>
-                <li><strong>超纲负样本 95% 落在 <code>0.01 ~ 0.10</code></strong> &rarr; 定出低分拒答线 <code>reject = 0.12</code>（直接拒答防编造）；</li>
-                <li><strong>中间 <code>0.12 ~ 0.25</code> 灰色带</strong> &rarr; 多为口语词未对齐书面词，作为触发 <a href="rag-pipeline.html#ar-04" style="color:var(--plop-tomato); font-weight:700;">② 篇 §04.3</a> 有界纠错改写重搜的区间。</li>
+                <li><strong>高置信采用线（示例 <code>minScore = 0.25</code>）：</strong>在保证困难负样本误放行率受控的前提下，高分候选直接送入生成；</li>
+                <li><strong>低分拒答线（示例 <code>reject = 0.12</code>）：</strong>明显无关或无证据支撑时直接拒答防编造；</li>
+                <li><strong>中间灰色带（示例 <code>0.12 ~ 0.25</code>）：</strong>作为触发 <a href="rag-pipeline.html#ar-04" style="color:var(--plop-tomato); font-weight:700;">② 篇 §04.3</a> 有界纠错改写重搜的区间。</li>
               </ul>
             </div>
           </div>
@@ -455,7 +455,7 @@
 
         <h4 class="rag-sub-title" style="margin-top:12px;">
           <span class="rag-sub-badge">3.1</span>
-          <span>运营期三大高频事故防线：时间窗过滤、水位线补追与服务端强注权限</span>
+          <span>运营期三大高频事故防线：时间窗过滤、版本路由双写切流与服务端强注权限</span>
         </h4>
 
         <div class="wb-grid-3" style="margin-bottom:14px;">
@@ -463,15 +463,15 @@
             <span class="plop-tag tomato" style="margin-bottom:6px;">治理 ① · 防报过期旧价格</span>
             <h4 style="font-size:14.6px; margin-bottom:6px;">时间窗自动上下架 + 禁塞聊天记录</h4>
             <p style="font-size:12.8px; line-height:1.7; margin:0; color:var(--plop-ink-text);">
-              切片入库时写入生效时间 <code>effective_at</code> 与过期时间 <code>expire_at</code>，检索时前置附带当前时间戳过滤，<strong>到点自动失效，无需人工值守删数据</strong>。此外不宜将未经审核的历史人工客服聊天记录直接入库（其中常混有一次性特批报价），需先整理为正式条款再入库。
+              切片入库时写入生效时间 <code>effective_at</code> 与过期时间 <code>expire_at</code>，检索时前置附带当前时间戳过滤，<strong>到点自动失效，无需人工值守删数据</strong>；若在线链路启用了答案缓存，缓存 TTL 须不超过所引用切片的最近 <code>expire_at</code>，避免缓存绕过时间窗过滤继续返回旧价。此外不宜将未经审核的历史人工客服聊天记录直接入库（其中常混有一次性特批报价），需先整理为正式条款再入库。
             </p>
           </div>
 
           <div class="wb-card" style="background:var(--plop-paper);">
             <span class="plop-tag mint" style="margin-bottom:6px;">治理 ② · 零停机重建防丢增量</span>
-            <h4 style="font-size:14.6px; margin-bottom:6px;">Alias 蓝绿切流 + <code>t0</code> 水位线补追</h4>
+            <h4 style="font-size:14.6px; margin-bottom:6px;">模型与集合版本绑定 + 双写/CDC 对齐</h4>
             <p style="font-size:12.8px; line-height:1.7; margin:0; color:var(--plop-ink-text);">
-              业务代码固定访问逻辑别名 <code>kb_articles_active</code>。换模型旁路重建新集合 <code>kb_v2</code> 若耗时 15 分钟，记录全量导出起始时刻 <code>t0</code>；灌完库切流前查一次主库 <code>updated_at &gt;= t0</code> 补同步窗口期内改动的词条，追平后再微秒级原子切 <code>Alias</code>。
+              仅重算同模型索引时可用 <code>Alias</code> 原子切流；但<strong>更换 Embedding 模型不能只切 <code>Alias</code></strong>（别名不会同步切换应用层的查询编码模型，同维度下旧向量搜进新集合甚至不报错）。换模型迁移需按请求绑定「模型版本 + 集合版本」路由，并在旁路灌库期间开启双写或 <strong>CDC（Change Data Capture，变更数据捕获）</strong>同步增量与删除事件，追平明确切换水位后再统一切流。
             </p>
           </div>
 
@@ -513,10 +513,11 @@ sec_filter = models.Filter(must=[
 
           <div class="plop-code-box" style="margin:0;">
             <div class="plop-code-head">
-              <span>静态手册单事务切 Alias + 动态词条 Go 幂等双写</span>
+              <span>同模型重建原子切 Alias（换模型需同步切路由）+ 动态词条 Go 幂等双写</span>
               <span style="opacity:0.75;">Python + Go KnowledgeService</span>
             </div>
-            <pre class="plop-code-pre"><code><span class="c-cm"># 1. 旁路绿集合灌完并追平 t0 增量后，单事务微秒级原子切换别名</span>
+            <pre class="plop-code-pre"><code><span class="c-cm"># 1. 同模型重建追平增量/删除事件后，单事务微秒级原子切 Alias</span>
+<span class="c-cm">#    (若更换 Embedding 模型，须由应用按请求绑定 model_ver + collection_name 同步切换)</span>
 <span class="c-fn">http_json</span>(<span class="c-str">"POST"</span>, <span class="c-str">f"{QDRANT_URL}/collections/aliases"</span>, {<span class="c-str">"actions"</span>: [
     {<span class="c-str">"delete_alias"</span>: {<span class="c-str">"alias_name"</span>: <span class="c-str">"kb_articles_active"</span>}},
     {<span class="c-str">"create_alias"</span>: {<span class="c-str">"collection_name"</span>: <span class="c-str">"kb_v2_hybrid"</span>, <span class="c-str">"alias_name"</span>: <span class="c-str">"kb_articles_active"</span>}}
@@ -528,7 +529,7 @@ sec_filter = models.Filter(must=[
         _ = s.qdrant.<span class="c-fn">DeletePoint</span>(ctx, e.PointID); <span class="c-kw">return</span>
     }
     text := fmt.<span class="c-fn">Sprintf</span>(<span class="c-str">"【动态补充库 &gt; %s &gt; %s】\n%s"</span>, e.Category, e.Title, e.Content)
-    dense, _ := s.embedder.<span class="c-fn">EmbedQuery</span>(ctx, text)
+    dense, _ := s.embedder.<span class="c-fn">EmbedDocument</span>(ctx, text) <span class="c-cm">// 入库走文档编码接口，与查询侧隔离防非对称模型前缀错配</span>
     _ = s.qdrant.<span class="c-fn">UpsertHybridPoint</span>(ctx, e.PointID, dense, ai.<span class="c-fn">EncodeSparseText</span>(text), payload)
 }</code></pre>
           </div>
@@ -972,12 +973,12 @@ sec_filter = models.Filter(must=[
               模型或路由猜错模块分类（如问升级补差价却挂了 <code>domain="权限安全"</code>）导致命中不足 3 条时，后端自动摘除该业务模块条件在同租户内重搜一次。
             </div>
             <div style="padding:10px 12px; border-radius:10px; background:#FFFDF7; border:1.8px solid rgba(45,49,66,0.22); font-size:13px; line-height:1.7;">
-              <strong style="color:var(--plop-ink); display:block; margin-bottom:4px;">【通用必做】② 精排“带面包屑看前 360 字”，生成喂完整块</strong>
-              仅在调交叉精排快速审卷排序时传入<code>章节路径 + 正文前 360 字</code>压低延迟；挑出 Top-5 后，最终送入生成大模型的仍是完整未截断原文。
+              <strong style="color:var(--plop-ink); display:block; margin-bottom:4px;">【按需选配】② 精排输入长度预算折中（通用优先按 Token 预算或小块精排取父块）</strong>
+              通用做法是按精排模型 Token 预算控制块长、小块精排后回表取父块，或对长块滑窗分段打分；仅当特定业务确认核心信息位于段首且延迟预算极紧时，才可折中仅传<code>章节路径 + 正文前 360 字</code>做精排、生成再喂完整块（否则段尾关键数字会在精排阶段被淘汰，见 <a href="#rag-04" style="color:var(--plop-tomato); font-weight:700;">§04 L4 故障项</a>）。
             </div>
             <div style="padding:10px 12px; border-radius:10px; background:#FFF9F5; border:1.8px solid rgba(191,69,32,0.4); font-size:13px; line-height:1.7;">
-              <strong style="color:#bf4520; display:block; margin-bottom:4px;">【通用必做】③ <code>0.25 / 0.12</code> 三档分数闸门与降级容错</strong>
-              <code>&gt;= 0.25</code> 正常带引用作答，<code>0.12 ~ 0.25</code> 触发改写重搜，<code>&lt; 0.12</code> 直接拒答；当精排容器偶发超时不可用时，平滑退回 Qdrant <code>RRF</code> 前 5 名保障服务可用。
+              <strong style="color:#bf4520; display:block; margin-bottom:4px;">【通用必做】③ 离线标定三档分数闸门与安全降级（本项目示例：<code>0.25 / 0.12</code>）</strong>
+              按离线标定阈值（本项目示例 <code>&gt;= 0.25</code> 正常带引用作答，<code>0.12 ~ 0.25</code> 改写重搜，<code>&lt; 0.12</code> 拒答）拦截低质召回；当精排容器偶发超时不可用时，<strong>不可无条件拿 <code>RRF</code> 前 5 名直接生成</strong>（排名不代表足够回答），降级后仍须保留独立的证据充分性检查，无法判定充分时改为仅展示检索材料、安全拒答或转交人工。
             </div>
             <div style="padding:10px 12px; border-radius:10px; background:#FFFDF7; border:1.8px solid rgba(45,49,66,0.22); font-size:13px; line-height:1.7;">
               <strong style="color:var(--plop-ink); display:block; margin-bottom:4px;">【按需选配】④ 高危操作与赔付敏感词确定性代码拦截</strong>
@@ -1003,10 +1004,10 @@ sec_filter = models.Filter(must=[
 
           <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
             <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
-              场景题 2：评测报告显示某批题目的「忠实度 Faithfulness = 1.0 满分」，但「答案正确性 Answer Correctness = 0 分」，这说明哪一层出了故障？怎么根治？
+              场景题 2：评测报告显示某批题目的「忠实度 Faithfulness = 1.0 满分」，但「答案正确性 Answer Correctness」明显偏低，这说明哪些环节可能出了问题？怎么排查治理？
             </summary>
             <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
-              <strong>解析：</strong>忠实度满分证明生成大模型完全没有脱离材料瞎编，正确性为 0 则说明<strong>喂给它的召回切片本身就是过期的旧知识（L1 知识源治理故障）</strong>——例如双十一促销已结束或去年旧报价单未下线，模型如实照抄了旧价格。解决做法是切片入库写入 <code>effective_at / expire_at</code> 时间窗由检索前置过滤到期自动下线，修订文档时按 <code>doc_id</code> 删旧块并递增缓存版本号，且不将未经审核的客服一次性特批聊天记录直接入库（回顾 <a href="#rag-01" style="color:var(--plop-tomato); font-weight:700;">§01.3</a> 与 <a href="#rag-03" style="color:var(--plop-tomato); font-weight:700;">§03.1</a>）。
+              <strong>解析：</strong>忠实度满分只能证明生成大模型忠于所给材料、没有脱离切片瞎编；正确性偏低则说明回答与当前标准答案不一致，<strong>不能仅凭两个分数唯一归因</strong>，应优先依次核查：① <strong>知识时效</strong>（促销已结束或旧报价切片未下线）；② <strong>检索适用范围</strong>（捞错了产品版本、地区或生效条件）；③ <strong>源文档与评测标注</strong>（源文档本身有误或评测标准答案未同步更新）。若确认为旧知识残留，需通过 <code>effective_at / expire_at</code> 时间窗过滤、限制答案缓存 TTL 不超过引用证据最近失效时间，并在修订文档时按 <code>doc_id</code> 删旧块、递增缓存版本号（回顾 <a href="#rag-01" style="color:var(--plop-tomato); font-weight:700;">§01.3</a> 与 <a href="#rag-03" style="color:var(--plop-tomato); font-weight:700;">§03.1</a>）。
             </p>
           </details>
 
@@ -1015,7 +1016,7 @@ sec_filter = models.Filter(must=[
               场景题 3：为什么不能一直对着同一份 30 题评测集调参？线上精排的采用线（如 <code>0.25</code>）和拒答线（如 <code>0.12</code>）又是怎么科学定出来的？
             </summary>
             <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
-              <strong>解析：</strong>① <strong>防刷题过拟合：</strong>长期盯着同一小批题目调切块和词典会变成“背题”，需拆分为<strong>固定回归集 + 线上回流错题集 + 日常调参不公开明细的独立留出集（Holdout 盲测卷）</strong>，且跑分报告绑定文档、切块、模型与评测集四项版本号；② <strong>分数阈值离线标定：</strong>准备库内有答案正样本与超纲闲聊负样本跑目标重排模型统计分数分布——取正样本 95% 下界（如 <code>0.25</code>）为直接采用线，取负样本 95% 上界（如 <code>0.12</code>）为低分拒答线，中间灰色带触发改写重搜（回顾 <a href="#rag-02" style="color:var(--plop-tomato); font-weight:700;">§02</a>）。
+              <strong>解析：</strong>① <strong>防刷题过拟合：</strong>长期盯着同一小批题目调切块和词典会变成“背题”，需拆分为<strong>固定回归集 + 线上回流错题集 + 日常调参不公开明细的独立留出集（Holdout 盲测卷）</strong>，且跑分报告绑定文档、切块、模型与评测集四项版本号；② <strong>分数阈值离线标定：</strong>不能仅凭“有答案正样本 + 简单闲聊”的 95% 分位数拍定，需纳入<strong>同主题错误条件、缺少必要证据等困难负样本</strong>按线上完整检索链路打分，结合误放行率、误拒答率与业务代价权衡划出采用线（如示例 <code>0.25</code>）与拒答线（如示例 <code>0.12</code>），并在独立留出集上验证，中间灰色带触发改写重搜（回顾 <a href="#rag-02" style="color:var(--plop-tomato); font-weight:700;">§02</a>）。
             </p>
           </details>
 
@@ -1024,7 +1025,7 @@ sec_filter = models.Filter(must=[
               场景题 4：更换向量模型需要 15 分钟全量重灌新集合，如何保证线上服务零停机，且不弄丢这 15 分钟里运营后台刚修改的 3 条公告？
             </summary>
             <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
-              <strong>解析：</strong>业务代码始终固定读写逻辑别名 <code>Alias</code>（如 <code>kb_articles_active</code>）而非物理集合名。重建时先记录导出起始时间戳 <code>t0</code>，在旁路新建绿环境物理集合全量灌库；灌完切流前查询主库 <code>WHERE updated_at &gt;= t0</code> 将这 15 分钟内新增、修改或停用的词条补同步至新集合（或重建期间开启新旧双写）；核验无误后调用单事务 <code>aliases</code> 接口微秒级原子切流并支持随时秒级回滚（回顾 <a href="#rag-03" style="color:var(--plop-tomato); font-weight:700;">§03.1 ~ §03.2</a>）。
+              <strong>解析：</strong>更换 Embedding 模型<strong>不能只靠切 <code>Alias</code></strong>（别名不会同步切换应用层的查询编码模型，同维度下旧查询向量搜进新集合甚至不会报错），也不能只靠切流前查一次 <code>updated_at &gt;= t0</code>（补追与切流之间仍有写入竞态，且捕获不到硬删除）。稳妥做法是：按请求绑定「模型版本 + 集合版本」路由配置，在旁路全量灌入新集合期间开启可靠双写或 CDC（含删除事件）持续同步窗口期变更，追平明确切换水位并核验无误后统一切流到新模型与新集合，旧集合保留一段时间支持随时秒级回滚（仅同模型重建索引时可直接用单事务 <code>Alias</code> 原子切流，回顾 <a href="#rag-03" style="color:var(--plop-tomato); font-weight:700;">§03.1 ~ §03.2</a>）。
             </p>
           </details>
 

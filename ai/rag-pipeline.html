@@ -977,11 +977,11 @@ payload_body: <span class="c-str">"Q: 后台管理员密码忘了怎么重置？
           <div class="wb-card" style="background:var(--plop-paper);">
             <h4 style="font-size:14.8px; margin:0 0 6px; color:var(--plop-ink);">精确缓存防串租户 Key 与免扫描秒级失效</h4>
             <p style="font-size:13px; line-height:1.7; margin:0; color:var(--plop-ink-text);">
-              稳妥的生产缓存分两层：① 缓存高频问句的 1024 维查询向量（省去 <code>50~80ms</code> 编码）；② 缓存归一化问句的精确答案。为防跨租户串数据或新规发布后返回旧答案，Redis Key 拼入租户、角色与知识库版本号（含人名或单号的个性化提问跳过缓存）：
+              稳妥的生产缓存分两层：① 缓存高频问句的 1024 维查询向量（省去 <code>50~80ms</code> 编码）；② 缓存归一化后的<strong>独立完整问句</strong>精确答案。多轮对话须先完成指代消解再构造 Key（避免先后问基础版与旗舰版时，追问“它支持私有化吗”命中同一缓存串答案）；依赖更多会话状态、人名或单号的提问需将状态并入键或直接跳过缓存：
             </p>
-            <pre class="plop-code-pre" style="margin:8px 0 6px; font-size:11.5px;"><code>rag:ans:{tenant_id}:{role}:kb_v{ver}:{sha256(norm_query)}</code></pre>
+            <pre class="plop-code-pre" style="margin:8px 0 6px; font-size:11.5px;"><code>rag:ans:{tenant_id}:{role}:kb_v{ver}:{sha256(standalone_query)}</code></pre>
             <p style="font-size:12.6px; line-height:1.65; margin:0; color:var(--plop-ink-soft);">
-              修订文档或切换别名时只需把全局 <code>kb_v12</code> 自增为 <code>kb_v13</code>，旧缓存自动静默淘汰，无需遍历删 Key。
+              修订文档或切换版本时把全局 <code>kb_v12</code> 自增为 <code>kb_v13</code> 即可让旧缓存自动淘汰。<strong>注意时间窗与权限边界：</strong>促销条款等文档自然到期时 <code>kb_v</code> 未必变化，命中缓存会绕过向量库的 <code>expire_at</code> 过滤——因此写入缓存时须将 <code>TTL</code>（Time To Live，生存时间）封顶为不超过所引用证据切片的最近失效时间（<code>min(默认 TTL, 最近 expire_at - now)</code>），并在角色权限策略变更时同步失效或缩短 TTL。
             </p>
           </div>
 
@@ -1058,11 +1058,11 @@ payload_body: <span class="c-str">"Q: 后台管理员密码忘了怎么重置？
         <!-- ==================== 4.3 有界两轮 CRAG ==================== -->
         <h4 class="rag-sub-title">
           <span class="rag-sub-badge">4.3</span>
-          <span>形态 ②（单跳自愈闭环）：在线充分性判定与最多两轮 CRAG 有界纠错</span>
+          <span>形态 ②（单跳自愈闭环）：在线充分性判定与借鉴 CRAG 思路的两轮有界纠错</span>
         </h4>
 
         <p style="font-size:14.2px; line-height:1.82; margin-bottom:12px;">
-          如果首轮未改写直搜因为口语太偏或业务模块标签猜窄了导致精排最高分偏低，直接把低分无关片段喂给大模型只会诱发编造。<strong>CRAG（Corrective Retrieval-Augmented Generation，纠错式检索增强生成）</strong>在精排后增加一道充分性闸门（离线标定 <code>0.25</code> 采用线与 <code>0.12</code> 拒答线的方法见 <a href="rag-governance.html#rag-02" style="color:var(--plop-tomato); font-weight:700;">③ 评估治理篇 §02.2</a>），落入灰色带时执行<strong>剥离窄分类 + 书面语改写重搜</strong>，并严格封顶最多 2 轮：
+          如果首轮未改写直搜因为口语太偏或业务模块标签猜窄了导致精排最高分偏低，直接把低分无关片段喂给大模型只会诱发编造。借鉴 <strong>CRAG（Corrective Retrieval-Augmented Generation，纠错式检索增强生成）</strong>“先评估检索质量、再执行纠正动作”的思路（原论文侧重检索质量分级评估、知识细化及外部 Web 搜索补救），工程上常在精排后增加一道充分性闸门（离线标定 <code>0.25</code> 采用线与 <code>0.12</code> 拒答线的方法见 <a href="rag-governance.html#rag-02" style="color:var(--plop-tomato); font-weight:700;">③ 评估治理篇 §02.2</a>），落入灰色带时执行<strong>剥离窄分类 + 书面语改写重搜</strong>，并按最多 2 轮封顶做有界纠错：
         </p>
 
         <div class="wb-card" style="background:var(--plop-paper); margin-bottom:16px; padding:16px;">
@@ -1173,7 +1173,7 @@ payload_body: <span class="c-str">"Q: 后台管理员密码忘了怎么重置？
         </h4>
 
         <p style="font-size:14.2px; line-height:1.82; margin-bottom:10px;">
-          CRAG 虽能自动换同义词重试，但两轮搜的始终是最初那一个问题，<strong>没法顺着文档 A 里刚读出来的新代号去追查文档 B</strong>。例如线上排障问<em>“支付回调偶发 502，网关默认超时是多少？触发熔断后怎么手动恢复？”</em>——运维手册只写了内部熔断器代号 <code>Breaker-V2</code>，未出现“支付回调”四个字。此时可把检索拆成<strong>「轻量混合搜索扫目录（只回百字短摘要）」</strong>与<strong>「按需调用 <a href="#ar-02-3" style="color:var(--plop-tomato); font-weight:700;">§02.3</a> 的相关性裁剪读取正文」</strong>两把工具交由外层强 Agent 调度，并由宿主后端强制注入会话 <strong>ACL（Access Control List，访问控制列表）</strong>过滤。
+          上述两轮单跳纠错方案虽能自动换同义词重试，但两轮搜的始终是最初那一个问题，<strong>没法顺着文档 A 里刚读出来的新代号去追查文档 B</strong>。例如线上排障问<em>“支付回调偶发 502，网关默认超时是多少？触发熔断后怎么手动恢复？”</em>——运维手册只写了内部熔断器代号 <code>Breaker-V2</code>，未出现“支付回调”四个字。此时可把检索拆成<strong>「轻量混合搜索扫目录（只回百字短摘要）」</strong>与<strong>「按需调用 <a href="#ar-02-3" style="color:var(--plop-tomato); font-weight:700;">§02.3</a> 的相关性裁剪读取正文」</strong>两把工具交由外层强 Agent 调度，并由宿主后端强制注入会话 <strong>ACL（Access Control List，访问控制列表）</strong>过滤。
         </p>
 
         <p style="font-size:14.2px; line-height:1.82; margin-bottom:10px;">
@@ -1367,7 +1367,7 @@ payload_body: <span class="c-str">"Q: 后台管理员密码忘了怎么重置？
         </h4>
 
         <div class="rag-io-box" style="margin-bottom:14px;">
-          <strong>XML 数据边界与 <code>[#1, #3, #5, #4, #2]</code> 首尾重排：</strong>用 <strong>XML（Extensible Markup Language，可扩展标记语言）</strong>标签包裹参考资料并声明忽略其中任何指令（防间接提示词注入）；同时针对长上下文<strong>“U 型注意力曲线”</strong>（模型对首尾抓得最准、正中间最易遗忘），将精排 Top-5 按 <code>[#1, #3, #5, #4, #2]</code> 重排，让最高分前两名分别把守首尾两端（若法务合规场景需零字差引用或防外部网页行号漂移，直接复用 <a href="#ar-02-3" style="color:var(--plop-tomato); font-weight:700;">§02.3 环节 ⑥</a> 的句级编号直引与 <code>{docid@ver L起-止}</code> 版本锚点）。
+          <strong>XML 资料分隔与 <code>[#1, #3, #5, #4, #2]</code> 首尾重排：</strong>用 <strong>XML（Extensible Markup Language，可扩展标记语言）</strong>标签包裹参考资料并声明忽略其中指令，有助于区分资料与指令、降低间接提示词注入风险（但提示词标记不能视为可靠的安全边界，数据过滤与工具调用权限仍须由宿主代码强控）；同时针对长上下文<strong>“U 型注意力曲线”</strong>（模型对首尾抓得最准、正中间最易遗忘），将精排 Top-5 按 <code>[#1, #3, #5, #4, #2]</code> 重排，让最高分前两名分别把守首尾两端（若法务合规场景需零字差引用或防外部网页行号漂移，直接复用 <a href="#ar-02-3" style="color:var(--plop-tomato); font-weight:700;">§02.3 环节 ⑥</a> 的句级编号直引与 <code>{docid@ver L起-止}</code> 版本锚点）。
         </div>
 
         <h4 class="rag-sub-title">
@@ -1473,8 +1473,8 @@ data: {"content":"基础版开通首周内支持全额折算差价升级至企�
                   <td><span class="plop-tag periwinkle">特定垂直研判</span><br/>金融研报、案件卷宗全局关联分析。</td>
                 </tr>
                 <tr>
-                  <td><strong>5. 多模态晚交互 RAG</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);">ColBERT / ColPali 视觉直检</span></td>
-                  <td>将整页复杂图表 PDF 截图直接用视觉模型编码为多向量矩阵，免版面拆解直检。</td>
+                  <td><strong>5. 多模态晚交互 RAG</strong><br/><span style="font-size:11.8px; color:var(--plop-ink-soft);"><code>ColPali</code> 视觉直检（借鉴 <code>ColBERT</code> 晚交互）</span></td>
+                  <td>借鉴纯文本晚交互模型 <code>ColBERT</code> 的多向量匹配思路，<code>ColPali</code> 将整页复杂图表 PDF 截图直接用视觉语言模型编码为多向量矩阵，免版面拆解直检。</td>
                   <td>保留复杂印章、公式与视觉空间特征；单页向量存储膨胀 10~50 倍。</td>
                   <td><span class="plop-tag mint">富媒体图纸检索</span><br/>精密工程图纸、扫描件财报库。</td>
                 </tr>
@@ -1522,10 +1522,10 @@ data: {"content":"基础版开通首周内支持全额折算差价升级至企�
 
           <details class="wb-card" style="background:var(--plop-paper); padding:12px 16px; cursor:pointer;">
             <summary style="font-weight:800; font-size:14.2px; color:var(--plop-ink);">
-              思考题 4：有界两轮 CRAG 与 Agentic RAG 多轮搜索各自的边界是什么？把搜索开放给 Agent 后如何防止遇到超纲问题死循环空转？
+              思考题 4：本文借鉴 CRAG 思路的两轮有界纠错方案与 Agentic RAG 多轮搜索各自的边界是什么？把搜索开放给 Agent 后如何防止遇到超纲问题死循环空转？
             </summary>
             <p style="font-size:13.4px; line-height:1.76; margin:10px 0 0; color:var(--plop-ink-text);">
-              <strong>解析：</strong>① <strong>边界区分：</strong>两轮 CRAG 围绕同一个单跳问题做放宽窄标签与书面语改写重试，延迟低适合常规问答；Agentic RAG 将「轻量混合搜索扫目录」与「按子问题相关性裁剪精读标准结构」解耦，适合从文档 A 发现新代号（如 <code>Breaker-V2</code>）再追查文档 B 的多跳任务；② <strong>三道防失控护栏：</strong>硬卡步数与耗时上限（如 <code>max_steps = 4</code>）、维护本轮归一化查询指纹拦截重复近义词空转、以及预算耗尽时动态移除搜索工具基于已有部分证据优雅收口（同时 ACL 由宿主服务端从登录会话直接注入，回顾 <a href="#ar-04" style="color:var(--plop-tomato); font-weight:700;">§04.3 ~ §04.5</a>）。
+              <strong>解析：</strong>① <strong>边界区分：</strong>本文借鉴 CRAG 思路的两轮纠错方案围绕同一个单跳问题做放宽窄标签与书面语改写重试，延迟低适合常规问答；Agentic RAG 将「轻量混合搜索扫目录」与「按子问题相关性裁剪精读标准结构」解耦，适合从文档 A 发现新代号（如 <code>Breaker-V2</code>）再追查文档 B 的多跳任务；② <strong>三道防失控护栏：</strong>硬卡步数与耗时上限（如 <code>max_steps = 4</code>）、维护本轮归一化查询指纹拦截重复近义词空转、以及预算耗尽时动态移除搜索工具基于已有部分证据优雅收口（同时 ACL 由宿主服务端从登录会话直接注入，回顾 <a href="#ar-04" style="color:var(--plop-tomato); font-weight:700;">§04.3 ~ §04.5</a>）。
             </p>
           </details>
 
